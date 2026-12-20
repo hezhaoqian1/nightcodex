@@ -5253,5 +5253,61 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
         }
       }).toThrow(/Invalid build manifest/i);
     }
+
+    // Commit 24b Retro P1 #4 & P2 #8:
+    // (a) evaluateBuildBudgets guards MAX_SAFE_INTEGER length Proxy, throwing has() Proxy, and throwing property getters
+    const hugeLenProxy = new Proxy([], {
+      has(t, p) {
+        if (p === '0') return true;
+        return Reflect.has(t, p);
+      },
+      get(t, p) {
+        if (p === 'length') return Number.MAX_SAFE_INTEGER;
+        if (p === '0') throw new TypeError('budgets-elem-read-before-length-bound');
+        return Reflect.get(t, p);
+      },
+    });
+    const hasThrowingProxy = new Proxy(['x'], {
+      has() {
+        throw new TypeError('budgets-has-boom');
+      },
+    });
+    const throwingTotalsManifest = Object.defineProperty({ ...syntheticManifest }, 'totals', {
+      enumerable: true,
+      get() {
+        throw new TypeError('budgets-totals-getter-boom');
+      },
+    });
+    for (const badManifest of [
+      { ...syntheticManifest, files: hugeLenProxy },
+      { ...syntheticManifest, files: hasThrowingProxy },
+      throwingTotalsManifest,
+    ]) {
+      expect(() => {
+        try {
+          evaluateBuildBudgets(badManifest as unknown as BuildManifest, customBudgets);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid build manifest/i);
+    }
+
+    // (b) P2 #8: createMarkdownHostPathRedactor scrubs unquoted Unicode POSIX paths and file:/// POSIX URLs
+    const createRedactor = buildMod['createMarkdownHostPathRedactor'] as (
+      exactTargets: readonly { readonly path: string | null; readonly token: string }[],
+      caseInsensitivePlatform: boolean,
+    ) => (raw: string) => string;
+    const redact = createRedactor([], false);
+    const out = redact(
+      'err at /home/用户/secret/dist and /Users/José/secret and file:///Users/alice/secret/dist while keeping //cdn.test/a.js and /assets/app.js',
+    );
+    expect(out).not.toContain('用户');
+    expect(out).not.toContain('José');
+    expect(out).not.toContain('alice');
+    expect(out).not.toContain('secret');
+    expect(out).toContain('//cdn.test/a.js');
+    expect(out).toContain('/assets/app.js');
   });
 });

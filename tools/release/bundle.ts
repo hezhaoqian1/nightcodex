@@ -358,13 +358,24 @@ function sha256Hex(buf: Buffer | string): string {
 }
 
 function roundKb(kb: number): number {
-  return normalizeZero(Math.round(kb * 100) / 100);
+  if (!Number.isFinite(kb)) {
+    return 0;
+  }
+  const scaled = kb * 100;
+  return Number.isFinite(scaled) ? normalizeZero(Math.round(scaled) / 100) : normalizeZero(kb);
+}
+
+function formatKbBare(kb: number): string {
+  return formatFiniteFixedNoNegZero(kb, 2);
 }
 
 function formatSignedKb(deltaKb: number): string {
-  const rounded = roundKb(deltaKb);
-  const sign = rounded > 0 ? '+' : '';
-  return `${sign}${rounded.toFixed(2)} kB`;
+  const fixed = formatFiniteFixedNoNegZero(deltaKb, 2);
+  if (fixed === 'n/a') {
+    return 'n/a';
+  }
+  const sign = deltaKb > 0 && !/^0(?:\.0+)?$/.test(fixed) ? '+' : '';
+  return `${sign}${fixed} kB`;
 }
 
 const MD_TABLE_CONTROL_BIDI_RE =
@@ -414,16 +425,17 @@ const VALID_CHUNK_DIFF_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 function formatSignedKbBare(deltaKb: number): string {
-  const rounded = roundKb(deltaKb);
-  const sign = rounded > 0 ? '+' : '';
-  return `${sign}${rounded.toFixed(2)}`;
+  const fixed = formatFiniteFixedNoNegZero(deltaKb, 2);
+  if (fixed === 'n/a') {
+    return fixed;
+  }
+  const sign = deltaKb > 0 && !/^0(?:\.0+)?$/.test(fixed) ? '+' : '';
+  return `${sign}${fixed}`;
 }
 
 function formatUtilPct(pct: number | null): string {
-  if (pct === null || !Number.isFinite(pct)) {
-    return 'n/a';
-  }
-  return `${roundKb(pct).toFixed(2)}%`;
+  const fixed = formatFiniteFixedNoNegZero(pct, 2);
+  return fixed === 'n/a' ? fixed : `${fixed}%`;
 }
 
 function normalizePathForCompare(inputPath: string): string {
@@ -1453,7 +1465,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     );
   }
   const budgetsOk = rawBudgetsOk;
-  const archiveKb = roundKb(bytesToDecimalKb(archiveBytes)).toFixed(2);
+  const archiveKb = formatKbBare(bytesToDecimalKb(archiveBytes));
   let smoke: ReleaseNotesSmokeSummary | null = null;
   const rawSmoke: unknown = input.smoke;
   if (rawSmoke !== undefined && rawSmoke !== null) {
@@ -1844,7 +1856,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       diff.totalRawDeltaKb !== null
     ) {
       lines.push(
-        `- **Total Raw**: \`${roundKb(diff.totalRawBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.totalRawHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.totalRawDeltaKb)}\`)`,
+        `- **Total Raw**: \`${formatKbBare(diff.totalRawBaseKb)} kB\` -> \`${formatKbBare(diff.totalRawHeadKb)} kB\` (\`${formatSignedKb(diff.totalRawDeltaKb)}\`)`,
       );
     }
     if (
@@ -1856,17 +1868,17 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       diff.totalGzipDeltaKb !== null
     ) {
       lines.push(
-        `- **Total Gzip9**: \`${roundKb(diff.totalGzipBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.totalGzipHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.totalGzipDeltaKb)}\`)`,
+        `- **Total Gzip9**: \`${formatKbBare(diff.totalGzipBaseKb)} kB\` -> \`${formatKbBare(diff.totalGzipHeadKb)} kB\` (\`${formatSignedKb(diff.totalGzipDeltaKb)}\`)`,
       );
     }
     if (diff.jsRawBaseKb !== null && diff.jsRawHeadKb !== null && diff.jsRawDeltaKb !== null) {
       lines.push(
-        `- **JS Raw**: \`${roundKb(diff.jsRawBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.jsRawHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.jsRawDeltaKb)}\`)`,
+        `- **JS Raw**: \`${formatKbBare(diff.jsRawBaseKb)} kB\` -> \`${formatKbBare(diff.jsRawHeadKb)} kB\` (\`${formatSignedKb(diff.jsRawDeltaKb)}\`)`,
       );
     }
     if (diff.jsGzipBaseKb !== null && diff.jsGzipHeadKb !== null && diff.jsGzipDeltaKb !== null) {
       lines.push(
-        `- **JS Gzip9**: \`${roundKb(diff.jsGzipBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.jsGzipHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.jsGzipDeltaKb)}\`)`,
+        `- **JS Gzip9**: \`${formatKbBare(diff.jsGzipBaseKb)} kB\` -> \`${formatKbBare(diff.jsGzipHeadKb)} kB\` (\`${formatSignedKb(diff.jsGzipDeltaKb)}\`)`,
       );
     }
     if (
@@ -1878,7 +1890,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       diff.cssRawDeltaKb !== null
     ) {
       lines.push(
-        `- **CSS Raw**: \`${roundKb(diff.cssRawBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.cssRawHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.cssRawDeltaKb)}\`)`,
+        `- **CSS Raw**: \`${formatKbBare(diff.cssRawBaseKb)} kB\` -> \`${formatKbBare(diff.cssRawHeadKb)} kB\` (\`${formatSignedKb(diff.cssRawDeltaKb)}\`)`,
       );
     }
     if (
@@ -1890,7 +1902,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       diff.cssGzipDeltaKb !== null
     ) {
       lines.push(
-        `- **CSS Gzip9**: \`${roundKb(diff.cssGzipBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.cssGzipHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.cssGzipDeltaKb)}\`)`,
+        `- **CSS Gzip9**: \`${formatKbBare(diff.cssGzipBaseKb)} kB\` -> \`${formatKbBare(diff.cssGzipHeadKb)} kB\` (\`${formatSignedKb(diff.cssGzipDeltaKb)}\`)`,
       );
     }
     if (
@@ -1923,7 +1935,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       ];
       for (const [catLabel, m] of budgetRows) {
         lines.push(
-          `| ${catLabel} | ${roundKb(m.headDecimalKb).toFixed(2)} | ${roundKb(m.limitDecimalKb).toFixed(2)} | ${formatSignedKbBare(m.headroomDecimalKb)} | ${formatUtilPct(m.utilizationPct)} | ${m.overBudget ? 'OVER' : 'OK'} |`,
+          `| ${catLabel} | ${formatKbBare(m.headDecimalKb)} | ${formatKbBare(m.limitDecimalKb)} | ${formatSignedKbBare(m.headroomDecimalKb)} | ${formatUtilPct(m.utilizationPct)} | ${m.overBudget ? 'OVER' : 'OK'} |`,
         );
       }
     }
@@ -1938,7 +1950,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
       for (const chunk of diff.chunkDiffs) {
         lines.push(
-          `| ${sanitizeMarkdownTableCode(chunk.chunkName)} | ${chunk.status} | ${roundKb(chunk.baseRawKb).toFixed(2)} | ${roundKb(chunk.headRawKb).toFixed(2)} | ${formatSignedKbBare(chunk.deltaRawKb)} | ${formatSignedKbBare(chunk.deltaGzipKb)} | ${formatSignedKbBare(chunk.rawHeadroomKb)} | ${formatSignedKbBare(chunk.gzipHeadroomKb)} | ${chunk.overBudget ? 'OVER' : 'OK'} |`,
+          `| ${sanitizeMarkdownTableCode(chunk.chunkName)} | ${chunk.status} | ${formatKbBare(chunk.baseRawKb)} | ${formatKbBare(chunk.headRawKb)} | ${formatSignedKbBare(chunk.deltaRawKb)} | ${formatSignedKbBare(chunk.deltaGzipKb)} | ${formatSignedKbBare(chunk.rawHeadroomKb)} | ${formatSignedKbBare(chunk.gzipHeadroomKb)} | ${chunk.overBudget ? 'OVER' : 'OK'} |`,
         );
       }
       if (

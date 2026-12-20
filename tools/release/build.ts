@@ -129,18 +129,23 @@ export function formatFiniteFixedNoNegZero(value: unknown, digits = 2): string {
 
 const MD_POSIX_HOST_PREFIX =
   '\\/(?:Users|home|tmp|var|private|etc|opt|srv|usr|mnt|media|Volumes|root|workspace|workspaces|runner|github|builds|app|data|proc|sys|dev|run)\\/';
+const MD_FILE_URL_HOST_PREFIX = `[Ff][Ii][Ll][Ee]:\\/\\/(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])?(?:\\/[A-Za-z]:[\\\\/]|${MD_POSIX_HOST_PREFIX})`;
 const MD_DOUBLE_QUOTED_HOST_PATH_RE = new RegExp(
-  `"(?:[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/[.?]\\/|${MD_POSIX_HOST_PREFIX})[^"\\r\\n]+"`,
+  `"(?:${MD_FILE_URL_HOST_PREFIX}|[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/[.?]\\/|${MD_POSIX_HOST_PREFIX})[^"\\r\\n]+"`,
   'g',
 );
 const MD_SINGLE_QUOTED_HOST_PATH_RE = new RegExp(
-  `'(?:[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/[.?]\\/|${MD_POSIX_HOST_PREFIX})[^'\\r\\n]+'`,
+  `'(?:${MD_FILE_URL_HOST_PREFIX}|[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/[.?]\\/|${MD_POSIX_HOST_PREFIX})[^'\\r\\n]+'`,
+  'g',
+);
+const MD_FILE_URL_HOST_PATH_RE = new RegExp(
+  `${MD_FILE_URL_HOST_PREFIX}[^\\s"'\`),;:]+`,
   'g',
 );
 const MD_UNQUOTED_WIN_DRIVE_RE = /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`),;:]+/g;
 const MD_UNQUOTED_WIN_UNC_OR_DEV_RE = /(?<!:)(?:\\\\|\/\/[.?]\/)[^\s"'`),;:]+/g;
 const MD_UNQUOTED_POSIX_HOST_RE = new RegExp(
-  `(?<![A-Za-z0-9_.:/\\\\])${MD_POSIX_HOST_PREFIX}[A-Za-z0-9._@+\\/-]+`,
+  `(?<![A-Za-z0-9_.:/\\\\])${MD_POSIX_HOST_PREFIX}[^\\s"'\`),;:]+`,
   'g',
 );
 
@@ -195,6 +200,7 @@ export function createMarkdownHostPathRedactor(
     // relative paths (`assets/index.js`), or numeric ratios (`0.05/10.00 kB`).
     out = out.replace(MD_DOUBLE_QUOTED_HOST_PATH_RE, '"<host-path>"');
     out = out.replace(MD_SINGLE_QUOTED_HOST_PATH_RE, "'<host-path>'");
+    out = out.replace(MD_FILE_URL_HOST_PATH_RE, 'file:///<host-path>');
     out = out.replace(MD_UNQUOTED_WIN_DRIVE_RE, '<host-path>');
     out = out.replace(MD_UNQUOTED_WIN_UNC_OR_DEV_RE, '<host-path>');
     out = out.replace(MD_UNQUOTED_POSIX_HOST_RE, '<host-path>');
@@ -4389,11 +4395,9 @@ export function evaluateBuildBudgets(
   if (!isPlainObject(rawManifest)) {
     throw new Error('Invalid build manifest: expected a plain object.');
   }
-  const rawFiles: unknown = rawManifest['files'];
-  if (!isSafeArray(rawFiles)) {
-    throw new Error('Invalid build manifest: manifest.files must be an array.');
-  }
-  const rawTotals: unknown = rawManifest['totals'];
+  const rawFiles: unknown = safeReadProp(rawManifest, 'files', 'build manifest.files');
+  const rawFilesEntries = safeReadDenseArray(rawFiles, 'build manifest.files');
+  const rawTotals: unknown = safeReadProp(rawManifest, 'totals', 'build manifest.totals');
   if (!isPlainObject(rawTotals)) {
     throw new Error('Invalid build manifest: manifest.totals must be a plain object.');
   }
@@ -4404,19 +4408,14 @@ export function evaluateBuildBudgets(
     readonly rawBytes: unknown;
     readonly gzipBytes: unknown;
   }> = [];
-  for (let idx = 0; idx < rawFiles.length; idx += 1) {
-    if (!(idx in rawFiles)) {
-      throw new Error(
-        `Invalid build manifest: manifest.files[${idx}] must be a plain object with a non-empty string path.`,
-      );
-    }
-    const rawFile: unknown = rawFiles[idx];
+  for (let idx = 0; idx < rawFilesEntries.length; idx += 1) {
+    const rawFile: unknown = rawFilesEntries[idx];
     if (!isPlainObject(rawFile)) {
       throw new Error(
         `Invalid build manifest: manifest.files[${idx}] must be a plain object with a non-empty string path.`,
       );
     }
-    const filePath: unknown = rawFile['path'];
+    const filePath: unknown = safeReadProp(rawFile, 'path', `build manifest.files[${idx}].path`);
     if (typeof filePath !== 'string' || filePath.trim().length === 0) {
       throw new Error(
         `Invalid build manifest: manifest.files[${idx}] must be a plain object with a non-empty string path.`,
@@ -4424,16 +4423,16 @@ export function evaluateBuildBudgets(
     }
     snapshottedFiles.push({
       path: filePath,
-      kind: rawFile['kind'],
-      rawBytes: rawFile['rawBytes'],
-      gzipBytes: rawFile['gzipBytes'],
+      kind: safeReadProp(rawFile, 'kind', `build manifest.files[${idx}].kind`),
+      rawBytes: safeReadProp(rawFile, 'rawBytes', `build manifest.files[${idx}].rawBytes`),
+      gzipBytes: safeReadProp(rawFile, 'gzipBytes', `build manifest.files[${idx}].gzipBytes`),
     });
   }
 
-  const totalJsRawManifest = rawTotals['jsRawBytes'];
-  const totalJsGzipManifest = rawTotals['jsGzipBytes'];
-  const totalCssRawManifest = rawTotals['cssRawBytes'];
-  const totalCssGzipManifest = rawTotals['cssGzipBytes'];
+  const totalJsRawManifest = safeReadProp(rawTotals, 'jsRawBytes', 'build manifest.totals.jsRawBytes');
+  const totalJsGzipManifest = safeReadProp(rawTotals, 'jsGzipBytes', 'build manifest.totals.jsGzipBytes');
+  const totalCssRawManifest = safeReadProp(rawTotals, 'cssRawBytes', 'build manifest.totals.cssRawBytes');
+  const totalCssGzipManifest = safeReadProp(rawTotals, 'cssGzipBytes', 'build manifest.totals.cssGzipBytes');
 
   const violations: BuildBudgetViolation[] = [];
   const seenChunks = new Set<string>();

@@ -1842,6 +1842,31 @@ export function analyzeRolldownSnapshot(
     } else if (kind === 'html') {
       totalHtmlRawBytes = safeAddByteCount(totalHtmlRawBytes, asset.rawBytes, 'totalHtmlRawBytes');
       totalHtmlGzipBytes = safeAddByteCount(totalHtmlGzipBytes, asset.gzipBytes, 'totalHtmlGzipBytes');
+    } else if (kind === 'js') {
+      totalJsRawBytes = safeAddByteCount(totalJsRawBytes, asset.rawBytes, 'totalJsRawBytes');
+      totalJsGzipBytes = safeAddByteCount(totalJsGzipBytes, asset.gzipBytes, 'totalJsGzipBytes');
+      const extractedAssetChunk = extractChunkNameFromPathWithSortedKnown(
+        asset.fileName,
+        sortedKnownChunks,
+      );
+      if (extractedAssetChunk !== null) {
+        logicalChunkRawTotals.set(
+          extractedAssetChunk,
+          safeAddByteCount(
+            logicalChunkRawTotals.get(extractedAssetChunk) ?? 0,
+            asset.rawBytes,
+            `chunk "${extractedAssetChunk}" rawBytes`,
+          ),
+        );
+        logicalChunkGzipTotals.set(
+          extractedAssetChunk,
+          safeAddByteCount(
+            logicalChunkGzipTotals.get(extractedAssetChunk) ?? 0,
+            asset.gzipBytes,
+            `chunk "${extractedAssetChunk}" gzipBytes`,
+          ),
+        );
+      }
     }
   }
   manifestFiles.sort((a, b) => compareAscii(a.path, b.path));
@@ -2193,23 +2218,54 @@ export function analyzeRolldownSnapshot(
   }
 
   if (ctrl.maxModuleKb !== null) {
-    let maxObservedKb = 0;
+    const exceedsExactDecimalKb = (bytes: number, limitKb: number): boolean => {
+      if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isFinite(limitKb)) {
+        return false;
+      }
+      if (limitKb <= 0) {
+        return bytes > 0;
+      }
+      const raw = limitKb.toString().toLowerCase();
+      const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/.exec(raw);
+      if (match === null) {
+        return bytes > limitKb * 1000;
+      }
+      const digits = BigInt(`${match[1]!}${match[2] ?? ''}`);
+      const fracLen = (match[2] ?? '').length;
+      const exp = match[3] !== undefined ? Number.parseInt(match[3], 10) : 0;
+      const shift = exp - fracLen + 3;
+      if (shift >= 0) {
+        return BigInt(bytes) > digits * 10n ** BigInt(shift);
+      }
+      return BigInt(bytes) * 10n ** BigInt(-shift) > digits;
+    };
+
+    let maxObservedBytes = 0;
     let largestMod: AnalyzedModuleEntry | null = null;
     let offendingCount = 0;
     for (const mod of scopedModules) {
-      if (mod.estimatedMinifiedKb > maxObservedKb) {
-        maxObservedKb = mod.estimatedMinifiedKb;
+      if (largestMod === null || mod.estimatedMinifiedBytes > maxObservedBytes) {
+        maxObservedBytes = mod.estimatedMinifiedBytes;
         largestMod = mod;
       }
-      if (mod.estimatedMinifiedKb > ctrl.maxModuleKb) {
+      if (exceedsExactDecimalKb(mod.estimatedMinifiedBytes, ctrl.maxModuleKb)) {
         offendingCount += 1;
       }
     }
+    const maxObservedKb = maxObservedBytes / 1000;
     const ok = offendingCount === 0;
     const scopeLabel = ctrl.chunk !== null ? `chunk "${ctrl.chunk}"` : 'all JS chunks';
+    const limitLabel =
+      ctrl.maxModuleKb < 0.01 ? String(ctrl.maxModuleKb) : ctrl.maxModuleKb.toFixed(2);
+    const observedLabel =
+      maxObservedBytes > 0 && maxObservedKb < 0.01
+        ? String(maxObservedKb)
+        : maxObservedBytes % 10 !== 0 && !ok && maxObservedKb - ctrl.maxModuleKb < 0.01
+          ? maxObservedKb.toFixed(3)
+          : maxObservedKb.toFixed(2);
     const message = ok
-      ? `All modules in ${scopeLabel} are <= ${ctrl.maxModuleKb.toFixed(2)} kB (max: ${maxObservedKb.toFixed(2)} kB).`
-      : `${offendingCount} module(s) in ${scopeLabel} exceed ${ctrl.maxModuleKb.toFixed(2)} kB (largest: ${largestMod?.id ?? 'unknown'} at ${maxObservedKb.toFixed(2)} kB in ${largestMod?.chunkName ?? 'unknown'}).`;
+      ? `All modules in ${scopeLabel} are <= ${limitLabel} kB (max: ${observedLabel} kB).`
+      : `${offendingCount} module(s) in ${scopeLabel} exceed ${limitLabel} kB (largest: ${largestMod?.id ?? 'unknown'} at ${observedLabel} kB in ${largestMod?.chunkName ?? 'unknown'}).`;
     gateChecks.push({
       id: 'max-module-kb',
       ok,
@@ -2426,14 +2482,19 @@ export async function analyzeReleaseBundle(
   const rawBase = loadedUserConfig.base;
   let resolvedBase = rawBase === undefined ? '/' : rawBase === '' ? './' : rawBase;
 
+  interface RawCapturedAsset {
+    readonly fileName: string;
+    readonly buffer: Buffer;
+  }
+
   const captured: {
     chunks: RolldownSnapshotChunk[] | null;
-    assets: RolldownSnapshotAsset[] | null;
+    rawAssets: RawCapturedAsset[] | null;
     moduleInfos: RolldownSnapshotModuleInfo[] | null;
     originalBytesByModId: Map<string, number>;
   } = {
     chunks: null,
-    assets: null,
+    rawAssets: null,
     moduleInfos: null,
     originalBytesByModId: new Map<string, number>(),
   };
@@ -2470,8 +2531,14 @@ export async function analyzeReleaseBundle(
       handler(_outputOptions, bundle): void {
         checkAborted('inside generateBundle');
 
-        const chunksOut: RolldownSnapshotChunk[] = [];
-        const assetsOut: RolldownSnapshotAsset[] = [];
+        interface MutableCapturedModule {
+          readonly id: string;
+          readonly renderedLength: number;
+          readonly code: string | null;
+          originalBytes: number | null;
+        }
+        const chunksOut: Array<Omit<RolldownSnapshotChunk, 'modules'> & { readonly modules: MutableCapturedModule[] }> = [];
+        const rawAssetsOut: RawCapturedAsset[] = [];
         const seedModuleIds = new Set<string>();
 
         const bundleKeys = Object.keys(bundle).sort(compareAscii);
@@ -2481,21 +2548,13 @@ export async function analyzeReleaseBundle(
             continue;
           }
           if (item.type === 'chunk') {
-            const modulesOut: RolldownSnapshotModule[] = [];
+            const modulesOut: MutableCapturedModule[] = [];
             const modKeys = Object.keys(item.modules).sort(compareAscii);
             for (const modId of modKeys) {
               seedModuleIds.add(modId);
               const rendered = item.modules[modId];
               if (rendered === undefined) {
                 continue;
-              }
-              const info = this.getModuleInfo(modId);
-              const originalBytes =
-                info !== null && typeof info.code === 'string'
-                  ? Buffer.byteLength(info.code, 'utf8')
-                  : null;
-              if (originalBytes !== null) {
-                captured.originalBytesByModId.set(modId, originalBytes);
               }
               modulesOut.push({
                 id: modId,
@@ -2504,7 +2563,7 @@ export async function analyzeReleaseBundle(
                     ? rendered.renderedLength
                     : 0,
                 code: typeof rendered.code === 'string' ? rendered.code : null,
-                originalBytes,
+                originalBytes: null,
               });
             }
             if (typeof item.facadeModuleId === 'string' && item.facadeModuleId.length > 0) {
@@ -2543,10 +2602,9 @@ export async function analyzeReleaseBundle(
               typeof item.source === 'string'
                 ? Buffer.from(item.source, 'utf8')
                 : Buffer.from(item.source);
-            assetsOut.push({
+            rawAssetsOut.push({
               fileName: item.fileName,
-              rawBytes: buf.byteLength,
-              gzipBytes: zlib.gzipSync(buf, { level: 9 }).byteLength,
+              buffer: buf,
             });
           }
         }
@@ -2611,8 +2669,14 @@ export async function analyzeReleaseBundle(
           });
         }
 
+        for (const chunk of chunksOut) {
+          for (const mod of chunk.modules) {
+            mod.originalBytes = captured.originalBytesByModId.get(mod.id) ?? null;
+          }
+        }
+
         captured.chunks = chunksOut;
-        captured.assets = assetsOut;
+        captured.rawAssets = rawAssetsOut;
         captured.moduleInfos = infosOut;
       },
     },
@@ -2648,10 +2712,10 @@ export async function analyzeReleaseBundle(
   // Prefer final post-buildPlugins output returned by vite.build (captures manifest/license/post-assets too)
   const extractFinalFromBuildResult = (
     res: unknown,
-  ): { readonly chunks: RolldownSnapshotChunk[]; readonly assets: RolldownSnapshotAsset[] } | null => {
+  ): { readonly chunks: RolldownSnapshotChunk[]; readonly rawAssets: RawCapturedAsset[] } | null => {
     const outputs: unknown[] = isSafeArray(res) ? Array.from(res) : [res];
     const chunksOut: RolldownSnapshotChunk[] = [];
-    const assetsOut: RolldownSnapshotAsset[] = [];
+    const rawAssetsOut: RawCapturedAsset[] = [];
     let sawOutput = false;
     for (const outObj of outputs) {
       if (!isPlainObject(outObj) || !isSafeArray(outObj['output'])) {
@@ -2715,27 +2779,33 @@ export async function analyzeReleaseBundle(
             typeof item.source === 'string'
               ? Buffer.from(item.source, 'utf8')
               : Buffer.from(item.source);
-          assetsOut.push({
+          rawAssetsOut.push({
             fileName: item.fileName,
-            rawBytes: buf.byteLength,
-            gzipBytes: zlib.gzipSync(buf, { level: 9 }).byteLength,
+            buffer: buf,
           });
         }
       }
     }
-    return sawOutput ? { chunks: chunksOut, assets: assetsOut } : null;
+    return sawOutput ? { chunks: chunksOut, rawAssets: rawAssetsOut } : null;
   };
 
   const finalExtracted = extractFinalFromBuildResult(buildResult);
   const finalChunks = finalExtracted?.chunks ?? captured.chunks;
-  const finalAssets = finalExtracted?.assets ?? captured.assets;
+  const finalRawAssets = finalExtracted?.rawAssets ?? captured.rawAssets;
   const finalModuleInfos = captured.moduleInfos;
 
-  if (finalChunks === null || finalAssets === null || finalModuleInfos === null) {
+  if (finalChunks === null || finalRawAssets === null || finalModuleInfos === null) {
     throw new Error(
       'In-memory Vite/Rolldown bundle capture failed: generateBundle hook did not produce bundle output.',
     );
   }
+
+  // Compress selected final assets ONCE (never twice across generateBundle + final buildResult).
+  const finalAssets: RolldownSnapshotAsset[] = finalRawAssets.map((asset) => ({
+    fileName: asset.fileName,
+    rawBytes: asset.buffer.byteLength,
+    gzipBytes: zlib.gzipSync(asset.buffer, { level: 9 }).byteLength,
+  }));
 
   return analyzeRolldownSnapshot(
     {

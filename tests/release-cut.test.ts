@@ -9744,6 +9744,58 @@ describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
           acStage0b.signal,
         ),
       ).rejects.toThrow(/aborted/i);
+
+      // Commit 24b Retro P0 #1: concurrent/pre-existing directory appearing BEFORE bundleReleaseArtifacts (force=false) MUST NOT be deleted by Stage 7 rollback!
+      const raceBundleDir = path.join(liveReleaseDir, 'race-existing-bundle');
+      const raceSentinel = path.join(raceBundleDir, 'SENTINEL.txt');
+      const raceRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'race-bundle.tar.gz'),
+          bundleOut: raceBundleDir,
+          bundleForce: false,
+          runners: {
+            runPreflight: async () => makeStubPreflight(),
+            bundleArtifacts: (opts) => {
+              // Simulate a concurrent process creating raceBundleDir right before bundleReleaseArtifacts runs
+              fs.mkdirSync(raceBundleDir, { recursive: true });
+              fs.writeFileSync(raceSentinel, 'DO_NOT_DELETE_ME', 'utf8');
+              return bundleReleaseArtifacts(opts);
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(raceRes.ok).toBe(false);
+      expect(fs.existsSync(raceSentinel)).toBe(true);
+      expect(fs.readFileSync(raceSentinel, 'utf8')).toBe('DO_NOT_DELETE_ME');
+
+      // Commit 24b Retro P1 #2: --bundle-out <existing> --bundle-force WITHOUT --summary-out MUST restore prior bundle on Stage 7 provenance failure!
+      const priorBundleDir = path.join(liveReleaseDir, 'prior-force-no-summary');
+      fs.mkdirSync(priorBundleDir, { recursive: true });
+      const priorMarker = path.join(priorBundleDir, 'PRIOR_V1.txt');
+      fs.writeFileSync(priorMarker, 'PRIOR_VALID_BUNDLE', 'utf8');
+      const forceFailNoSummary = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'force-fail-no-summary.tar.gz'),
+          bundleOut: priorBundleDir,
+          bundleForce: true,
+          runners: {
+            runPreflight: async () => makeStubPreflight(),
+            bundleArtifacts: (opts) => {
+              const realBun = bundleReleaseArtifacts(opts);
+              return { ...realBun, archiveSha256: '0'.repeat(64) }; // force Stage 7 provenance mismatch!
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(forceFailNoSummary.ok).toBe(false);
+      expect(fs.existsSync(priorMarker)).toBe(true);
+      expect(fs.readFileSync(priorMarker, 'utf8')).toBe('PRIOR_VALID_BUNDLE');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

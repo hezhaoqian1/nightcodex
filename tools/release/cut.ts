@@ -2676,7 +2676,6 @@ export async function runReleaseCut(
     let summaryOutPreStage7Failed = false;
     let stage7PublishedBundleDir: string | null = null;
     let stage7PriorBundleBackupDir: string | null = null;
-    let stage7CreatedFreshTarget = false;
 
     const preflightSummaryOutLive = (bundleDirCandidate: string | null): void => {
       if (
@@ -2781,8 +2780,7 @@ export async function runReleaseCut(
       const targetDir = stage7PublishedBundleDir ?? canonicalBundleOut;
       const hadPublished = stage7PublishedBundleDir !== null;
       const hadBackup = stage7PriorBundleBackupDir !== null;
-      const hadCreatedFresh = stage7CreatedFreshTarget;
-      if ((hadPublished || hadBackup || hadCreatedFresh) && targetDir !== null) {
+      if ((hadPublished || hadBackup) && targetDir !== null) {
         try {
           let stat: fs.Stats | null = null;
           try {
@@ -2800,7 +2798,6 @@ export async function runReleaseCut(
           rollbackErr = formatUnknownError(rmErr);
         }
         stage7PublishedBundleDir = null;
-        stage7CreatedFreshTarget = false;
       }
       if (stage7PriorBundleBackupDir !== null && canonicalBundleOut !== null) {
         const backupDir = stage7PriorBundleBackupDir;
@@ -3182,14 +3179,9 @@ export async function runReleaseCut(
           }
         }
 
-        // Under --bundle-force + active --summary-out, stash an existing prior bundle atomically so
-        // an in-Stage-7 race or Stage 8 write failure restores the prior bundle intact.
-        if (
-          liveBundleStat !== null &&
-          bundleForce &&
-          effectiveSummaryOut !== null &&
-          !summaryOutConflictBlocked
-        ) {
+        // Under --bundle-force, stash an existing prior bundle atomically so an in-Stage-7
+        // provenance/abort failure or Stage 8 write failure restores the prior bundle intact.
+        if (liveBundleStat !== null && bundleForce) {
           const backupNonce = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
           const backupDir = path.join(
             path.dirname(liveCanonicalBundleOut),
@@ -3223,9 +3215,6 @@ export async function runReleaseCut(
         }
 
         checkAborted();
-        if (liveBundleStat === null) {
-          stage7CreatedFreshTarget = true;
-        }
         const bundleArtifactsFn = runners.bundleArtifacts ?? bundleReleaseArtifacts;
         const bundleReport = bundleArtifactsFn({
           receiptPath: sourceReceiptPath,
@@ -3239,6 +3228,16 @@ export async function runReleaseCut(
             ? { preVerifiedArchive: stage3VerifiedArchiveHint }
             : {}),
         });
+        if (
+          isPlainObject(bundleReport) &&
+          safeReadProp(bundleReport, 'ok', 'bundleReport.ok') === true
+        ) {
+          const rawReportedOut = safeReadProp(bundleReport, 'outDir', 'bundleReport.outDir');
+          const reportedOut = typeof rawReportedOut === 'string' ? tryCanonical(rawReportedOut) : null;
+          if (reportedOut !== null && pathsEqual(reportedOut, canonicalBundleOut)) {
+            stage7PublishedBundleDir = canonicalBundleOut;
+          }
+        }
         checkAborted();
 
         if (bundleReport.ok) {

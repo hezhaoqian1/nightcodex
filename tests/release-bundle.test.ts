@@ -4298,6 +4298,82 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       });
       expect(nestedRes.ok).toBe(false);
       expect(nestedRes.errors.join('\n')).toMatch(/screens\/sub\/evil\.png.*2048|size.*bounds|exceeds/i);
+
+      // Commit 24b Retro P2 #9: renderReleaseNotesMarkdown must NOT overflow 1e308 * 100 to "Infinity"
+      const extremeNotes = renderReleaseNotesMarkdown({
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        mode: 'full',
+        archiveFilename: 'nightcodex-0.1.0.tar.gz',
+        sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+        archiveBytes: 1234,
+        archiveFileCount: 10,
+        archiveSha256: 'a'.repeat(64),
+        aggregateSha256: 'b'.repeat(64),
+        budgetsOk: true,
+        diff: {
+          basePackageName: 'nightcodex',
+          basePackageVersion: '0.1.0',
+          baseAggregateSha256: 'c'.repeat(64),
+          headAggregateSha256: 'b'.repeat(64),
+          jsRawBaseKb: 1e308,
+          jsRawHeadKb: 1e308,
+          jsRawDeltaKb: 1e308,
+          jsGzipBaseKb: 100,
+          jsGzipHeadKb: 100,
+          jsGzipDeltaKb: 0,
+          addedChunks: 0,
+          removedChunks: 0,
+          regressedChunks: 0,
+          improvedChunks: 0,
+          unchangedChunks: 1,
+          budgets: {
+            jsRaw: {
+              headDecimalKb: 1e308,
+              limitDecimalKb: 1e308,
+              headroomDecimalKb: 1e308,
+              utilizationPct: 1e308,
+              overBudget: false,
+            },
+            jsGzip: {
+              headDecimalKb: 100,
+              limitDecimalKb: 200,
+              headroomDecimalKb: 100,
+              utilizationPct: 50,
+              overBudget: false,
+            },
+            cssRaw: {
+              headDecimalKb: 10,
+              limitDecimalKb: 100,
+              headroomDecimalKb: 90,
+              utilizationPct: 10,
+              overBudget: false,
+            },
+            cssGzip: {
+              headDecimalKb: 5,
+              limitDecimalKb: 50,
+              headroomDecimalKb: 45,
+              utilizationPct: 10,
+              overBudget: false,
+            },
+          },
+          chunkDiffs: [
+            {
+              chunkName: 'index',
+              status: 'unchanged',
+              baseRawKb: 1e308,
+              headRawKb: 1e308,
+              deltaRawKb: 1e308,
+              deltaGzipKb: 0,
+              rawHeadroomKb: 1e308,
+              gzipHeadroomKb: 10,
+              overBudget: false,
+            },
+          ],
+        },
+        smoke: null,
+      });
+      expect(extremeNotes).not.toContain('Infinity');
     } finally {
       fs.rmSync(tmpNested, { recursive: true, force: true });
     }

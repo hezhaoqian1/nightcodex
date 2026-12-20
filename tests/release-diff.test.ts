@@ -3976,6 +3976,28 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
     expect(tinyNegHuman).not.toContain('-0.00');
     expect(tinyNegHuman).not.toContain('+0.00');
 
+    // Commit 24b Retro P2 #9: extreme finite 1e308 must NOT overflow * 100 to "Infinity" in Markdown formatter
+    const extremeMd = formatDiffMarkdownReport({
+      ...validDiff,
+      totalsDiff: {
+        ...validDiff.totalsDiff,
+        rawBytes: {
+          ...validDiff.totalsDiff.rawBytes,
+          baseDecimalKb: 1e308,
+          deltaDecimalKb: 1e308,
+          deltaPct: 1e308,
+        },
+        budgets: {
+          ...validDiff.totalsDiff.budgets,
+          jsRaw: {
+            ...validDiff.totalsDiff.budgets.jsRaw,
+            utilizationPct: 1e308,
+          },
+        },
+      },
+    });
+    expect(extremeMd).not.toContain('Infinity');
+
     // R1-4 (P1): throwing TypeError getters on formatDiffMarkdownReport & formatDiffHumanReport throw domain Error (NOT TypeError)
     const throwingBaseDiff = Object.defineProperty({ ok: true }, 'base', {
       enumerable: true,

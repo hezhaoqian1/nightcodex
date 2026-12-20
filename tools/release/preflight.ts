@@ -10,11 +10,14 @@ import {
   assertSafeOutDir,
   compareAscii,
   findForbiddenSymlinkAncestor,
+  formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
   readRegularFileSafeBounded,
+  safeReadDenseArray,
+  safeReadProp,
   validateCliArgv,
   runReleaseBuild,
   scanArtifactExternalUrls,
@@ -1286,19 +1289,19 @@ export async function runNodeCommandStep(options: {
       `Invalid step options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const stepId: unknown = options.id;
+  const stepId: unknown = safeReadProp(rawOptions, 'id', 'step options.id');
   if (typeof stepId !== 'string' || stepId.trim().length === 0) {
     throw new Error(
       `Invalid step id "${formatUntrustedValue(stepId)}" (expected non-empty string).`,
     );
   }
-  const stepLabel: unknown = options.label;
+  const stepLabel: unknown = safeReadProp(rawOptions, 'label', 'step options.label');
   if (typeof stepLabel !== 'string' || stepLabel.trim().length === 0) {
     throw new Error(
       `Invalid step label "${formatUntrustedValue(stepLabel)}" (expected non-empty string).`,
     );
   }
-  const rawCwd: unknown = options.cwd;
+  const rawCwd: unknown = safeReadProp(rawOptions, 'cwd', 'step options.cwd');
   if (
     typeof rawCwd !== 'string' ||
     rawCwd.trim().length === 0 ||
@@ -1317,20 +1320,11 @@ export async function runNodeCommandStep(options: {
   if (resolvedCwdWinErr !== null) {
     throw new Error(resolvedCwdWinErr);
   }
-  const rawArgs: unknown = options.args;
-  if (!isSafeArray(rawArgs)) {
-    throw new Error(
-      `Invalid step args "${formatUntrustedValue(rawArgs)}" (expected array of NUL-free strings).`,
-    );
-  }
+  const rawArgs: unknown = safeReadProp(rawOptions, 'args', 'step args');
+  const rawArgsEntries = safeReadDenseArray(rawArgs, 'step args');
   const validatedArgs: string[] = [];
-  for (let i = 0; i < rawArgs.length; i += 1) {
-    if (!(i in rawArgs)) {
-      throw new Error(
-        `Invalid step args[${i}] (sparse array hole is forbidden; expected array of NUL-free strings).`,
-      );
-    }
-    const arg: unknown = rawArgs[i];
+  for (let i = 0; i < rawArgsEntries.length; i += 1) {
+    const arg: unknown = rawArgsEntries[i];
     if (typeof arg !== 'string' || arg.includes('\0')) {
       throw new Error(
         `Invalid step args "${formatUntrustedValue(rawArgs)}" (expected array of NUL-free strings).`,
@@ -1339,7 +1333,7 @@ export async function runNodeCommandStep(options: {
     validatedArgs.push(arg);
   }
   let validatedExtraEnv: Record<string, string> | null = null;
-  const rawExtraEnv: unknown = options.extraEnv;
+  const rawExtraEnv: unknown = safeReadProp(rawOptions, 'extraEnv', 'step extraEnv');
   if (rawExtraEnv !== undefined) {
     if (!isPlainObject(rawExtraEnv)) {
       throw new Error(
@@ -1347,7 +1341,14 @@ export async function runNodeCommandStep(options: {
       );
     }
     validatedExtraEnv = {};
-    for (const [k, v] of Object.entries(rawExtraEnv)) {
+    let extraEnvKeys: string[];
+    try {
+      extraEnvKeys = Object.keys(rawExtraEnv);
+    } catch (err: unknown) {
+      throw new Error(`Invalid step extraEnv: failed reading keys (${formatSafeUnknownError(err)}).`);
+    }
+    for (const k of extraEnvKeys) {
+      const v: unknown = safeReadProp(rawExtraEnv, k, `step extraEnv[${formatUntrustedValue(k)}]`);
       if (k.length === 0 || k.includes('=') || k.includes('\0') || typeof v !== 'string' || v.includes('\0')) {
         throw new Error(
           `Invalid step extraEnv entry "${formatUntrustedValue(k)}" (expected non-empty NUL/equals-free key and NUL-free string value).`,
@@ -1356,7 +1357,7 @@ export async function runNodeCommandStep(options: {
       validatedExtraEnv[k] = v;
     }
   }
-  const rawTimeoutMs: unknown = options.timeoutMs;
+  const rawTimeoutMs: unknown = safeReadProp(rawOptions, 'timeoutMs', 'step options.timeoutMs');
   if (
     rawTimeoutMs !== undefined &&
     (typeof rawTimeoutMs !== 'number' ||
@@ -1369,7 +1370,9 @@ export async function runNodeCommandStep(options: {
     );
   }
   const validatedTimeoutMs: number | undefined = rawTimeoutMs;
-  const validatedSignal = assertOptionalAbortSignal(options.signal);
+  const validatedSignal = assertOptionalAbortSignal(
+    safeReadProp(rawOptions, 'signal', 'step options.signal'),
+  );
   const start = performance.now();
   if (validatedSignal?.aborted) {
     return {
@@ -1650,11 +1653,11 @@ export async function runReleasePreflight(
       `Invalid preflight options "${formatUntrustedValue(rawOpts)}" (expected plain object).`,
     );
   }
-  const rawRepoRoot: unknown = rawOptions.repoRoot;
+  const rawRepoRoot: unknown = safeReadProp(rawOpts, 'repoRoot', 'preflight options.repoRoot');
   const resolvedRepoRoot = resolveSafePreflightRepoRoot(
     rawRepoRoot !== undefined ? rawRepoRoot : REPO_ROOT,
   );
-  const rawOutDir: unknown = rawOptions.outDir;
+  const rawOutDir: unknown = safeReadProp(rawOpts, 'outDir', 'preflight options.outDir');
   if (
     rawOutDir !== undefined &&
     (typeof rawOutDir !== 'string' ||
@@ -1673,18 +1676,20 @@ export async function runReleasePreflight(
   assertSafePreflightOutDirSegments(requestedOutDir, rawOutDir ?? requestedOutDir);
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
 
-  const mode = rawOptions.mode;
+  const mode = safeReadProp(rawOpts, 'mode', 'preflight options.mode');
   if (mode !== 'fast' && mode !== 'full') {
     throw new Error(
       `Invalid preflight mode "${formatUntrustedValue(mode)}" (expected "fast" or "full").`,
     );
   }
-  const rawTestWorkers: unknown = rawOptions.testWorkers;
+  const rawTestWorkers: unknown = safeReadProp(rawOpts, 'testWorkers', 'preflight options.testWorkers');
   const testWorkers = rawTestWorkers !== undefined ? rawTestWorkers : 2;
   if (testWorkers !== 1 && testWorkers !== 2) {
     throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
-  const validatedSignal = assertOptionalAbortSignal(rawOptions.signal);
+  const validatedSignal = assertOptionalAbortSignal(
+    safeReadProp(rawOpts, 'signal', 'preflight options.signal'),
+  );
 
   const steps: PreflightStepResult[] = [];
   let buildReport: ReleaseBuildReport | null = null;
@@ -1947,7 +1952,7 @@ const VALUE_TAKING_PREFLIGHT_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 function formatPreflightFiniteFixed(value: unknown, digits: number): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
+  return formatFiniteFixedNoNegZero(value, digits);
 }
 
 export function formatPreflightHumanReport(report: ReleasePreflightReport): string {
@@ -1957,18 +1962,16 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
       `Invalid release preflight report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release preflight report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release preflight report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
-  const rawSteps = rawReport['steps'];
-  if (!isSafeArray(rawSteps)) {
-    throw new Error(
-      `Invalid release preflight report.steps "${formatUntrustedValue(rawSteps)}" (expected array).`,
-    );
-  }
+  const rawSteps = safeReadDenseArray(
+    safeReadProp(rawReport, 'steps', 'release preflight report.steps'),
+    'release preflight report.steps',
+  );
   const stepsSnap: Array<{
     readonly id: string;
     readonly ok: boolean;
@@ -1977,62 +1980,54 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
     readonly errors: readonly string[];
   }> = [];
   for (let i = 0; i < rawSteps.length; i += 1) {
-    if (!(i in rawSteps)) {
-      throw new Error(`Invalid release preflight report.steps[${i}] (sparse array hole).`);
-    }
     const rawStep: unknown = rawSteps[i];
     if (!isPlainObject(rawStep)) {
       throw new Error(
         `Invalid release preflight report.steps[${i}] "${formatUntrustedValue(rawStep)}" (expected plain object).`,
       );
     }
-    const stepOk = rawStep['ok'];
+    const stepOk = safeReadProp(rawStep, 'ok', `release preflight report.steps[${i}].ok`);
     if (typeof stepOk !== 'boolean') {
       throw new Error(
         `Invalid release preflight report.steps[${i}].ok "${formatUntrustedValue(stepOk)}" (expected boolean).`,
       );
     }
-    const rawStepErrors = rawStep['errors'];
-    if (!isSafeArray(rawStepErrors)) {
-      throw new Error(
-        `Invalid release preflight report.steps[${i}].errors "${formatUntrustedValue(rawStepErrors)}" (expected array).`,
-      );
-    }
+    const rawStepErrors = safeReadDenseArray(
+      safeReadProp(rawStep, 'errors', `release preflight report.steps[${i}].errors`),
+      `release preflight report.steps[${i}].errors`,
+    );
     const stepErrorsSnap: string[] = [];
     for (let j = 0; j < rawStepErrors.length; j += 1) {
-      if (!(j in rawStepErrors)) {
-        throw new Error(
-          `Invalid release preflight report.steps[${i}].errors[${j}] (sparse array hole).`,
-        );
-      }
       stepErrorsSnap.push(formatUntrustedValue(rawStepErrors[j]));
     }
     stepsSnap.push({
-      id: formatUntrustedValue(rawStep['id']),
+      id: formatUntrustedValue(safeReadProp(rawStep, 'id', `release preflight report.steps[${i}].id`)),
       ok: stepOk,
-      durStr: formatPreflightFiniteFixed(rawStep['durationMs'], 1),
-      summary: formatUntrustedValue(rawStep['summary']),
+      durStr: formatPreflightFiniteFixed(
+        safeReadProp(rawStep, 'durationMs', `release preflight report.steps[${i}].durationMs`),
+        1,
+      ),
+      summary: formatUntrustedValue(
+        safeReadProp(rawStep, 'summary', `release preflight report.steps[${i}].summary`),
+      ),
       errors: stepErrorsSnap,
     });
   }
 
-  const rawFailureReasons = rawReport['failureReasons'];
-  if (!isSafeArray(rawFailureReasons)) {
-    throw new Error(
-      `Invalid release preflight report.failureReasons "${formatUntrustedValue(rawFailureReasons)}" (expected array).`,
-    );
-  }
+  const rawFailureReasons = safeReadDenseArray(
+    safeReadProp(rawReport, 'failureReasons', 'release preflight report.failureReasons'),
+    'release preflight report.failureReasons',
+  );
   const failureReasonsSnap: string[] = [];
   for (let i = 0; i < rawFailureReasons.length; i += 1) {
-    if (!(i in rawFailureReasons)) {
-      throw new Error(
-        `Invalid release preflight report.failureReasons[${i}] (sparse array hole).`,
-      );
-    }
     failureReasonsSnap.push(formatUntrustedValue(rawFailureReasons[i]));
   }
 
-  const rawBuildSummary = rawReport['buildSummary'];
+  const rawBuildSummary = safeReadProp(
+    rawReport,
+    'buildSummary',
+    'release preflight report.buildSummary',
+  );
   let buildSummarySnap: {
     readonly aggregateSha256: unknown;
     readonly reproducible: unknown;
@@ -2044,28 +2039,45 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
         `Invalid release preflight report.buildSummary "${formatUntrustedValue(rawBuildSummary)}" (expected plain object or null).`,
       );
     }
-    const rawRepro = rawBuildSummary['reproducible'];
+    const rawRepro = safeReadProp(
+      rawBuildSummary,
+      'reproducible',
+      'release preflight report.buildSummary.reproducible',
+    );
     if (rawRepro !== null && typeof rawRepro !== 'boolean') {
       throw new Error(
         `Invalid release preflight report.buildSummary.reproducible "${formatUntrustedValue(rawRepro)}" (expected boolean or null).`,
       );
     }
-    const rawBudgetsOk = rawBuildSummary['budgetsOk'];
+    const rawBudgetsOk = safeReadProp(
+      rawBuildSummary,
+      'budgetsOk',
+      'release preflight report.buildSummary.budgetsOk',
+    );
     if (rawBudgetsOk !== null && typeof rawBudgetsOk !== 'boolean') {
       throw new Error(
         `Invalid release preflight report.buildSummary.budgetsOk "${formatUntrustedValue(rawBudgetsOk)}" (expected boolean or null).`,
       );
     }
     buildSummarySnap = {
-      aggregateSha256: rawBuildSummary['aggregateSha256'],
+      aggregateSha256: safeReadProp(
+        rawBuildSummary,
+        'aggregateSha256',
+        'release preflight report.buildSummary.aggregateSha256',
+      ),
       reproducible: rawRepro,
       budgetsOk: rawBudgetsOk,
     };
   }
 
-  const modeStr = formatUntrustedValue(rawReport['mode']);
-  const wallStr = formatPreflightFiniteFixed(rawReport['wallDurationMs'], 2);
-  const outDirStr = formatUntrustedValue(rawReport['outDir']);
+  const modeStr = formatUntrustedValue(safeReadProp(rawReport, 'mode', 'release preflight report.mode'));
+  const wallStr = formatPreflightFiniteFixed(
+    safeReadProp(rawReport, 'wallDurationMs', 'release preflight report.wallDurationMs'),
+    2,
+  );
+  const outDirStr = formatUntrustedValue(
+    safeReadProp(rawReport, 'outDir', 'release preflight report.outDir'),
+  );
 
   const lines: string[] = [];
   lines.push(

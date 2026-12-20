@@ -5043,4 +5043,160 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       }).toThrow(m.pattern);
     }
   });
+
+  it('Commit 24b (Retro P1 #5): rejects MAX_SAFE_INTEGER / throwing Proxies, throwing getters, and explicit null options without raw TypeError', async () => {
+    const makeValid = () => ({
+      ok: true,
+      wallDurationMs: 1200,
+      environment: { chromeVersion: 'Chrome/158', gitSha: 'abc', rendererMode: 'canvas', measuredHz: 60 },
+      options: { port: 16796, seed: 42, floors: 1, subpath: '/nightcodex/', skipDevParity: false },
+      rootPreview: {
+        url: 'http://127.0.0.1:16796/',
+        ok: true,
+        smoke: {
+          canvasWidth: 1024,
+          canvasHeight: 640,
+          canvasNonBlank: true,
+          emittedChunkCount: 11,
+          jsChunkCount: 10,
+          cssChunkCount: 1,
+          httpErrors: [],
+          loadingFailures: [],
+          resizeChecks: [{ passed: true }],
+          pagehideSave: { passed: true },
+          unloadErrorCount: 0,
+        },
+        playthrough: {
+          outcome: 'victory',
+          floorReached: 1,
+          floors: 1,
+          finalFloor: 1,
+          stepsTaken: 10,
+          battlesWon: 1,
+          pactsSucceeded: 0,
+          relicsCollected: 0,
+          emittedChunkCount: 11,
+          finalStateHash: 'h1',
+          browserDomDigest: 'd1',
+          framePacing: { effectiveHz: 60, maxFrameMs: 16.7 },
+          longTasks: { gameplayCount: 0 },
+          perfBudgetNotes: [],
+        },
+        screenshots: { passed: true, files: [{ filename: 'a.png', bytes: 100 }] },
+      },
+      subpath: {
+        url: 'http://127.0.0.1:16796/nightcodex/',
+        ok: true,
+        rootIndex404Verified: true,
+        rootAsset404Verified: true,
+        canvasNonBlank: true,
+        playthrough: { outcome: 'victory', emittedChunkCount: 11, finalStateHash: 'h1', browserDomDigest: 'd1' },
+        parityVsRootPreview: { passed: true, diffs: [] },
+      },
+      devParitySkipped: false,
+      devParity: {
+        url: 'http://127.0.0.1:16797/',
+        ok: true,
+        playthrough: { outcome: 'victory', finalStateHash: 'h1', browserDomDigest: 'd1' },
+        parityVsRootPreview: { passed: true },
+        parityVsSubpath: { passed: true },
+        destroyLifecycle: {
+          passed: true,
+          mounted: true,
+          canvasNonBlankBeforeDestroy: true,
+          stageShellPresentAfterDestroy: false,
+          canvasCountAfterDestroy: 0,
+          testRootChildCountAfterDestroy: 0,
+          errors: [],
+        },
+      },
+      archive: null,
+      failureReasons: [],
+    });
+
+    // Commit 24b Retro P1 #5: MAX_SAFE_INTEGER / throwing Proxies, throwing getters, and explicit null option rejection
+    const hugeLenProxy = new Proxy([], {
+      has(t, p) {
+        if (p === '0') return true;
+        return Reflect.has(t, p);
+      },
+      get(t, p) {
+        if (p === 'length') return Number.MAX_SAFE_INTEGER;
+        if (p === '0') throw new TypeError('ps-elem-read-before-length-bound');
+        return Reflect.get(t, p);
+      },
+    });
+    const hasThrowingProxy = new Proxy(['x'], {
+      has() {
+        throw new TypeError('ps-has-boom');
+      },
+    });
+    const throwingSmokeRep = Object.defineProperty(makeValid(), 'ok', {
+      enumerable: true,
+      get() {
+        throw new TypeError('ps-ok-boom');
+      },
+    });
+    for (const bad of [
+      throwingSmokeRep,
+      { ...makeValid(), failureReasons: hugeLenProxy },
+      { ...makeValid(), failureReasons: hasThrowingProxy },
+    ]) {
+      expect(() => {
+        try {
+          formatPreviewSmokeHumanReport(bad as unknown as PreviewSmokeReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid preview smoke report/i);
+    }
+
+    expect(() =>
+      extractAssetChunkUrls(
+        hugeLenProxy as unknown as Parameters<typeof extractAssetChunkUrls>[0],
+        'http://127.0.0.1:16796/assets/',
+      ),
+    ).toThrow(/Invalid responses/i);
+
+    const throwingCommitOpts = Object.defineProperty({}, 'outputDir', {
+      enumerable: true,
+      get() {
+        throw new TypeError('ps-commit-boom');
+      },
+    });
+    expect(() =>
+      commitCanonicalScreenshots(
+        throwingCommitOpts as unknown as Parameters<typeof commitCanonicalScreenshots>[0],
+      ),
+    ).toThrow(/Invalid screenshot commit options/i);
+
+    const throwingRunOpts = Object.defineProperty({}, 'skipDevParity', {
+      enumerable: true,
+      get() {
+        throw new TypeError('ps-run-boom');
+      },
+    });
+    await expect(
+      runPreviewSmoke(throwingRunOpts as unknown as Parameters<typeof runPreviewSmoke>[0]),
+    ).rejects.toThrow(/Invalid preview smoke options/i);
+
+    // Explicit null tmpRoot & portWaitTimeoutMs MUST be rejected (never silently defaulted via ??)
+    await expect(
+      extractVerifiedReleaseArchiveToTempDir({
+        archivePath: path.join(os.tmpdir(), 'dummy.tar.gz'),
+        tmpRoot: null as unknown as string,
+      }),
+    ).rejects.toThrow(/Invalid tmpRoot/i);
+
+    await expect(
+      startSubpathStaticServer({
+        distDir: os.tmpdir(),
+        subpathPrefix: '/sub/',
+        port: 16895,
+        portWaitTimeoutMs: null as unknown as number,
+      }),
+    ).rejects.toThrow(/Invalid portWaitTimeoutMs/i);
+  });
 });

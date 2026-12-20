@@ -2199,4 +2199,86 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       runReleasePreflight(rev.proxy as unknown as Parameters<typeof runReleasePreflight>[0]),
     ).rejects.toThrow(/Invalid preflight options.*expected plain object/i);
   });
+
+  it('Commit 24b Retro P1 #5: preflight formatters and entrypoints guard MAX_SAFE_INTEGER Proxies, throwing getters, and -0.00', async () => {
+    const validRep = {
+      ok: true,
+      mode: 'fast' as const,
+      repoRoot: '/repo',
+      outDir: '/repo/dist',
+      wallDurationMs: -0.001,
+      steps: [
+        {
+          id: 'typecheck',
+          label: 'typecheck',
+          ok: true,
+          durationMs: -0.01,
+          summary: 'PASS',
+          errors: [],
+        },
+      ],
+      buildSummary: null,
+      failureReasons: [],
+    };
+    const human = formatPreflightHumanReport(validRep);
+    expect(human).not.toContain('-0.00');
+    expect(human).not.toContain('-0.0 ms');
+
+    const hugeLenProxy = new Proxy([], {
+      has(t, p) {
+        if (p === '0') return true;
+        return Reflect.has(t, p);
+      },
+      get(t, p) {
+        if (p === 'length') return Number.MAX_SAFE_INTEGER;
+        if (p === '0') throw new TypeError('pf-elem-read-before-length-bound');
+        return Reflect.get(t, p);
+      },
+    });
+    const hasThrowingProxy = new Proxy(['x'], {
+      has() {
+        throw new TypeError('pf-has-boom');
+      },
+    });
+    const throwingOkRep = Object.defineProperty({ ...validRep }, 'ok', {
+      enumerable: true,
+      get() {
+        throw new TypeError('pf-ok-boom');
+      },
+    });
+    for (const bad of [
+      throwingOkRep,
+      { ...validRep, steps: hugeLenProxy },
+      { ...validRep, failureReasons: hasThrowingProxy },
+    ]) {
+      expect(() => {
+        try {
+          formatPreflightHumanReport(bad as unknown as Parameters<typeof formatPreflightHumanReport>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release preflight report/i);
+    }
+
+    const throwingOpts = Object.defineProperty({}, 'mode', {
+      enumerable: true,
+      get() {
+        throw new TypeError('pf-opt-mode-boom');
+      },
+    });
+    await expect(
+      runReleasePreflight(throwingOpts as unknown as Parameters<typeof runReleasePreflight>[0]),
+    ).rejects.toThrow(/Invalid preflight options/i);
+
+    await expect(
+      runNodeCommandStep({
+        id: 'x',
+        label: 'x',
+        cwd: REPO_ROOT,
+        args: hugeLenProxy as unknown as readonly string[],
+      }),
+    ).rejects.toThrow(/Invalid step args/i);
+  });
 });

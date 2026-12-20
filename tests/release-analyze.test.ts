@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import zlib from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ANALYZE_TOP,
   MAX_ANALYZE_TOP,
@@ -1052,14 +1053,24 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
     const symTarget = path.join(tmpRepo, 'real.json');
     fs.writeFileSync(symTarget, '{"name":"x","version":"1.0.0"}', 'utf8');
     fs.rmSync(path.join(tmpRepo, 'package.json'));
+    let createdPkgSymlink = false;
     try {
       fs.symlinkSync(symTarget, path.join(tmpRepo, 'package.json'));
-      await expect(analyzeReleaseBundle({ repoRoot: tmpRepo })).rejects.toThrow(
-        /symlink|symbolic link|regular/i,
-      );
-      fs.rmSync(path.join(tmpRepo, 'package.json'));
-    } catch {
-      // Windows without Developer Mode may forbid file symlinks; directory junction case is already covered above
+      createdPkgSymlink = true;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) {
+        throw err;
+      }
+    }
+    if (createdPkgSymlink) {
+      try {
+        await expect(analyzeReleaseBundle({ repoRoot: tmpRepo })).rejects.toThrow(
+          /symlink|symbolic link|regular/i,
+        );
+      } finally {
+        fs.rmSync(path.join(tmpRepo, 'package.json'), { force: true });
+      }
     }
 
     // Symlink/junction vite.config.ts is also rejected upfront (junction works without Windows Developer Mode)
@@ -1105,5 +1116,125 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
     const pluginRep = await analyzeReleaseBundle({ repoRoot: pluginRepo });
     expect(pluginRep.chunks.length).toBeGreaterThanOrEqual(1);
     expect(fs.existsSync(path.join(pluginRepo, 'dist'))).toBe(false);
+  });
+
+  it('Commit 24b Retro P1 #6 & P2 #7: reconciles JS assets in totals/budgets and compares --max-module-kb against exact bytes', () => {
+    const base = makeSyntheticSnapshot();
+    const withJsAsset = analyzeRolldownSnapshot({
+      ...base,
+      assets: [
+        ...(base.assets ?? []),
+        { fileName: 'assets/worker-22222222.js', rawBytes: 200_000, gzipBytes: 60_000 },
+      ],
+    });
+    const baseOnlyJs = analyzeRolldownSnapshot(base);
+    expect(withJsAsset.totals.jsRawBytes).toBe(baseOnlyJs.totals.jsRawBytes + 200_000);
+    expect(withJsAsset.totals.jsGzipBytes).toBe(baseOnlyJs.totals.jsGzipBytes + 60_000);
+
+    // JS asset sharing a logical chunk name updates chunk overBudget/headroom consistently with budgets
+    const tightCustomBudgets = {
+      maxTotalJsRawBytes: 10_000_000,
+      maxTotalJsGzipBytes: 10_000_000,
+      maxTotalCssRawBytes: 10_000_000,
+      maxTotalCssGzipBytes: 10_000_000,
+      maxUnknownJsChunkRawBytes: 10_000_000,
+      maxUnknownJsChunkGzipBytes: 10_000_000,
+      requiredChunks: [],
+      chunkBudgets: {
+        'sim-core': { maxRawBytes: 10_000, maxGzipBytes: 10_000 },
+      },
+    };
+    const sharedJsAsset = analyzeRolldownSnapshot(
+      {
+        ...base,
+        assets: [{ fileName: 'assets/sim-core-99999999.js', rawBytes: 8000, gzipBytes: 2000 }],
+      },
+      { budgets: tightCustomBudgets, failOnBudget: true },
+    );
+    expect(sharedJsAsset.budgets.ok).toBe(false);
+    expect(sharedJsAsset.chunks.find((c) => c.chunkName === 'sim-core')?.overBudget).toBe(true);
+
+    // P2 #7: exact byte comparison for --max-module-kb (1004 B > 1.00 kB, 4 B > 0.001 kB)
+    const exact1004 = analyzeRolldownSnapshot(
+      {
+        ...base,
+        chunks: [
+          {
+            fileName: 'assets/index-11111111.js',
+            name: 'index',
+            isEntry: true,
+            code: 'a'.repeat(1004),
+            imports: [],
+            dynamicImports: [],
+            modules: [{ id: '/secret/host/repo/src/main.ts', renderedLength: 1004, code: 'a'.repeat(1004) }],
+          },
+        ],
+        assets: [],
+        moduleInfos: [],
+      },
+      { maxModuleKb: 1.0 },
+    );
+    expect(exact1004.ok).toBe(false);
+    expect(exact1004.gates.checks.find((c) => c.id === 'max-module-kb')?.ok).toBe(false);
+
+    const exact4 = analyzeRolldownSnapshot(
+      {
+        ...base,
+        chunks: [
+          {
+            fileName: 'assets/index-11111111.js',
+            name: 'index',
+            isEntry: true,
+            code: 'abcd',
+            imports: [],
+            dynamicImports: [],
+            modules: [{ id: '/secret/host/repo/src/main.ts', renderedLength: 4, code: 'abcd' }],
+          },
+        ],
+        assets: [],
+        moduleInfos: [],
+      },
+      { maxModuleKb: 0.001 },
+    );
+    expect(exact4.ok).toBe(false);
+    expect(exact4.gates.checks.find((c) => c.id === 'max-module-kb')?.ok).toBe(false);
+  });
+
+  it('Commit 24b Retro P2 #10: analyzeReleaseBundle runs level-9 gzipSync strictly once per emitted chunk and asset (zero double asset compression)', async () => {
+    const miniRepo = makeTempDir('nightcodex-analyze-gzip-once-');
+    fs.writeFileSync(
+      path.join(miniRepo, 'package.json'),
+      JSON.stringify({
+        name: 'gzip-once-fixture',
+        version: '0.1.0',
+        dependencies: { phaser: '3.90.0' },
+        devDependencies: { vite: '8.4.0' },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(miniRepo, 'index.html'),
+      '<!doctype html><html><head><link rel="stylesheet" href="./src/style.css"></head><body><script type="module" src="./src/main.ts"></script></body></html>\n',
+      'utf8',
+    );
+    fs.mkdirSync(path.join(miniRepo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(miniRepo, 'src', 'style.css'), 'body { color: #eef; }\n', 'utf8');
+    fs.writeFileSync(path.join(miniRepo, 'src', 'main.ts'), 'export const answer = 42;\nconsole.log(answer);\n', 'utf8');
+    fs.writeFileSync(
+      path.join(miniRepo, 'vite.config.ts'),
+      'export default { base: "./", build: { manifest: true } };\n',
+      'utf8',
+    );
+
+    const gzipSpy = vi.spyOn(zlib, 'gzipSync');
+    try {
+      const rep = await analyzeReleaseBundle({ repoRoot: miniRepo });
+      expect(rep.chunks.length).toBeGreaterThanOrEqual(1);
+      expect(rep.totals.assetCount).toBeGreaterThanOrEqual(2);
+      // Every chunk is gzipped once in analyzeRolldownSnapshot and every selected final asset is gzipped once in analyzeReleaseBundle
+      expect(gzipSpy).toHaveBeenCalledTimes(rep.chunks.length + rep.totals.assetCount);
+    } finally {
+      gzipSpy.mockRestore();
+    }
   });
 });

@@ -66,6 +66,8 @@ import {
   isPlainObject,
   isSafeArray,
   readRegularFileSafeBounded,
+  safeReadDenseArray,
+  safeReadProp,
   validateCliArgv,
   validateWindowsPathSegments,
   wantsJsonFlagFromRawArgs,
@@ -861,19 +863,34 @@ export async function extractVerifiedReleaseArchiveToTempDir(
       `Invalid archive extraction options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const validatedSignal = assertOptionalAbortSignal(options.signal);
+  const validatedSignal = assertOptionalAbortSignal(
+    safeReadProp(rawOptions, 'signal', 'archive extraction options.signal'),
+  );
   if (validatedSignal?.aborted) {
     throw new Error('Release archive extraction aborted before verification.');
   }
 
-  const resolvedArchivePath = assertSafePreviewPath(options.archivePath, 'archivePath', 'file path');
-  const rawSha256FilePath: unknown = options.sha256FilePath;
+  const resolvedArchivePath = assertSafePreviewPath(
+    safeReadProp(rawOptions, 'archivePath', 'archive extraction options.archivePath'),
+    'archivePath',
+    'file path',
+  );
+  const rawSha256FilePath: unknown = safeReadProp(
+    rawOptions,
+    'sha256FilePath',
+    'archive extraction options.sha256FilePath',
+  );
   const resolvedSha256FilePath =
     rawSha256FilePath !== undefined && rawSha256FilePath !== null
       ? assertSafePreviewPath(rawSha256FilePath, 'sha256FilePath', 'file path')
       : null;
 
-  const rawTmpRoot = options.tmpRoot ?? resolveTmpRoot();
+  const rawTmpRootOpt: unknown = safeReadProp(
+    rawOptions,
+    'tmpRoot',
+    'archive extraction options.tmpRoot',
+  );
+  const rawTmpRoot = rawTmpRootOpt !== undefined ? rawTmpRootOpt : resolveTmpRoot();
   const resolvedTmpRoot = assertSafePreviewPath(rawTmpRoot, 'tmpRoot', 'directory path');
   let canonicalTmpRoot: string;
   try {
@@ -1751,23 +1768,50 @@ export async function startSubpathStaticServer(options: {
       `Invalid subpath static server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const resolvedDistDir = assertSafePreviewPath(options.distDir, 'distDir', 'directory path');
-  const rawPort: unknown = options.port;
+  const resolvedDistDir = assertSafePreviewPath(
+    safeReadProp(rawOptions, 'distDir', 'subpath static server options.distDir'),
+    'distDir',
+    'directory path',
+  );
+  const rawPort: unknown = safeReadProp(rawOptions, 'port', 'subpath static server options.port');
   if (typeof rawPort !== 'number' || !Number.isSafeInteger(rawPort) || rawPort < 1024 || rawPort > 65535) {
     throw new Error(
       `Invalid port "${formatUntrustedValue(rawPort)}" (expected integer in [1024, 65535]).`,
     );
   }
   const validatedPort = rawPort;
-  const rawSubpathPrefix: unknown = options.subpathPrefix;
+  const rawSubpathPrefix: unknown = safeReadProp(
+    rawOptions,
+    'subpathPrefix',
+    'subpath static server options.subpathPrefix',
+  );
   if (typeof rawSubpathPrefix !== 'string' || !isValidSubpathPrefix(rawSubpathPrefix)) {
     throw new Error(
       `Invalid subpath "${formatUntrustedValue(rawSubpathPrefix)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
     );
   }
   const validatedSubpathPrefix = rawSubpathPrefix;
-  const rawPortWaitTimeoutMs = options.portWaitTimeoutMs ?? 0;
-  const validatedSignal = assertOptionalAbortSignal(options.signal);
+  const rawPortWaitTimeoutOpt: unknown = safeReadProp(
+    rawOptions,
+    'portWaitTimeoutMs',
+    'subpath static server options.portWaitTimeoutMs',
+  );
+  let rawPortWaitTimeoutMs = 0;
+  if (rawPortWaitTimeoutOpt !== undefined) {
+    if (
+      typeof rawPortWaitTimeoutOpt !== 'number' ||
+      !Number.isFinite(rawPortWaitTimeoutOpt) ||
+      rawPortWaitTimeoutOpt < 0
+    ) {
+      throw new Error(
+        `Invalid portWaitTimeoutMs "${formatUntrustedValue(rawPortWaitTimeoutOpt)}" (expected non-negative finite number).`,
+      );
+    }
+    rawPortWaitTimeoutMs = rawPortWaitTimeoutOpt;
+  }
+  const validatedSignal = assertOptionalAbortSignal(
+    safeReadProp(rawOptions, 'signal', 'subpath static server options.signal'),
+  );
   if (validatedSignal?.aborted) {
     throw new Error('Subpath static server startup aborted before bind.');
   }
@@ -1963,28 +2007,18 @@ export function extractAssetChunkUrls(
       `Invalid expectedAssetUrlPrefix "${formatUntrustedValue(rawPrefix)}" (expected string).`,
     );
   }
-  const rawResponses: unknown = responses;
-  if (!isSafeArray(rawResponses)) {
-    throw new Error(
-      `Invalid responses "${formatUntrustedValue(rawResponses)}" (expected array of network response records).`,
-    );
-  }
+  const rawResponsesEntries = safeReadDenseArray(responses, 'responses');
   const validatedResponses: NetworkResponseRecord[] = [];
-  for (let i = 0; i < rawResponses.length; i += 1) {
-    if (!(i in rawResponses)) {
-      throw new Error(
-        `Invalid responses[${i}] (sparse array hole is forbidden; expected network response record).`,
-      );
-    }
-    const item: unknown = rawResponses[i];
+  for (let i = 0; i < rawResponsesEntries.length; i += 1) {
+    const item: unknown = rawResponsesEntries[i];
     if (!isPlainObject(item)) {
       throw new Error(
         `Invalid responses[${i}] "${formatUntrustedValue(item)}" (expected plain object).`,
       );
     }
-    const url = item['url'];
-    const status = item['status'];
-    const mimeType = item['mimeType'];
+    const url = safeReadProp(item, 'url', `responses[${i}].url`);
+    const status = safeReadProp(item, 'status', `responses[${i}].status`);
+    const mimeType = safeReadProp(item, 'mimeType', `responses[${i}].mimeType`);
     if (typeof url !== 'string') {
       throw new Error(
         `Invalid responses[${i}].url "${formatUntrustedValue(url)}" (expected string).`,
@@ -2971,14 +3005,20 @@ export function commitCanonicalScreenshots(options: {
       `Invalid screenshot commit options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const resolvedOutputDir = assertSafePreviewPath(options.outputDir, 'outputDir', 'directory path');
-  const rawSelections: unknown = options.selections;
-  if (!isSafeArray(rawSelections)) {
-    throw new Error(
-      `Invalid screenshot selections "${formatUntrustedValue(rawSelections)}" (expected array).`,
-    );
-  }
-  const rawPriorFailureCount: unknown = options.priorFailureCount;
+  const resolvedOutputDir = assertSafePreviewPath(
+    safeReadProp(rawOptions, 'outputDir', 'screenshot commit options.outputDir'),
+    'outputDir',
+    'directory path',
+  );
+  const rawSelectionsEntries = safeReadDenseArray(
+    safeReadProp(rawOptions, 'selections', 'screenshot commit options.selections'),
+    'screenshot selections',
+  );
+  const rawPriorFailureCount: unknown = safeReadProp(
+    rawOptions,
+    'priorFailureCount',
+    'screenshot commit options.priorFailureCount',
+  );
   if (
     typeof rawPriorFailureCount !== 'number' ||
     !Number.isSafeInteger(rawPriorFailureCount) ||
@@ -2988,7 +3028,9 @@ export function commitCanonicalScreenshots(options: {
       `Invalid priorFailureCount "${formatUntrustedValue(rawPriorFailureCount)}" (expected non-negative safe integer).`,
     );
   }
-  const validatedSignal = assertOptionalAbortSignal(options.signal);
+  const validatedSignal = assertOptionalAbortSignal(
+    safeReadProp(rawOptions, 'signal', 'screenshot commit options.signal'),
+  );
   if (validatedSignal?.aborted) {
     throw new Error('Preview smoke aborted by signal before writing screenshots.');
   }
@@ -2997,9 +3039,9 @@ export function commitCanonicalScreenshots(options: {
   if (rawPriorFailureCount > 0) {
     return { files: [], failureReasons };
   }
-  if (rawSelections.length !== 3) {
+  if (rawSelectionsEntries.length !== 3) {
     failureReasons.push(
-      `Expected 3 distinct canonical screenshot PNGs before writing, found ${rawSelections.length}.`,
+      `Expected 3 distinct canonical screenshot PNGs before writing, found ${rawSelectionsEntries.length}.`,
     );
     return { files: [], failureReasons };
   }
@@ -3012,17 +3054,14 @@ export function commitCanonicalScreenshots(options: {
   }[] = [];
   const seenLowerFilenames = new Set<string>();
   const seenKinds = new Set<'explore' | 'battle' | 'final'>();
-  for (let i = 0; i < rawSelections.length; i += 1) {
-    if (!(i in rawSelections)) {
-      throw new Error(`Invalid screenshot selection[${i}] (sparse array hole is forbidden).`);
-    }
-    const rawPicked: unknown = rawSelections[i];
+  for (let i = 0; i < rawSelectionsEntries.length; i += 1) {
+    const rawPicked: unknown = rawSelectionsEntries[i];
     if (!isPlainObject(rawPicked)) {
       throw new Error(
         `Invalid screenshot selection "${formatUntrustedValue(rawPicked)}" (expected plain object).`,
       );
     }
-    const rawKind: unknown = rawPicked['kind'];
+    const rawKind: unknown = safeReadProp(rawPicked, 'kind', `screenshot selection[${i}].kind`);
     if (rawKind !== 'explore' && rawKind !== 'battle' && rawKind !== 'final') {
       throw new Error(
         `Invalid screenshot kind "${formatUntrustedValue(rawKind)}" (expected "explore", "battle", or "final").`,
@@ -3034,7 +3073,7 @@ export function commitCanonicalScreenshots(options: {
       );
     }
     seenKinds.add(rawKind);
-    const rawTag: unknown = rawPicked['tag'];
+    const rawTag: unknown = safeReadProp(rawPicked, 'tag', `screenshot selection[${i}].tag`);
     if (
       typeof rawTag !== 'string' ||
       rawTag.trim().length === 0 ||
@@ -3044,7 +3083,7 @@ export function commitCanonicalScreenshots(options: {
         `Invalid screenshot tag "${formatUntrustedValue(rawTag)}" (expected non-empty control-char-free string).`,
       );
     }
-    const fname: unknown = rawPicked['filename'];
+    const fname: unknown = safeReadProp(rawPicked, 'filename', `screenshot selection[${i}].filename`);
     if (
       typeof fname !== 'string' ||
       fname.trim().length === 0 ||
@@ -3074,7 +3113,11 @@ export function commitCanonicalScreenshots(options: {
       );
     }
     seenLowerFilenames.add(lowerFname);
-    const resolvedSourcePath = assertSafePreviewPath(rawPicked['sourcePath'], 'sourcePath', 'file path');
+    const resolvedSourcePath = assertSafePreviewPath(
+      safeReadProp(rawPicked, 'sourcePath', `screenshot selection[${i}].sourcePath`),
+      'sourcePath',
+      'file path',
+    );
     const destPath = path.join(resolvedOutputDir, fname);
     if (!isStrictSubpath(resolvedOutputDir, destPath) || !pathsEqual(path.dirname(destPath), resolvedOutputDir)) {
       throw new Error(
@@ -3655,22 +3698,28 @@ export async function runPreviewSmoke(
       `Invalid preview smoke options "${formatUntrustedValue(rawOpts)}" (expected plain object).`,
     );
   }
-  const rawSkipDevParity: unknown = rawOptions.skipDevParity;
+  const rawSkipDevParity: unknown = safeReadProp(
+    rawOpts,
+    'skipDevParity',
+    'preview smoke options.skipDevParity',
+  );
   if (typeof rawSkipDevParity !== 'boolean') {
     throw new Error(
       `Invalid skipDevParity "${formatUntrustedValue(rawSkipDevParity)}" (expected boolean).`,
     );
   }
-  const rawJson: unknown = rawOptions.json;
+  const rawJson: unknown = safeReadProp(rawOpts, 'json', 'preview smoke options.json');
   if (rawJson !== undefined && typeof rawJson !== 'boolean') {
     throw new Error(`Invalid json "${formatUntrustedValue(rawJson)}" (expected boolean).`);
   }
-  const rawHelp: unknown = rawOptions.help;
+  const rawHelp: unknown = safeReadProp(rawOpts, 'help', 'preview smoke options.help');
   if (rawHelp !== undefined && typeof rawHelp !== 'boolean') {
     throw new Error(`Invalid help "${formatUntrustedValue(rawHelp)}" (expected boolean).`);
   }
-  const externalSignal = assertOptionalAbortSignal(rawOptions.signal);
-  const rawRepoRoot: unknown = rawOptions.repoRoot;
+  const externalSignal = assertOptionalAbortSignal(
+    safeReadProp(rawOpts, 'signal', 'preview smoke options.signal'),
+  );
+  const rawRepoRoot: unknown = safeReadProp(rawOpts, 'repoRoot', 'preview smoke options.repoRoot');
   const repoRoot =
     rawRepoRoot !== undefined
       ? resolveSafePreviewRepoRoot(rawRepoRoot)
@@ -3678,7 +3727,11 @@ export async function runPreviewSmoke(
   const defaultDistDir = path.resolve(repoRoot, 'dist');
 
   let resolvedArchivePath: string | null = null;
-  const rawArchivePath: unknown = rawOptions.archivePath;
+  const rawArchivePath: unknown = safeReadProp(
+    rawOpts,
+    'archivePath',
+    'preview smoke options.archivePath',
+  );
   if (rawArchivePath !== undefined && rawArchivePath !== null) {
     resolvedArchivePath = assertSafePreviewPath(
       rawArchivePath,
@@ -3689,7 +3742,11 @@ export async function runPreviewSmoke(
   }
 
   let resolvedSha256FilePath: string | null = null;
-  const rawSha256FilePath: unknown = rawOptions.sha256FilePath;
+  const rawSha256FilePath: unknown = safeReadProp(
+    rawOpts,
+    'sha256FilePath',
+    'preview smoke options.sha256FilePath',
+  );
   if (rawSha256FilePath !== undefined && rawSha256FilePath !== null) {
     if (resolvedArchivePath === null) {
       throw new Error('Option sha256FilePath is only valid when archivePath is also specified.');
@@ -3702,7 +3759,7 @@ export async function runPreviewSmoke(
     );
   }
 
-  const rawDistDir: unknown = rawOptions.distDir;
+  const rawDistDir: unknown = safeReadProp(rawOpts, 'distDir', 'preview smoke options.distDir');
   const distDir =
     rawDistDir !== undefined
       ? assertSafePreviewPath(rawDistDir, 'distDir', 'directory path', repoRoot)
@@ -3759,7 +3816,11 @@ export async function runPreviewSmoke(
 
   let resolvedScreenshotsDir: string | null = null;
   let canonicalScreenshotsDir: string | null = null;
-  const rawScreenshotsDir: unknown = rawOptions.screenshotsDir;
+  const rawScreenshotsDir: unknown = safeReadProp(
+    rawOpts,
+    'screenshotsDir',
+    'preview smoke options.screenshotsDir',
+  );
   if (rawScreenshotsDir !== null) {
     resolvedScreenshotsDir = assertSafePreviewPath(
       rawScreenshotsDir,
@@ -3845,13 +3906,49 @@ export async function runPreviewSmoke(
     }
   }
 
+  const rawPortVal: unknown = safeReadProp(rawOpts, 'port', 'preview smoke options.port');
+  const rawSeedVal: unknown = safeReadProp(rawOpts, 'seed', 'preview smoke options.seed');
+  const rawFloorsVal: unknown = safeReadProp(rawOpts, 'floors', 'preview smoke options.floors');
+  const rawSubpathVal: unknown = safeReadProp(rawOpts, 'subpath', 'preview smoke options.subpath');
+
+  if (
+    typeof rawPortVal !== 'number' ||
+    !Number.isSafeInteger(rawPortVal) ||
+    rawPortVal < 1024 ||
+    rawPortVal > 65535
+  ) {
+    throw new Error(
+      `Invalid port "${formatUntrustedValue(rawPortVal)}" (expected integer in [1024, 65535]).`,
+    );
+  }
+  if (typeof rawSeedVal !== 'number' || !Number.isSafeInteger(rawSeedVal) || rawSeedVal < 0) {
+    throw new Error(
+      `Invalid seed "${formatUntrustedValue(rawSeedVal)}" (expected non-negative safe integer).`,
+    );
+  }
+  if (
+    typeof rawFloorsVal !== 'number' ||
+    !Number.isSafeInteger(rawFloorsVal) ||
+    rawFloorsVal < 1 ||
+    rawFloorsVal > 5
+  ) {
+    throw new Error(
+      `Invalid floors "${formatUntrustedValue(rawFloorsVal)}" (expected integer in [1, 5]).`,
+    );
+  }
+  if (typeof rawSubpathVal !== 'string' || !isValidSubpathPrefix(rawSubpathVal)) {
+    throw new Error(
+      `Invalid subpath "${formatUntrustedValue(rawSubpathVal)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+    );
+  }
+
   const options: PreviewSmokeOptions = {
     repoRoot,
     distDir,
-    port: rawOptions.port,
-    seed: rawOptions.seed,
-    floors: rawOptions.floors,
-    subpath: rawOptions.subpath,
+    port: rawPortVal,
+    seed: rawSeedVal,
+    floors: rawFloorsVal,
+    subpath: rawSubpathVal,
     screenshotsDir: resolvedScreenshotsDir,
     skipDevParity: rawSkipDevParity,
     json: rawJson ?? false,
@@ -3859,27 +3956,6 @@ export async function runPreviewSmoke(
     ...(resolvedArchivePath !== null ? { archivePath: resolvedArchivePath } : {}),
     ...(resolvedSha256FilePath !== null ? { sha256FilePath: resolvedSha256FilePath } : {}),
   };
-
-  if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
-    throw new Error(
-      `Invalid port "${formatUntrustedValue(options.port)}" (expected integer in [1024, 65535]).`,
-    );
-  }
-  if (!Number.isSafeInteger(options.seed) || options.seed < 0) {
-    throw new Error(
-      `Invalid seed "${formatUntrustedValue(options.seed)}" (expected non-negative safe integer).`,
-    );
-  }
-  if (!Number.isSafeInteger(options.floors) || options.floors < 1 || options.floors > 5) {
-    throw new Error(
-      `Invalid floors "${formatUntrustedValue(options.floors)}" (expected integer in [1, 5]).`,
-    );
-  }
-  if (!isValidSubpathPrefix(options.subpath)) {
-    throw new Error(
-      `Invalid subpath "${formatUntrustedValue(options.subpath)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
-    );
-  }
 
   if (resolvedArchivePath === null) {
     let distDirStat: fs.Stats | null = null;
@@ -4567,19 +4643,15 @@ function assertPreviewSmokePlainObject(
 }
 
 function assertPreviewSmokeDenseArray(value: unknown, label: string): readonly unknown[] {
-  if (!isSafeArray(value)) {
-    throw new Error(
-      `Invalid preview smoke report.${label} "${formatUntrustedValue(value)}" (expected array).`,
-    );
-  }
-  const snap: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (!(i in value)) {
-      throw new Error(`Invalid preview smoke report.${label}[${i}] (sparse array hole).`);
-    }
-    snap.push(value[i]);
-  }
-  return snap;
+  return safeReadDenseArray(value, `preview smoke report.${label}`);
+}
+
+function readPreviewSmokeProp(
+  obj: Readonly<Record<string, unknown>>,
+  key: string,
+  label: string,
+): unknown {
+  return safeReadProp(obj, key, `preview smoke report.${label}`);
 }
 
 export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): string {
@@ -4589,44 +4661,56 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
       `Invalid preview smoke report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = readPreviewSmokeProp(rawReport, 'ok', 'ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid preview smoke report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
-  const env = assertPreviewSmokePlainObject(rawReport['environment'], 'environment');
-  const optionsObj = assertPreviewSmokePlainObject(rawReport['options'], 'options');
-  const rootPreview = assertPreviewSmokePlainObject(rawReport['rootPreview'], 'rootPreview');
-  const rawRootPreviewOk = rootPreview['ok'];
+  const env = assertPreviewSmokePlainObject(
+    readPreviewSmokeProp(rawReport, 'environment', 'environment'),
+    'environment',
+  );
+  const optionsObj = assertPreviewSmokePlainObject(
+    readPreviewSmokeProp(rawReport, 'options', 'options'),
+    'options',
+  );
+  const rootPreview = assertPreviewSmokePlainObject(
+    readPreviewSmokeProp(rawReport, 'rootPreview', 'rootPreview'),
+    'rootPreview',
+  );
+  const rawRootPreviewOk = readPreviewSmokeProp(rootPreview, 'ok', 'rootPreview.ok');
   if (typeof rawRootPreviewOk !== 'boolean') {
     throw new Error(
       `Invalid preview smoke report.rootPreview.ok "${formatUntrustedValue(rawRootPreviewOk)}" (expected boolean).`,
     );
   }
-  const smoke = assertPreviewSmokePlainObject(rootPreview['smoke'], 'rootPreview.smoke');
+  const smoke = assertPreviewSmokePlainObject(
+    readPreviewSmokeProp(rootPreview, 'smoke', 'rootPreview.smoke'),
+    'rootPreview.smoke',
+  );
   const rootRun = assertPreviewSmokePlainObject(
-    rootPreview['playthrough'],
+    readPreviewSmokeProp(rootPreview, 'playthrough', 'rootPreview.playthrough'),
     'rootPreview.playthrough',
   );
   const rootFramePacing = assertPreviewSmokePlainObject(
-    rootRun['framePacing'],
+    readPreviewSmokeProp(rootRun, 'framePacing', 'rootPreview.playthrough.framePacing'),
     'rootPreview.playthrough.framePacing',
   );
   const rootLongTasks = assertPreviewSmokePlainObject(
-    rootRun['longTasks'],
+    readPreviewSmokeProp(rootRun, 'longTasks', 'rootPreview.playthrough.longTasks'),
     'rootPreview.playthrough.longTasks',
   );
   const smokeHttpErrors = assertPreviewSmokeDenseArray(
-    smoke['httpErrors'],
+    readPreviewSmokeProp(smoke, 'httpErrors', 'rootPreview.smoke.httpErrors'),
     'rootPreview.smoke.httpErrors',
   );
   const smokeLoadFailures = assertPreviewSmokeDenseArray(
-    smoke['loadingFailures'],
+    readPreviewSmokeProp(smoke, 'loadingFailures', 'rootPreview.smoke.loadingFailures'),
     'rootPreview.smoke.loadingFailures',
   );
   const smokeResizeRaw = assertPreviewSmokeDenseArray(
-    smoke['resizeChecks'],
+    readPreviewSmokeProp(smoke, 'resizeChecks', 'rootPreview.smoke.resizeChecks'),
     'rootPreview.smoke.resizeChecks',
   );
   let smokeResizePassed = 0;
@@ -4635,7 +4719,11 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
       smokeResizeRaw[i],
       `rootPreview.smoke.resizeChecks[${i}]`,
     );
-    const rawResizePassed = r['passed'];
+    const rawResizePassed = readPreviewSmokeProp(
+      r,
+      'passed',
+      `rootPreview.smoke.resizeChecks[${i}].passed`,
+    );
     if (typeof rawResizePassed !== 'boolean') {
       throw new Error(
         `Invalid preview smoke report.rootPreview.smoke.resizeChecks[${i}].passed "${formatUntrustedValue(rawResizePassed)}" (expected boolean).`,
@@ -4646,32 +4734,40 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
     }
   }
   const smokePagehideSave = assertPreviewSmokePlainObject(
-    smoke['pagehideSave'],
+    readPreviewSmokeProp(smoke, 'pagehideSave', 'rootPreview.smoke.pagehideSave'),
     'rootPreview.smoke.pagehideSave',
   );
-  const rawPagehidePassed = smokePagehideSave['passed'];
+  const rawPagehidePassed = readPreviewSmokeProp(
+    smokePagehideSave,
+    'passed',
+    'rootPreview.smoke.pagehideSave.passed',
+  );
   if (typeof rawPagehidePassed !== 'boolean') {
     throw new Error(
       `Invalid preview smoke report.rootPreview.smoke.pagehideSave.passed "${formatUntrustedValue(rawPagehidePassed)}" (expected boolean).`,
     );
   }
   const rootPerfNotes = assertPreviewSmokeDenseArray(
-    rootRun['perfBudgetNotes'],
+    readPreviewSmokeProp(rootRun, 'perfBudgetNotes', 'rootPreview.playthrough.perfBudgetNotes'),
     'rootPreview.playthrough.perfBudgetNotes',
   ).map((n) => formatUntrustedValue(n));
 
-  const rawShots = rootPreview['screenshots'];
+  const rawShots = readPreviewSmokeProp(rootPreview, 'screenshots', 'rootPreview.screenshots');
   let shotsSnap: { readonly passed: boolean; readonly fileLabels: readonly string[] } | null = null;
   if (rawShots !== null && rawShots !== undefined) {
     const shotsObj = assertPreviewSmokePlainObject(rawShots, 'rootPreview.screenshots');
-    const rawShotsPassed = shotsObj['passed'];
+    const rawShotsPassed = readPreviewSmokeProp(
+      shotsObj,
+      'passed',
+      'rootPreview.screenshots.passed',
+    );
     if (typeof rawShotsPassed !== 'boolean') {
       throw new Error(
         `Invalid preview smoke report.rootPreview.screenshots.passed "${formatUntrustedValue(rawShotsPassed)}" (expected boolean).`,
       );
     }
     const rawFiles = assertPreviewSmokeDenseArray(
-      shotsObj['files'],
+      readPreviewSmokeProp(shotsObj, 'files', 'rootPreview.screenshots.files'),
       'rootPreview.screenshots.files',
     );
     const fileLabels: string[] = [];
@@ -4681,7 +4777,7 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
         `rootPreview.screenshots.files[${i}]`,
       );
       fileLabels.push(
-        `${formatUntrustedValue(f['filename'])}=${formatUntrustedValue(f['bytes'])}B`,
+        `${formatUntrustedValue(readPreviewSmokeProp(f, 'filename', `rootPreview.screenshots.files[${i}].filename`))}=${formatUntrustedValue(readPreviewSmokeProp(f, 'bytes', `rootPreview.screenshots.files[${i}].bytes`))}B`,
       );
     }
     shotsSnap = {
@@ -4690,43 +4786,57 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
     };
   }
 
-  const sub = assertPreviewSmokePlainObject(rawReport['subpath'], 'subpath');
-  const rawSubOk = sub['ok'];
+  const sub = assertPreviewSmokePlainObject(
+    readPreviewSmokeProp(rawReport, 'subpath', 'subpath'),
+    'subpath',
+  );
+  const rawSubOk = readPreviewSmokeProp(sub, 'ok', 'subpath.ok');
   if (typeof rawSubOk !== 'boolean') {
     throw new Error(
       `Invalid preview smoke report.subpath.ok "${formatUntrustedValue(rawSubOk)}" (expected boolean).`,
     );
   }
-  const subRun = assertPreviewSmokePlainObject(sub['playthrough'], 'subpath.playthrough');
+  const subRun = assertPreviewSmokePlainObject(
+    readPreviewSmokeProp(sub, 'playthrough', 'subpath.playthrough'),
+    'subpath.playthrough',
+  );
   const subParity = assertPreviewSmokePlainObject(
-    sub['parityVsRootPreview'],
+    readPreviewSmokeProp(sub, 'parityVsRootPreview', 'subpath.parityVsRootPreview'),
     'subpath.parityVsRootPreview',
   );
-  const rawSubParityPassed = subParity['passed'];
+  const rawSubParityPassed = readPreviewSmokeProp(
+    subParity,
+    'passed',
+    'subpath.parityVsRootPreview.passed',
+  );
   if (typeof rawSubParityPassed !== 'boolean') {
     throw new Error(
       `Invalid preview smoke report.subpath.parityVsRootPreview.passed "${formatUntrustedValue(rawSubParityPassed)}" (expected boolean).`,
     );
   }
   const subParityDiffs = assertPreviewSmokeDenseArray(
-    subParity['diffs'],
+    readPreviewSmokeProp(subParity, 'diffs', 'subpath.parityVsRootPreview.diffs'),
     'subpath.parityVsRootPreview.diffs',
   ).map((d) => formatUntrustedValue(d));
 
-  const rawArchive = rawReport['archive'];
+  const rawArchive = readPreviewSmokeProp(rawReport, 'archive', 'archive');
   const archiveObj =
     rawArchive !== undefined && rawArchive !== null
       ? assertPreviewSmokePlainObject(rawArchive, 'archive')
       : null;
 
-  const rawDevParitySkipped = rawReport['devParitySkipped'];
+  const rawDevParitySkipped = readPreviewSmokeProp(
+    rawReport,
+    'devParitySkipped',
+    'devParitySkipped',
+  );
   if (typeof rawDevParitySkipped !== 'boolean') {
     throw new Error(
       `Invalid preview smoke report.devParitySkipped "${formatUntrustedValue(rawDevParitySkipped)}" (expected boolean).`,
     );
   }
   const devParitySkipped = rawDevParitySkipped;
-  const rawDevParity = rawReport['devParity'];
+  const rawDevParity = readPreviewSmokeProp(rawReport, 'devParity', 'devParity');
   let devSnap: {
     readonly url: string;
     readonly ok: boolean;
@@ -4745,95 +4855,144 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   } | null = null;
   if (!devParitySkipped && rawDevParity !== null && rawDevParity !== undefined) {
     const dev = assertPreviewSmokePlainObject(rawDevParity, 'devParity');
-    const rawDevOk = dev['ok'];
+    const rawDevOk = readPreviewSmokeProp(dev, 'ok', 'devParity.ok');
     if (typeof rawDevOk !== 'boolean') {
       throw new Error(
         `Invalid preview smoke report.devParity.ok "${formatUntrustedValue(rawDevOk)}" (expected boolean).`,
       );
     }
-    const devRun = assertPreviewSmokePlainObject(dev['playthrough'], 'devParity.playthrough');
+    const devRun = assertPreviewSmokePlainObject(
+      readPreviewSmokeProp(dev, 'playthrough', 'devParity.playthrough'),
+      'devParity.playthrough',
+    );
     const devVsRoot = assertPreviewSmokePlainObject(
-      dev['parityVsRootPreview'],
+      readPreviewSmokeProp(dev, 'parityVsRootPreview', 'devParity.parityVsRootPreview'),
       'devParity.parityVsRootPreview',
     );
-    const rawDevVsRootPassed = devVsRoot['passed'];
+    const rawDevVsRootPassed = readPreviewSmokeProp(
+      devVsRoot,
+      'passed',
+      'devParity.parityVsRootPreview.passed',
+    );
     if (typeof rawDevVsRootPassed !== 'boolean') {
       throw new Error(
         `Invalid preview smoke report.devParity.parityVsRootPreview.passed "${formatUntrustedValue(rawDevVsRootPassed)}" (expected boolean).`,
       );
     }
     const devVsSub = assertPreviewSmokePlainObject(
-      dev['parityVsSubpath'],
+      readPreviewSmokeProp(dev, 'parityVsSubpath', 'devParity.parityVsSubpath'),
       'devParity.parityVsSubpath',
     );
-    const rawDevVsSubPassed = devVsSub['passed'];
+    const rawDevVsSubPassed = readPreviewSmokeProp(
+      devVsSub,
+      'passed',
+      'devParity.parityVsSubpath.passed',
+    );
     if (typeof rawDevVsSubPassed !== 'boolean') {
       throw new Error(
         `Invalid preview smoke report.devParity.parityVsSubpath.passed "${formatUntrustedValue(rawDevVsSubPassed)}" (expected boolean).`,
       );
     }
     const devDestroy = assertPreviewSmokePlainObject(
-      dev['destroyLifecycle'],
+      readPreviewSmokeProp(dev, 'destroyLifecycle', 'devParity.destroyLifecycle'),
       'devParity.destroyLifecycle',
     );
-    const rawDevDestroyPassed = devDestroy['passed'];
+    const rawDevDestroyPassed = readPreviewSmokeProp(
+      devDestroy,
+      'passed',
+      'devParity.destroyLifecycle.passed',
+    );
     if (typeof rawDevDestroyPassed !== 'boolean') {
       throw new Error(
         `Invalid preview smoke report.devParity.destroyLifecycle.passed "${formatUntrustedValue(rawDevDestroyPassed)}" (expected boolean).`,
       );
     }
     const devDestroyErrors = assertPreviewSmokeDenseArray(
-      devDestroy['errors'],
+      readPreviewSmokeProp(devDestroy, 'errors', 'devParity.destroyLifecycle.errors'),
       'devParity.destroyLifecycle.errors',
     );
     devSnap = {
-      url: formatUntrustedValue(dev['url']),
+      url: formatUntrustedValue(readPreviewSmokeProp(dev, 'url', 'devParity.url')),
       ok: rawDevOk,
-      outcome: formatUntrustedValue(devRun['outcome']),
-      hash: formatUntrustedValue(devRun['finalStateHash']),
-      domDigest: formatUntrustedValue(devRun['browserDomDigest']),
+      outcome: formatUntrustedValue(
+        readPreviewSmokeProp(devRun, 'outcome', 'devParity.playthrough.outcome'),
+      ),
+      hash: formatUntrustedValue(
+        readPreviewSmokeProp(devRun, 'finalStateHash', 'devParity.playthrough.finalStateHash'),
+      ),
+      domDigest: formatUntrustedValue(
+        readPreviewSmokeProp(devRun, 'browserDomDigest', 'devParity.playthrough.browserDomDigest'),
+      ),
       vsRootPassed: rawDevVsRootPassed,
       vsSubpathPassed: rawDevVsSubPassed,
       destroyPassed: rawDevDestroyPassed,
-      mounted: formatUntrustedValue(devDestroy['mounted']),
-      preNonBlank: formatUntrustedValue(devDestroy['canvasNonBlankBeforeDestroy']),
-      postShell: formatUntrustedValue(devDestroy['stageShellPresentAfterDestroy']),
-      postCanvas: formatUntrustedValue(devDestroy['canvasCountAfterDestroy']),
-      postRootChildren: formatUntrustedValue(devDestroy['testRootChildCountAfterDestroy']),
+      mounted: formatUntrustedValue(
+        readPreviewSmokeProp(devDestroy, 'mounted', 'devParity.destroyLifecycle.mounted'),
+      ),
+      preNonBlank: formatUntrustedValue(
+        readPreviewSmokeProp(
+          devDestroy,
+          'canvasNonBlankBeforeDestroy',
+          'devParity.destroyLifecycle.canvasNonBlankBeforeDestroy',
+        ),
+      ),
+      postShell: formatUntrustedValue(
+        readPreviewSmokeProp(
+          devDestroy,
+          'stageShellPresentAfterDestroy',
+          'devParity.destroyLifecycle.stageShellPresentAfterDestroy',
+        ),
+      ),
+      postCanvas: formatUntrustedValue(
+        readPreviewSmokeProp(
+          devDestroy,
+          'canvasCountAfterDestroy',
+          'devParity.destroyLifecycle.canvasCountAfterDestroy',
+        ),
+      ),
+      postRootChildren: formatUntrustedValue(
+        readPreviewSmokeProp(
+          devDestroy,
+          'testRootChildCountAfterDestroy',
+          'devParity.destroyLifecycle.testRootChildCountAfterDestroy',
+        ),
+      ),
       destroyErrorCount: devDestroyErrors.length,
     };
   }
 
   const failureReasonsSnap = assertPreviewSmokeDenseArray(
-    rawReport['failureReasons'],
+    readPreviewSmokeProp(rawReport, 'failureReasons', 'failureReasons'),
     'failureReasons',
   ).map((r) => formatUntrustedValue(r));
 
   const lines: string[] = [];
-  const rawMeasuredHz = env['measuredHz'];
+  const rawMeasuredHz = readPreviewSmokeProp(env, 'measuredHz', 'environment.measuredHz');
   lines.push(
-    `Nightcodex Preview Smoke — ${rawOk ? 'PASS' : 'FAIL'} (${formatUntrustedValue(rawReport['wallDurationMs'])}ms) | Chrome=${formatUntrustedValue(env['chromeVersion'])} | git=${formatUntrustedValue(env['gitSha'])} | renderer=${formatUntrustedValue(env['rendererMode'])}${rawMeasuredHz !== undefined && rawMeasuredHz !== null ? ` (${formatUntrustedValue(rawMeasuredHz)}Hz)` : ''}`,
+    `Nightcodex Preview Smoke — ${rawOk ? 'PASS' : 'FAIL'} (${formatUntrustedValue(readPreviewSmokeProp(rawReport, 'wallDurationMs', 'wallDurationMs'))}ms) | Chrome=${formatUntrustedValue(readPreviewSmokeProp(env, 'chromeVersion', 'environment.chromeVersion'))} | git=${formatUntrustedValue(readPreviewSmokeProp(env, 'gitSha', 'environment.gitSha'))} | renderer=${formatUntrustedValue(readPreviewSmokeProp(env, 'rendererMode', 'environment.rendererMode'))}${rawMeasuredHz !== undefined && rawMeasuredHz !== null ? ` (${formatUntrustedValue(rawMeasuredHz)}Hz)` : ''}`,
   );
   lines.push(
-    `Config: port=${formatUntrustedValue(optionsObj['port'])} seed=${formatUntrustedValue(optionsObj['seed'])} floors=${formatUntrustedValue(optionsObj['floors'])} subpath=${formatUntrustedValue(optionsObj['subpath'])} skipDevParity=${formatUntrustedValue(optionsObj['skipDevParity'])}`,
+    `Config: port=${formatUntrustedValue(readPreviewSmokeProp(optionsObj, 'port', 'options.port'))} seed=${formatUntrustedValue(readPreviewSmokeProp(optionsObj, 'seed', 'options.seed'))} floors=${formatUntrustedValue(readPreviewSmokeProp(optionsObj, 'floors', 'options.floors'))} subpath=${formatUntrustedValue(readPreviewSmokeProp(optionsObj, 'subpath', 'options.subpath'))} skipDevParity=${formatUntrustedValue(readPreviewSmokeProp(optionsObj, 'skipDevParity', 'options.skipDevParity'))}`,
   );
   if (archiveObj !== null) {
-    const archAgg = archiveObj['aggregateSha256'];
+    const archAgg = readPreviewSmokeProp(archiveObj, 'aggregateSha256', 'archive.aggregateSha256');
     lines.push(
-      `Archive: ${formatUntrustedValue(archiveObj['archivePath'])} (files=${formatUntrustedValue(archiveObj['fileCount'])}, sha256=${formatUntrustedValue(archiveObj['archiveSha256'])}${archAgg !== null && archAgg !== undefined ? `, buildSha256=${formatUntrustedValue(archAgg)}` : ''})`,
+      `Archive: ${formatUntrustedValue(readPreviewSmokeProp(archiveObj, 'archivePath', 'archive.archivePath'))} (files=${formatUntrustedValue(readPreviewSmokeProp(archiveObj, 'fileCount', 'archive.fileCount'))}, sha256=${formatUntrustedValue(readPreviewSmokeProp(archiveObj, 'archiveSha256', 'archive.archiveSha256'))}${archAgg !== null && archAgg !== undefined ? `, buildSha256=${formatUntrustedValue(archAgg)}` : ''})`,
     );
-    lines.push(`Checksum: ${formatUntrustedValue(archiveObj['sha256FilePath'])}`);
+    lines.push(
+      `Checksum: ${formatUntrustedValue(readPreviewSmokeProp(archiveObj, 'sha256FilePath', 'archive.sha256FilePath'))}`,
+    );
   }
   lines.push('');
 
   lines.push(
-    `[Step 1] Root vite preview (${formatUntrustedValue(rootPreview['url'])}): ${rawRootPreviewOk ? 'PASS' : 'FAIL'}`,
+    `[Step 1] Root vite preview (${formatUntrustedValue(readPreviewSmokeProp(rootPreview, 'url', 'rootPreview.url'))}): ${rawRootPreviewOk ? 'PASS' : 'FAIL'}`,
   );
   lines.push(
-    `  smoke: canvas=${formatUntrustedValue(smoke['canvasWidth'])}x${formatUntrustedValue(smoke['canvasHeight'])} nonBlank=${formatUntrustedValue(smoke['canvasNonBlank'])} chunks=${formatUntrustedValue(smoke['emittedChunkCount'])} (js=${formatUntrustedValue(smoke['jsChunkCount'])}, css=${formatUntrustedValue(smoke['cssChunkCount'])}) httpErrors=${smokeHttpErrors.length} loadFail=${smokeLoadFailures.length} resize=${smokeResizePassed}/${smokeResizeRaw.length} pagehideSave=${rawPagehidePassed ? 'OK' : 'FAIL'} unloadErrors=${formatUntrustedValue(smoke['unloadErrorCount'])}`,
+    `  smoke: canvas=${formatUntrustedValue(readPreviewSmokeProp(smoke, 'canvasWidth', 'rootPreview.smoke.canvasWidth'))}x${formatUntrustedValue(readPreviewSmokeProp(smoke, 'canvasHeight', 'rootPreview.smoke.canvasHeight'))} nonBlank=${formatUntrustedValue(readPreviewSmokeProp(smoke, 'canvasNonBlank', 'rootPreview.smoke.canvasNonBlank'))} chunks=${formatUntrustedValue(readPreviewSmokeProp(smoke, 'emittedChunkCount', 'rootPreview.smoke.emittedChunkCount'))} (js=${formatUntrustedValue(readPreviewSmokeProp(smoke, 'jsChunkCount', 'rootPreview.smoke.jsChunkCount'))}, css=${formatUntrustedValue(readPreviewSmokeProp(smoke, 'cssChunkCount', 'rootPreview.smoke.cssChunkCount'))}) httpErrors=${smokeHttpErrors.length} loadFail=${smokeLoadFailures.length} resize=${smokeResizePassed}/${smokeResizeRaw.length} pagehideSave=${rawPagehidePassed ? 'OK' : 'FAIL'} unloadErrors=${formatUntrustedValue(readPreviewSmokeProp(smoke, 'unloadErrorCount', 'rootPreview.smoke.unloadErrorCount'))}`,
   );
   lines.push(
-    `  playthrough: outcome=${formatUntrustedValue(rootRun['outcome'])} floor=${formatUntrustedValue(rootRun['floorReached'])}/${formatUntrustedValue(rootRun['floors'])} (final=${formatUntrustedValue(rootRun['finalFloor'])}) steps=${formatUntrustedValue(rootRun['stepsTaken'])} battlesWon=${formatUntrustedValue(rootRun['battlesWon'])} pacts=${formatUntrustedValue(rootRun['pactsSucceeded'])} relics=${formatUntrustedValue(rootRun['relicsCollected'])} chunks=${formatUntrustedValue(rootRun['emittedChunkCount'])} hash=${formatUntrustedValue(rootRun['finalStateHash'])} domDigest=${formatUntrustedValue(rootRun['browserDomDigest'])} rAF=${formatUntrustedValue(rootFramePacing['effectiveHz'])}Hz(max=${formatUntrustedValue(rootFramePacing['maxFrameMs'])}ms,lt=${formatUntrustedValue(rootLongTasks['gameplayCount'])})`,
+    `  playthrough: outcome=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'outcome', 'rootPreview.playthrough.outcome'))} floor=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'floorReached', 'rootPreview.playthrough.floorReached'))}/${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'floors', 'rootPreview.playthrough.floors'))} (final=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'finalFloor', 'rootPreview.playthrough.finalFloor'))}) steps=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'stepsTaken', 'rootPreview.playthrough.stepsTaken'))} battlesWon=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'battlesWon', 'rootPreview.playthrough.battlesWon'))} pacts=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'pactsSucceeded', 'rootPreview.playthrough.pactsSucceeded'))} relics=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'relicsCollected', 'rootPreview.playthrough.relicsCollected'))} chunks=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'emittedChunkCount', 'rootPreview.playthrough.emittedChunkCount'))} hash=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'finalStateHash', 'rootPreview.playthrough.finalStateHash'))} domDigest=${formatUntrustedValue(readPreviewSmokeProp(rootRun, 'browserDomDigest', 'rootPreview.playthrough.browserDomDigest'))} rAF=${formatUntrustedValue(readPreviewSmokeProp(rootFramePacing, 'effectiveHz', 'rootPreview.playthrough.framePacing.effectiveHz'))}Hz(max=${formatUntrustedValue(readPreviewSmokeProp(rootFramePacing, 'maxFrameMs', 'rootPreview.playthrough.framePacing.maxFrameMs'))}ms,lt=${formatUntrustedValue(readPreviewSmokeProp(rootLongTasks, 'gameplayCount', 'rootPreview.playthrough.longTasks.gameplayCount'))})`,
   );
   if (rootPerfNotes.length > 0) {
     lines.push(`  perfNotes: ${rootPerfNotes.join(' | ')}`);
@@ -4845,13 +5004,13 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   }
 
   lines.push(
-    `[Step 2] Subpath (${formatUntrustedValue(sub['url'])}): ${rawSubOk ? 'PASS' : 'FAIL'}`,
+    `[Step 2] Subpath (${formatUntrustedValue(readPreviewSmokeProp(sub, 'url', 'subpath.url'))}): ${rawSubOk ? 'PASS' : 'FAIL'}`,
   );
   lines.push(
-    `  isolation: rootIndex404=${formatUntrustedValue(sub['rootIndex404Verified'])} rootAsset404=${formatUntrustedValue(sub['rootAsset404Verified'])} canvasNonBlank=${formatUntrustedValue(sub['canvasNonBlank'])} chunks=${formatUntrustedValue(subRun['emittedChunkCount'])}`,
+    `  isolation: rootIndex404=${formatUntrustedValue(readPreviewSmokeProp(sub, 'rootIndex404Verified', 'subpath.rootIndex404Verified'))} rootAsset404=${formatUntrustedValue(readPreviewSmokeProp(sub, 'rootAsset404Verified', 'subpath.rootAsset404Verified'))} canvasNonBlank=${formatUntrustedValue(readPreviewSmokeProp(sub, 'canvasNonBlank', 'subpath.canvasNonBlank'))} chunks=${formatUntrustedValue(readPreviewSmokeProp(subRun, 'emittedChunkCount', 'subpath.playthrough.emittedChunkCount'))}`,
   );
   lines.push(
-    `  playthrough: outcome=${formatUntrustedValue(subRun['outcome'])} hash=${formatUntrustedValue(subRun['finalStateHash'])} domDigest=${formatUntrustedValue(subRun['browserDomDigest'])} parityVsRoot=${rawSubParityPassed ? 'EXACT' : `DIFF(${subParityDiffs.join(', ')})`}`,
+    `  playthrough: outcome=${formatUntrustedValue(readPreviewSmokeProp(subRun, 'outcome', 'subpath.playthrough.outcome'))} hash=${formatUntrustedValue(readPreviewSmokeProp(subRun, 'finalStateHash', 'subpath.playthrough.finalStateHash'))} domDigest=${formatUntrustedValue(readPreviewSmokeProp(subRun, 'browserDomDigest', 'subpath.playthrough.browserDomDigest'))} parityVsRoot=${rawSubParityPassed ? 'EXACT' : `DIFF(${subParityDiffs.join(', ')})`}`,
   );
 
   if (devSnap === null) {

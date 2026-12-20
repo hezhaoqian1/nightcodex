@@ -2852,33 +2852,32 @@ function formatMdBytesAsKb(bytes: unknown): string {
 }
 
 function formatMdKb(value: unknown): string {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'n/a';
-  }
-  return normalizeZero(Math.round(value * 100) / 100).toFixed(2);
+  return formatFiniteFixedNoNegZero(value, 2);
 }
 
 function formatMdSignedKb(value: unknown): string {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'n/a';
+  const fixed = formatFiniteFixedNoNegZero(value, 2);
+  if (fixed === 'n/a') {
+    return fixed;
   }
-  const rounded = normalizeZero(Math.round(value * 100) / 100);
-  return rounded > 0 ? `+${rounded.toFixed(2)}` : rounded.toFixed(2);
+  return typeof value === 'number' && value > 0 && !/^0(?:\.0+)?$/.test(fixed)
+    ? `+${fixed}`
+    : fixed;
 }
 
 function formatMdSignedPct(value: unknown): string {
-  if (value === null || typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'n/a';
+  const fixed = formatFiniteFixedNoNegZero(value, 2);
+  if (fixed === 'n/a') {
+    return fixed;
   }
-  const rounded = normalizeZero(Math.round(value * 100) / 100);
-  return rounded > 0 ? `+${rounded.toFixed(2)}%` : `${rounded.toFixed(2)}%`;
+  return typeof value === 'number' && value > 0 && !/^0(?:\.0+)?$/.test(fixed)
+    ? `+${fixed}%`
+    : `${fixed}%`;
 }
 
 function formatMdUtilPct(value: unknown): string {
-  if (value === null || typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'n/a';
-  }
-  return `${normalizeZero(Math.round(value * 100) / 100).toFixed(2)}%`;
+  const fixed = formatFiniteFixedNoNegZero(value, 2);
+  return fixed === 'n/a' ? fixed : `${fixed}%`;
 }
 
 function formatMdCount(value: unknown): string {
