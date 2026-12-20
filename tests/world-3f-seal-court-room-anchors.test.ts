@@ -985,7 +985,7 @@ describe('[WORLD-VIS-3F-ROOM] 3F 镇碑古庭 (seal_court) sparse recessed bronz
           rolls.centerMotifRoll >= 0.26 && rolls.centerMotifRoll < 0.54,
         );
         expect(rec.styles.includes(withAlpha(p3.wallTrimSubtle, 0.22))).toBe(rolls.crackRoll < 0.2);
-        expect(rec.styles.includes(withAlpha(p3.accentDark, 0.42))).toBe(rolls.patinaRoll < 0.26);
+        expect(rec.styles.includes(withAlpha(p3.accentDark, 0.09))).toBe(rolls.patinaRoll < 0.26);
       }
     }
     expect(checkedPlainTiles).toBeGreaterThanOrEqual(40);

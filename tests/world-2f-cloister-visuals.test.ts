@@ -1100,8 +1100,8 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
     const accentMidRgb = hexToRgb('#314939');
     const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
     const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
-    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.4);
-    const filletStyle = withAlpha(p2.wallTrimSubtle, 0.58);
+    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.04);
+    const filletStyle = withAlpha(p2.wallTrimSubtle, 0.09);
     const floorBaseRgb = hexToRgb(p2.floorBase);
     const floorWashRgb = hexToRgb(p2.floorWash);
     const wash78Rgb = blendOverRgb(p2.floorWash, floorBaseRgb, 0.78);

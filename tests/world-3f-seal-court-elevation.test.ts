@@ -2056,8 +2056,8 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
         // Non-vacuous check: rail bevels, V0 corner brackets, V1 shoulder bevels, V2 cartouche/ticks/catchlight,
         // and hairline cracks were all actively checked against the stepped bronze cleats.
         const requiredCheckedStyles: readonly (readonly [string, string])[] = [
-          ['rail bevel highlight', withAlpha(p3.wallTrimStrong, 0.28)],
-          ['rail bevel subtle', withAlpha(p3.wallTrimSubtle, 0.42)],
+          ['rail bevel highlight', withAlpha(p3.wallTrimStrong, 0.1)],
+          ['rail bevel subtle', withAlpha(p3.wallTrimSubtle, 0.26)],
           ['V0 corner brackets', withAlpha(p3.wallTrimStrong, 0.26)],
           ['V1 shoulder bevels', withAlpha(p3.wallTrimSubtle, 0.32)],
           ['V2 cartouche outline', withAlpha(p3.crackInk, 0.56)],

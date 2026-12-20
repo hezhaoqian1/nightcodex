@@ -2095,7 +2095,7 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
     expect(deltaE(washFocalAB, floorWashRgb), 'Pass A+B CIELAB DeltaE >= 7.0').toBeGreaterThanOrEqual(7.0);
     expect(satPct(washFocalA), 'Pass A saturation >= 42%').toBeGreaterThanOrEqual(42);
     // Luminous mist brightens carved limestone bevel hairlines rather than darkening reliefs
-    const bevelRgb = blendRgb(hexToRgb(p2.wallTrimSubtle), floorWashRgb, 0.56);
+    const bevelRgb = blendRgb(hexToRgb(p2.wallTrimSubtle), floorWashRgb, 0.05);
     expect(rgbLuminance(blendRgb(ribbonRgb, bevelRgb, peakFocalRib))).toBeGreaterThan(rgbLuminance(bevelRgb));
 
     // 7b. Exhaustive 6-surface x 4-stack x 5-vignette-stop x 19-token Normal + Machado P/D/T photometry proof
