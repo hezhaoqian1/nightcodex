@@ -17,29 +17,44 @@ export function isValidWuXingElement(value: unknown): value is Element {
   );
 }
 
-const ADVANTAGE_TARGET: Readonly<Record<Element, Element>> = Object.assign(
-  Object.create(null) as Record<Element, Element>,
-  {
-    metal: 'wood',
-    wood: 'earth',
-    earth: 'water',
-    water: 'fire',
-    fire: 'metal',
-  },
-);
-
 export function resolveWuXingRelation(
   attackElement: Element,
   defenderElement: Element,
 ): WuXingRelation {
-  if (!isValidWuXingElement(attackElement) || !isValidWuXingElement(defenderElement)) {
-    return 'neutral';
+  if (attackElement === 'metal') {
+    return defenderElement === 'wood'
+      ? 'advantage'
+      : defenderElement === 'fire'
+        ? 'disadvantage'
+        : 'neutral';
   }
-  if (ADVANTAGE_TARGET[attackElement] === defenderElement) {
-    return 'advantage';
+  if (attackElement === 'wood') {
+    return defenderElement === 'earth'
+      ? 'advantage'
+      : defenderElement === 'metal'
+        ? 'disadvantage'
+        : 'neutral';
   }
-  if (ADVANTAGE_TARGET[defenderElement] === attackElement) {
-    return 'disadvantage';
+  if (attackElement === 'earth') {
+    return defenderElement === 'water'
+      ? 'advantage'
+      : defenderElement === 'wood'
+        ? 'disadvantage'
+        : 'neutral';
+  }
+  if (attackElement === 'water') {
+    return defenderElement === 'fire'
+      ? 'advantage'
+      : defenderElement === 'earth'
+        ? 'disadvantage'
+        : 'neutral';
+  }
+  if (attackElement === 'fire') {
+    return defenderElement === 'metal'
+      ? 'advantage'
+      : defenderElement === 'water'
+        ? 'disadvantage'
+        : 'neutral';
   }
   return 'neutral';
 }

@@ -951,5 +951,35 @@ describe('[R155-4][P1] Invalid / undefined / prototype elements in wuxing.ts & d
     expect(defElReads).toBe(1);
     expect(hpReads).toBe(1);
     expect(flipRes).toEqual(expectedRes);
+
+    // 6. Throwing later getter (offenseBp) does NOT re-read earlier flipping getters or re-throw
+    let partialAtkElReads = 0;
+    let partialDefElReads = 0;
+    let partialThrowReads = 0;
+    const partialThrowParams = {
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 30,
+      get attackElement(): Element {
+        partialAtkElReads += 1;
+        return partialAtkElReads === 1 ? 'water' : 'fire';
+      },
+      defenderDef: 10,
+      get defenderElement(): Element {
+        partialDefElReads += 1;
+        return partialDefElReads === 1 ? 'fire' : 'wood';
+      },
+      defenderRow: 'front' as const,
+      get offenseBp(): number {
+        partialThrowReads += 1;
+        throw new Error('boom_offense');
+      },
+    };
+    const partialRes = computeIntegerSkillDamage(partialThrowParams);
+    expect(partialAtkElReads).toBe(1);
+    expect(partialDefElReads).toBe(1);
+    expect(partialThrowReads).toBe(1);
+    expect(partialRes.relation).toBe('advantage');
+    expect(partialRes.totalDamage).toBeGreaterThanOrEqual(1);
   });
 });
