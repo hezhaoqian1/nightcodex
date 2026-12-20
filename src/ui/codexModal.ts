@@ -1608,6 +1608,14 @@ export function mountCodexModal(
       getParentNodeSafe(beforeNode) === targetGrid &&
       typeof targetGrid.insertBefore === 'function'
     ) {
+      const frag = cards.length > 1 ? createDocumentFragmentSafe() : null;
+      if (frag !== null) {
+        for (let i = 0; i < cards.length; i += 1) {
+          frag.appendChild(cards[i]!);
+        }
+        targetGrid.insertBefore(frag, beforeNode);
+        return;
+      }
       for (let i = 0; i < cards.length; i += 1) {
         targetGrid.insertBefore(cards[i]!, beforeNode);
       }
@@ -5473,17 +5481,31 @@ export function mountCodexModal(
       invalidateCardGeometryCache();
     }
     if (lastCodexSignature === '' || codexChanged) {
-      const prevSig = lastCodexSignature;
       lastCodexSignature = nextSig;
       try {
         renderCodexView();
       } catch (err) {
+        // R69-B9E ([R159-6][P1]): Never restore stale prevSig after partial DOM wipe; always invalidate signature & scrub half-built DOM
+        lastCodexSignature = '';
+        lastDetailRenderSignature = '';
+        cancelPortraitBatchRaf(true);
+        cancelDetailScrollRaf();
         if (wasClosed) {
           openState = false;
           previouslyFocused = null;
-          lastCodexSignature = prevSig;
-          cancelPortraitBatchRaf();
-          cancelDetailScrollRaf();
+          currentCodex = null;
+          renderedCardButtons = [];
+          invalidateCardGeometryCache();
+          try {
+            clearChildrenSafe(gridContainer);
+          } catch {
+            // Best-effort DOM cleanup on open rollback.
+          }
+          try {
+            clearChildrenSafe(detailPane);
+          } catch {
+            // Best-effort detail cleanup on open rollback.
+          }
           try {
             backdrop.hidden = true;
           } catch {
@@ -5561,7 +5583,15 @@ export function mountCodexModal(
     const nextSig = computeCodexSignature(safeCodex);
     if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
-      renderCodexView();
+      try {
+        renderCodexView();
+      } catch (err) {
+        lastCodexSignature = '';
+        lastDetailRenderSignature = '';
+        cancelPortraitBatchRaf(true);
+        cancelDetailScrollRaf();
+        throw err;
+      }
     }
   }
 

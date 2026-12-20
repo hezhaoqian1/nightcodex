@@ -1292,7 +1292,19 @@ export function mountShrineOfferModal(
     }
   }
 
-  function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
+  function readShrinePropRevokeSafe<T>(obj: unknown, key: string, fallback: T): T {
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch (err) {
+    // R69-B9E ([R159-7]): Fail closed when obj is a revoked Proxy; rethrow live throwing getters to preserve [R152-5] mid-snapshot rollback contract
+    if (!isSafeShrineRecord(obj)) {
+      return fallback;
+    }
+    throw err;
+  }
+}
+
+function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
     try {
       return Object.prototype.hasOwnProperty.call(arr, idx);
     } catch {
@@ -1391,11 +1403,11 @@ export function mountShrineOfferModal(
     try {
       for (let idx = 0; idx < validCount; idx += 1) {
       const { optionIndex, relic: opt } = validOptions[idx]!;
-      const rawSigId = opt.id;
+      const rawSigId = readShrinePropRevokeSafe<unknown>(opt, 'id', '');
       const sigId = typeof rawSigId === 'string' ? rawSigId : '';
-      const rawSigName = opt.name;
+      const rawSigName = readShrinePropRevokeSafe<unknown>(opt, 'name', '');
       const sigName = typeof rawSigName === 'string' ? rawSigName : '';
-      const rawSigCategory = opt.category;
+      const rawSigCategory = readShrinePropRevokeSafe<unknown>(opt, 'category', '');
       const isKnownCategory =
         typeof rawSigCategory === 'string' &&
         Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_LABELS, rawSigCategory);
@@ -1403,9 +1415,9 @@ export function mountShrineOfferModal(
         ? (rawSigCategory as RelicCategory)
         : 'combat';
       const sigCategory = typeof rawSigCategory === 'string' ? rawSigCategory : '';
-      const rawSigUpside = opt.upside;
+      const rawSigUpside = readShrinePropRevokeSafe<unknown>(opt, 'upside', '');
       const sigUpside = typeof rawSigUpside === 'string' ? rawSigUpside : '';
-      const rawSigDownside = opt.downside;
+      const rawSigDownside = readShrinePropRevokeSafe<unknown>(opt, 'downside', '');
       const sigDownside = typeof rawSigDownside === 'string' ? rawSigDownside : '';
       signature += `${SIG_RECORD}${optionIndex}${SIG_FIELD}${sigId}${SIG_FIELD}${sigName}${SIG_FIELD}${sigCategory}${SIG_FIELD}${sigUpside}${SIG_FIELD}${sigDownside}`;
 
@@ -1431,7 +1443,7 @@ export function mountShrineOfferModal(
         optSnap.safeDownside = sigDownside;
       }
 
-      const rawPreviews = opt.synergyPreviews;
+      const rawPreviews = safeShrineProp<unknown>(opt, 'synergyPreviews', null);
       const previewsArr = isSafeShrineArray(rawPreviews) ? rawPreviews : null;
       const previewLimit =
         previewsArr !== null ? safeBoundedLength(previewsArr, MAX_SHRINE_SYNERGY_PREVIEWS) : 0;
@@ -1449,28 +1461,28 @@ export function mountShrineOfferModal(
           const preview = rawPreview as unknown as NonNullable<
             NonNullable<ShrineOfferView['options'][number]['synergyPreviews']>[number]
           >;
-          const rawSigTag = preview.tag;
+          const rawSigTag = safeShrineProp<unknown>(preview, 'tag', '');
           const sigTag = typeof rawSigTag === 'string' ? rawSigTag : '';
-          const rawSigTagLabel = preview.tagLabel;
+          const rawSigTagLabel = safeShrineProp<unknown>(preview, 'tagLabel', '');
           const sigTagLabel = typeof rawSigTagLabel === 'string' ? rawSigTagLabel : '';
           const trimmedTagLabel = sigTagLabel.trim();
-          const rawSigWillAct = preview.willActivateTier;
+          const rawSigWillAct = safeShrineProp<unknown>(preview, 'willActivateTier', 0);
           const sigWillAct =
             typeof rawSigWillAct === 'number' && Number.isFinite(rawSigWillAct)
               ? rawSigWillAct
               : 0;
           const activateTier: 0 | 1 | 2 = rawSigWillAct === 2 ? 2 : rawSigWillAct === 1 ? 1 : 0;
-          const rawSigCurTier = preview.currentTier;
+          const rawSigCurTier = safeShrineProp<unknown>(preview, 'currentTier', undefined);
           const sigCurTier =
             typeof rawSigCurTier === 'number' && Number.isFinite(rawSigCurTier)
               ? String(rawSigCurTier)
               : 'u';
-          const rawSigNextTier = preview.nextTier;
+          const rawSigNextTier = safeShrineProp<unknown>(preview, 'nextTier', undefined);
           const sigNextTier =
             typeof rawSigNextTier === 'number' && Number.isFinite(rawSigNextTier)
               ? String(rawSigNextTier)
               : 'u';
-          const rawSigCurCnt = preview.currentCount;
+          const rawSigCurCnt = safeShrineProp<unknown>(preview, 'currentCount', 0);
           const sigCurCnt =
             typeof rawSigCurCnt === 'number' && Number.isFinite(rawSigCurCnt)
               ? rawSigCurCnt
@@ -1479,7 +1491,7 @@ export function mountShrineOfferModal(
             typeof rawSigCurCnt === 'number' && Number.isFinite(rawSigCurCnt)
               ? Math.max(0, Math.floor(rawSigCurCnt))
               : 0;
-          const rawSigNextCnt = preview.nextCount;
+          const rawSigNextCnt = safeShrineProp<unknown>(preview, 'nextCount', 0);
           const sigNextCnt =
             typeof rawSigNextCnt === 'number' && Number.isFinite(rawSigNextCnt)
               ? rawSigNextCnt
@@ -1488,7 +1500,7 @@ export function mountShrineOfferModal(
             typeof rawSigNextCnt === 'number' && Number.isFinite(rawSigNextCnt)
               ? Math.max(0, Math.floor(rawSigNextCnt))
               : 0;
-          const rawSigThresh = preview.threshold;
+          const rawSigThresh = safeShrineProp<unknown>(preview, 'threshold', 0);
           const sigThresh =
             typeof rawSigThresh === 'number' && Number.isFinite(rawSigThresh)
               ? rawSigThresh
@@ -1497,11 +1509,11 @@ export function mountShrineOfferModal(
             typeof rawSigThresh === 'number' && Number.isFinite(rawSigThresh)
               ? Math.max(0, Math.floor(rawSigThresh))
               : 0;
-          const rawSigChip = preview.chipLabel;
+          const rawSigChip = safeShrineProp<unknown>(preview, 'chipLabel', '');
           const sigChip = typeof rawSigChip === 'string' ? rawSigChip.trim() : '';
-          const rawSigBonus = preview.bonusSummary;
+          const rawSigBonus = safeShrineProp<unknown>(preview, 'bonusSummary', '');
           const sigBonus = typeof rawSigBonus === 'string' ? rawSigBonus.trim() : '';
-          const rawSigTeaser = preview.teaserBonusSummary;
+          const rawSigTeaser = safeShrineProp<unknown>(preview, 'teaserBonusSummary', '');
           const sigTeaser =
             typeof rawSigTeaser === 'string' ? rawSigTeaser.trim() : '';
           signature += `${SIG_FIELD}${sigTag}:${sigTagLabel}:${sigWillAct}:${sigCurTier}:${sigNextTier}:${sigCurCnt}:${sigNextCnt}:${sigThresh}:${sigChip}:${sigBonus}:${sigTeaser}`;

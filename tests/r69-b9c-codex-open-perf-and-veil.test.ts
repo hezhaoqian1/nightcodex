@@ -734,7 +734,8 @@ describe('[R69-B9C #1] Incremental rAF Codex open card hydration & lifecycle saf
   it('1a. caps cold open(codex84) sync card DOM build to <= 24 cards (<= 67 Frame-0 canvases, 20 sync portraits) and hydrates all 84 cards in canonical order across rAF batches', () => {
     activeEnv = installFakeEnv();
     const codex84 = buildFull84CodexView();
-    expect(codex84.entries).toHaveLength(84);
+    const totalSpecies = CONTENT_PACK.species.length;
+    expect(codex84.entries).toHaveLength(totalSpecies);
 
     const modal = mountCodexModal(activeEnv.host as unknown as HTMLElement, undefined, {
       persistSkipState: false,
@@ -774,14 +775,14 @@ describe('[R69-B9C #1] Incremental rAF Codex open card hydration & lifecycle saf
       expect(activeEnv.pendingRafs.size).toBe(0);
 
       const allCards = activeEnv.host.findAllByClass('nc-codex-card');
-      expect(allCards).toHaveLength(84);
+      expect(allCards).toHaveLength(totalSpecies);
       const expectedOrder = [
         ...codex84.entries.filter((e) => e.boundCount > 0),
         ...codex84.entries.filter((e) => e.boundCount <= 0 && e.discovered),
         ...codex84.entries.filter((e) => e.boundCount <= 0 && !e.discovered),
       ].map((e) => e.speciesId);
       expect(allCards.map((c) => c.dataset.speciesId)).toEqual(expectedOrder);
-      expect(activeEnv.host.querySelectorAll('canvas')).toHaveLength(84 * 3 + 3);
+      expect(activeEnv.host.querySelectorAll('canvas')).toHaveLength(totalSpecies * 3 + 3);
       expect(activeEnv.host.querySelectorAll('canvas').every((c) => c.width > 0 && c.height > 0)).toBe(true);
     } finally {
       modal.destroy();
@@ -810,17 +811,18 @@ describe('[R69-B9C #1] Incremental rAF Codex open card hydration & lifecycle saf
       expect(getCardStageCanvas(selectedCard!)!.width).toBeGreaterThan(0);
       expect(selectedCard!.scrollIntoViewCalls).toBeGreaterThanOrEqual(1);
 
-      // Flush remaining rAFs -> all 84 cards hydrated in exact canonical order (no out-of-order selected card!)
+      // Flush remaining rAFs -> all species hydrated in exact canonical order (no out-of-order selected card!)
       activeEnv.flushAllRafs();
+      const totalSpecies = CONTENT_PACK.species.length;
       const allCards = activeEnv.host.findAllByClass('nc-codex-card');
-      expect(allCards).toHaveLength(84);
+      expect(allCards).toHaveLength(totalSpecies);
       const expectedOrder = [
         ...codex84.entries.filter((e) => e.boundCount > 0),
         ...codex84.entries.filter((e) => e.boundCount <= 0 && e.discovered),
         ...codex84.entries.filter((e) => e.boundCount <= 0 && !e.discovered),
       ].map((e) => e.speciesId);
       expect(allCards.map((c) => c.dataset.speciesId)).toEqual(expectedOrder);
-      expect(new Set(allCards.map((c) => c.dataset.speciesId)).size).toBe(84);
+      expect(new Set(allCards.map((c) => c.dataset.speciesId)).size).toBe(totalSpecies);
     } finally {
       modal.destroy();
     }
@@ -843,12 +845,13 @@ describe('[R69-B9C #1] Incremental rAF Codex open card hydration & lifecycle saf
       modal.close();
       expect(activeEnv.pendingRafs.size).toBe(0);
 
-      // Quick reopen with same codex preserves O(1) card0 and resumes hydration to 84/84
+      // Quick reopen with same codex preserves O(1) card0 and resumes hydration to full roster
+      const totalSpecies = CONTENT_PACK.species.length;
       modal.open(codex84);
       expect(activeEnv.host.findAllByClass('nc-codex-card')[0]).toBe(card0);
       expect(activeEnv.pendingRafs.size).toBeGreaterThanOrEqual(1);
       activeEnv.flushAllRafs();
-      expect(activeEnv.host.findAllByClass('nc-codex-card')).toHaveLength(84);
+      expect(activeEnv.host.findAllByClass('nc-codex-card')).toHaveLength(totalSpecies);
 
       // Filter change mid-hydration cancels stale 84-card queue and leaves ONLY matching Floor-1 cards
       modal.close();
@@ -889,7 +892,7 @@ describe('[R69-B9C #1] Incremental rAF Codex open card hydration & lifecycle saf
     try {
       syncModal.open(codex84);
       const syncCards = activeEnv.host.findAllByClass('nc-codex-card');
-      expect(syncCards).toHaveLength(84);
+      expect(syncCards).toHaveLength(CONTENT_PACK.species.length);
       expect(syncCards.every((c) => (getCardStageCanvas(c)?.width ?? 0) > 0)).toBe(true);
     } finally {
       syncModal.destroy();
@@ -939,12 +942,12 @@ describe('[R69-B9C #1] Incremental rAF Codex open card hydration & lifecycle saf
       deepSelected.focus();
       activeEnv.dispatchKeyDown('ArrowLeft');
       const cardsAfterDeepLeft = activeEnv.host.findAllByClass('nc-codex-card');
-      expect(cardsAfterDeepLeft).toHaveLength(84);
+      expect(cardsAfterDeepLeft).toHaveLength(CONTENT_PACK.species.length);
       expect(activeEnv.host.findByClass('nc-codex-card--selected')!.dataset.speciesId).toBe(
         cardsAfterDeepLeft[59]!.dataset.speciesId,
       );
 
-      // Fresh open -> pressing End flushes all 84 cards synchronously, selects & paints card #84!
+      // Fresh open -> pressing End flushes all cards synchronously, selects & paints last card!
       modal.close();
       modal.releaseClosedCache?.();
       modal.open(codex84);
@@ -954,8 +957,8 @@ describe('[R69-B9C #1] Incremental rAF Codex open card hydration & lifecycle saf
       const endRes = activeEnv.dispatchKeyDown('End');
       expect(endRes.defaultPrevented).toBe(true);
       const allCards = activeEnv.host.findAllByClass('nc-codex-card');
-      expect(allCards).toHaveLength(84);
-      const lastCard = allCards[83]!;
+      expect(allCards).toHaveLength(CONTENT_PACK.species.length);
+      const lastCard = allCards[CONTENT_PACK.species.length - 1]!;
       expect(lastCard.dataset.speciesId).toBe(expectedLastSpecies.speciesId);
       expect(lastCard.classList.contains('nc-codex-card--selected')).toBe(true);
       expect(getCardStageCanvas(lastCard)!.width).toBeGreaterThan(0);
