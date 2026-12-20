@@ -14167,6 +14167,7 @@
 
 .nc-basecamp-unlock-detail {
   font-size: var(--nc-fs-xs);
+  line-height: 1.38;
   color: var(--nc-text-secondary);
 }
 
@@ -14380,7 +14381,7 @@
   font-size: var(--nc-fs-sm);
   font-weight: 700;
   color: var(--nc-text-primary);
-  line-height: 1.2;
+  line-height: 1.38;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
