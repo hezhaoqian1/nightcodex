@@ -537,8 +537,8 @@ export function executeStructuredSkillEffects(
       attackerWeaknessStacks: safeGetStatusStacks(caster, STATUS_WEAKNESS),
       attackerClan: safeProp(caster, 'clan') as Clan,
       skillClan: p.skillClan,
-      attackerHp: safeFiniteNumber(safeProp(caster, 'hp'), 0),
-      attackerMaxHp: safeFiniteNumber(safeProp(caster, 'maxHp'), 0),
+      attackerHp: clampLivingUnitHp(safeProp(caster, 'hp')),
+      attackerMaxHp: clampInt(safeFiniteNumber(safeProp(caster, 'maxHp'), 0), 0, MAX_SAFE_EFFECT_VALUE),
       attackerEmberStacks: safeGetStatusStacks(caster, STATUS_EMBER),
       ...(activeOffenseBp !== undefined ? { offenseBp: activeOffenseBp } : {}),
       ...(p.defenseBp !== undefined ? { defenseBp: p.defenseBp } : {}),
@@ -601,7 +601,7 @@ export function executeStructuredSkillEffects(
       }
     }
 
-    if (defenderSide === 'enemy' && !dmg.fainted && updatedTarget.hp > 0) {
+    if (defenderSide === 'enemy' && !dmg.fainted && isLivingUnit(updatedTarget)) {
       const bonusWeakness = dmg.shieldBroken ? breakEnemyWeaknessBonus : 0;
       if (bonusWeakness > 0) {
         updatedTarget = applyStatusWithEvent(
@@ -615,7 +615,7 @@ export function executeStructuredSkillEffects(
       }
     }
 
-    const survivedWithHpDamage = dmg.hpDamage > 0 && updatedTarget.hp > 0;
+    const survivedWithHpDamage = dmg.hpDamage > 0 && isLivingUnit(updatedTarget);
     if (survivedWithHpDamage && onImmediateBreakOrHit === undefined) {
       damagedTargetIndices.push(oppIdx);
     }
@@ -793,7 +793,7 @@ export function executeStructuredSkillEffects(
           ) {
             continue;
           }
-          const safeHp = clampInt(rawRecipHp, 0, MAX_SAFE_EFFECT_VALUE);
+          const safeHp = clampLivingUnitHp(rawRecipHp);
           const safeMaxHp = clampInt(rawRecipMaxHp, 0, MAX_SAFE_EFFECT_VALUE);
           if (safeHp <= 0 || safeMaxHp <= 0 || safeHp >= safeMaxHp) {
             continue;
@@ -1168,7 +1168,7 @@ export function executeStructuredSkillEffects(
               if (oppUid.length > 0) {
                 safeSetAdd(brokenEnemyUids, oppUid);
               }
-              if (breakEnemyWeaknessBonus > 0 && updatedOpp.hp > 0) {
+              if (breakEnemyWeaknessBonus > 0 && isLivingUnit(updatedOpp)) {
                 updatedOpp = applyStatusWithEvent(
                   updatedOpp,
                   STATUS_WEAKNESS,
@@ -1464,7 +1464,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       if (targetUid.length > 0) {
         safeSetAdd(brokenEnemyUids, targetUid);
       }
-      if (breakEnemyWeaknessStacks > 0 && !dmg.fainted && updatedTarget.hp > 0) {
+      if (breakEnemyWeaknessStacks > 0 && !dmg.fainted && isLivingUnit(updatedTarget)) {
         updatedTarget = applyStatusWithEvent(
           updatedTarget,
           STATUS_WEAKNESS,
@@ -1672,6 +1672,17 @@ export function isLivingUnit(unit: CreatureInstance | null | undefined): unit is
   }
   const hp = safeProp(unit, 'hp');
   return typeof hp === 'number' && Number.isFinite(hp) && hp > 0;
+}
+
+export function clampLivingUnitHp(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(value);
+  if (floored <= 0) {
+    return 1;
+  }
+  return floored > MAX_SAFE_EFFECT_VALUE ? MAX_SAFE_EFFECT_VALUE : floored;
 }
 
 function safeUnitUid(unit: CreatureInstance): string {
@@ -2300,7 +2311,7 @@ function applyRawDamageToUnit(
   const rawHp = safeProp(target, 'hp');
   const targetUid = safeProp(target, 'uid');
   const safeShield = normalizeShield(typeof rawShield === 'number' ? rawShield : 0);
-  const safeHp = clampInt(typeof rawHp === 'number' ? rawHp : 0, 0, MAX_SAFE_EFFECT_VALUE);
+  const safeHp = clampLivingUnitHp(rawHp);
   const blockedByShield = pierceShield ? 0 : Math.min(safeShield, safeDmg);
   const nextShield = safeShield - blockedByShield;
   const minHp =
