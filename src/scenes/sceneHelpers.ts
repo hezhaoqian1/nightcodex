@@ -759,26 +759,35 @@ function skillDefAppliesWeakness(skill: SkillDef | undefined): boolean {
     if (skill.effect === 'apply_weakness') {
       return true;
     }
+    const rawWeakStacks: unknown = skill.weaknessStacks;
     if (
-      typeof skill.weaknessStacks === 'number' &&
-      Number.isFinite(skill.weaknessStacks) &&
-      skill.weaknessStacks > 0
+      typeof rawWeakStacks === 'number' &&
+      Number.isFinite(rawWeakStacks) &&
+      rawWeakStacks > 0
     ) {
       return true;
     }
-    if (isSafeArray(skill.effects)) {
-      const scanLen = safeArrayLenBounded(skill.effects, MAX_COACH_ARRAY_SCAN);
+    const rawEffects: unknown = skill.effects;
+    if (isSafeArray(rawEffects)) {
+      const scanLen = safeArrayLenBounded(rawEffects, MAX_COACH_ARRAY_SCAN);
       for (let i = 0; i < scanLen; i += 1) {
-        const eff = readOwnArrayElement(skill.effects, i) as
-          | NonNullable<SkillDef['effects']>[number]
-          | undefined;
+        const eff = readOwnArrayElement(rawEffects, i);
         if (eff == null || typeof eff !== 'object') {
           continue;
         }
-        if (eff.kind === 'apply_status' && eff.statusId === 'weakness' && eff.stacks > 0) {
-          return true;
-        }
-        if (eff.kind === 'detonate_status' && eff.bonusEffect === 'weakness') {
+        const effRec = eff as Record<string, unknown>;
+        const effKind: unknown = effRec['kind'];
+        if (effKind === 'apply_status') {
+          const effStacks: unknown = effRec['stacks'];
+          if (
+            effRec['statusId'] === 'weakness' &&
+            typeof effStacks === 'number' &&
+            Number.isFinite(effStacks) &&
+            effStacks > 0
+          ) {
+            return true;
+          }
+        } else if (effKind === 'detonate_status' && effRec['bonusEffect'] === 'weakness') {
           return true;
         }
       }
@@ -797,10 +806,11 @@ function skillDefStripsShield(skill: SkillDef | undefined): boolean {
     if (skill.effect === 'strip_shield') {
       return true;
     }
-    if (isSafeArray(skill.effects)) {
-      const scanLen = safeArrayLenBounded(skill.effects, MAX_COACH_ARRAY_SCAN);
+    const rawEffects: unknown = skill.effects;
+    if (isSafeArray(rawEffects)) {
+      const scanLen = safeArrayLenBounded(rawEffects, MAX_COACH_ARRAY_SCAN);
       for (let i = 0; i < scanLen; i += 1) {
-        const eff = readOwnArrayElement(skill.effects, i) as
+        const eff = readOwnArrayElement(rawEffects, i) as
           | NonNullable<SkillDef['effects']>[number]
           | undefined;
         if (eff != null && typeof eff === 'object' && eff.kind === 'strip_shield') {
@@ -815,30 +825,50 @@ function skillDefStripsShield(skill: SkillDef | undefined): boolean {
 }
 
 const MAX_COACH_CONTENT_LOOKUP_SCAN = 512;
+let lastFrozenLookupHadCorruptEntry = false;
 
 function buildFrozenIdLookup<T extends { readonly id: string }>(
   rawArr: unknown,
   cache: WeakMap<readonly T[], ReadonlyMap<string, T>>,
   keepFirst: boolean,
 ): ReadonlyMap<string, T> | null {
+  lastFrozenLookupHadCorruptEntry = false;
   try {
     if (!Array.isArray(rawArr)) {
       return null;
     }
   } catch {
+    lastFrozenLookupHadCorruptEntry = true;
     return null;
   }
   const typedArr = rawArr as readonly T[];
   const cached = cache.get(typedArr);
   if (cached !== undefined) {
-    return cached;
+    let cacheValid = true;
+    try {
+      const len = typedArr.length;
+      for (let i = 0; i < len; i += 1) {
+        const entry = typedArr[i];
+        if (entry != null && typeof entry === 'object') {
+          void (entry as T).id;
+        }
+      }
+    } catch {
+      cacheValid = false;
+    }
+    if (cacheValid) {
+      return cached;
+    }
+    cache.delete(typedArr);
   }
   const rawLen = readSafeArrayLen(typedArr);
   if (rawLen === null) {
+    lastFrozenLookupHadCorruptEntry = true;
     return null;
   }
   const scanLen = Math.min(rawLen, MAX_COACH_CONTENT_LOOKUP_SCAN);
   let canCache = rawLen <= MAX_COACH_CONTENT_LOOKUP_SCAN;
+  let hadCorruptEntry = false;
   if (canCache) {
     try {
       canCache = Object.isFrozen(typedArr);
@@ -848,39 +878,73 @@ function buildFrozenIdLookup<T extends { readonly id: string }>(
   }
   const map = new Map<string, T>();
   for (let i = 0; i < scanLen; i += 1) {
+    let entry: unknown;
+    let hasEntry = false;
     if (canCache) {
       let elemDesc: PropertyDescriptor | undefined;
+      let gopdFailed = false;
       try {
         elemDesc = Object.getOwnPropertyDescriptor(typedArr, i);
       } catch {
         canCache = false;
+        gopdFailed = true;
         elemDesc = undefined;
       }
-      if (elemDesc === undefined) {
-        canCache = false;
-        continue;
-      }
-      if (!('value' in elemDesc) || elemDesc.writable || elemDesc.configurable) {
-        canCache = false;
+      if (!gopdFailed) {
+        if (elemDesc === undefined) {
+          canCache = false;
+          continue;
+        }
+        if ('value' in elemDesc) {
+          entry = elemDesc.value;
+          hasEntry = true;
+          if (elemDesc.writable || elemDesc.configurable) {
+            canCache = false;
+          }
+        } else {
+          canCache = false;
+        }
       }
     }
-    const entry = readOwnArrayElement(typedArr, i);
+    if (!hasEntry) {
+      let ownCheck: -1 | 0 | 1 = 0;
+      try {
+        ownCheck = Object.prototype.hasOwnProperty.call(typedArr, i) ? 1 : 0;
+      } catch {
+        canCache = false;
+        hadCorruptEntry = true;
+        ownCheck = -1;
+      }
+      if (ownCheck === 0) {
+        continue;
+      }
+      try {
+        entry = typedArr[i];
+      } catch {
+        canCache = false;
+        hadCorruptEntry = true;
+        continue;
+      }
+    }
     if (entry == null || typeof entry !== 'object') {
       canCache = false;
       continue;
     }
+    let rawId: unknown;
+    let hasRawId = false;
     if (canCache) {
       try {
         if (!Object.isFrozen(entry)) {
           canCache = false;
         } else {
           const idDesc = Object.getOwnPropertyDescriptor(entry, 'id');
-          if (
-            idDesc === undefined ||
-            !('value' in idDesc) ||
-            idDesc.writable ||
-            idDesc.configurable
-          ) {
+          if (idDesc !== undefined && 'value' in idDesc) {
+            rawId = idDesc.value;
+            hasRawId = true;
+            if (idDesc.writable || idDesc.configurable) {
+              canCache = false;
+            }
+          } else {
             canCache = false;
           }
         }
@@ -888,18 +952,21 @@ function buildFrozenIdLookup<T extends { readonly id: string }>(
         canCache = false;
       }
     }
-    let rawId: unknown;
-    try {
-      rawId = (entry as T).id;
-    } catch {
-      canCache = false;
-      continue;
+    if (!hasRawId) {
+      try {
+        rawId = (entry as T).id;
+      } catch {
+        canCache = false;
+        hadCorruptEntry = true;
+        continue;
+      }
     }
     if (typeof rawId === 'string' && (!keepFirst || (rawId.length > 0 && !map.has(rawId)))) {
       map.set(rawId, entry as T);
     }
   }
-  if (canCache) {
+  lastFrozenLookupHadCorruptEntry = hadCorruptEntry;
+  if (canCache && !hadCorruptEntry) {
     cache.set(typedArr, map);
   }
   return map;
@@ -915,7 +982,7 @@ function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> 
   } catch {
     return null;
   }
-  return buildFrozenIdLookup(rawSkills, SKILL_LOOKUP_CACHE, false);
+  return buildFrozenIdLookup(rawSkills, SKILL_LOOKUP_CACHE, true);
 }
 
 function readSafeUnitClan(unit: CreatureInstance): CreatureInstance['clan'] | undefined {
@@ -1151,7 +1218,10 @@ function inferGateFromBlockedReason(
   return 'other';
 }
 
+let lastRelicLookupCorrupt = false;
+
 function buildRelicLookup(content?: ContentPack): ReadonlyMap<string, RelicDef> | null {
+  lastRelicLookupCorrupt = false;
   if (content == null || (typeof content !== 'object' && typeof content !== 'function')) {
     return null;
   }
@@ -1159,9 +1229,25 @@ function buildRelicLookup(content?: ContentPack): ReadonlyMap<string, RelicDef> 
   try {
     rawRelics = content.relics;
   } catch {
+    lastRelicLookupCorrupt = true;
     return null;
   }
-  return buildFrozenIdLookup(rawRelics, RELIC_LOOKUP_CACHE, true);
+  if (rawRelics === undefined || rawRelics === null) {
+    return null;
+  }
+  try {
+    if (!Array.isArray(rawRelics)) {
+      return null;
+    }
+  } catch {
+    lastRelicLookupCorrupt = true;
+    return null;
+  }
+  const map = buildFrozenIdLookup(rawRelics, RELIC_LOOKUP_CACHE, true);
+  if (map === null || lastFrozenLookupHadCorruptEntry) {
+    lastRelicLookupCorrupt = true;
+  }
+  return map;
 }
 
 function readSafeRelicSynergyMode(run: RunState): boolean {
@@ -1197,6 +1283,10 @@ function readSafeTriggeredOnceKeysOrFailed(
   return readSafeArrayLen(raw) === null ? EOT_READ_FAILED : raw;
 }
 
+const COACH_SELF_HP_COST_OUT = new Int32Array(1);
+const COACH_SEEN_SELF_CORRODE_ONCE_KEYS: string[] = [];
+const COACH_SEEN_SCOPED_CORRODE_ONCE_KEYS: string[] = [];
+
 function evalSelfHpCostRelicTrigger(
   relicId: string,
   rawTrig: unknown,
@@ -1204,43 +1294,54 @@ function evalSelfHpCostRelicTrigger(
   unitClan: CreatureInstance['clan'] | undefined,
   skillElement: SkillDef['element'] | undefined,
   safeTriggeredOnceKeys: readonly unknown[] | undefined,
-): { readonly valid: boolean; readonly delta: number } {
+  triggeredOnceKeysCorrupted: boolean,
+  outDelta: Int32Array,
+): -1 | 0 | 1 {
+  outDelta[0] = 0;
   if (rawTrig == null || typeof rawTrig !== 'object') {
-    return { valid: false, delta: 0 };
+    return 0;
   }
   try {
     if (Array.isArray(rawTrig)) {
-      return { valid: false, delta: 0 };
+      return 0;
     }
     const trig = rawTrig as Record<string, unknown>;
     const rawOp = trig['op'];
     if (rawOp == null || typeof rawOp !== 'object' || Array.isArray(rawOp)) {
-      return { valid: false, delta: 0 };
+      return 0;
     }
     if (trig['hook'] !== 'on_hit') {
-      return { valid: true, delta: 0 };
+      return 1;
     }
     const op = rawOp as Record<string, unknown>;
     if (op['op'] !== 'modify_self_hp_cost_bp') {
-      return { valid: true, delta: 0 };
+      return 1;
     }
     const clanFilter = trig['clanFilter'];
-    if (clanFilter !== undefined && clanFilter !== unitClan) return { valid: true, delta: 0 };
+    if (clanFilter !== undefined && clanFilter !== unitClan) return 1;
     const elementFilter = trig['elementFilter'];
     if (elementFilter !== undefined && elementFilter !== skillElement) {
-      return { valid: true, delta: 0 };
-    }
-    if (
-      trig['oncePerBattle'] === true &&
-      arrayIncludesStringBounded(safeTriggeredOnceKeys, `relic:${relicId}:${trigIdx}`)
-    ) {
-      return { valid: true, delta: 0 };
+      return 1;
     }
     const rawVal = op['value'];
-    const val = typeof rawVal === 'number' && Number.isFinite(rawVal) ? Math.floor(rawVal) : 0;
-    return { valid: true, delta: Math.max(-7500, Math.min(10000, val)) };
+    const val =
+      typeof rawVal === 'number' && Number.isFinite(rawVal)
+        ? Math.max(-7500, Math.min(10000, Math.floor(rawVal)))
+        : 0;
+    if (trig['oncePerBattle'] === true) {
+      if (triggeredOnceKeysCorrupted) {
+        // Fail closed: skip upside discounts (< 0) when triggeredOnceKeys is corrupted; keep penalties (> 0).
+        if (val < 0) {
+          return 1;
+        }
+      } else if (arrayIncludesStringBounded(safeTriggeredOnceKeys, `relic:${relicId}:${trigIdx}`)) {
+        return 1;
+      }
+    }
+    outDelta[0] = val;
+    return 1;
   } catch {
-    return { valid: false, delta: 0 };
+    return -1;
   }
 }
 
@@ -1254,11 +1355,7 @@ function computeSelfHpCostDeltaBpForCoach(
   knownUnitClan?: CreatureInstance['clan'] | undefined,
   hasKnownUnitClan?: boolean,
   knownActiveRelicIds?: readonly string[],
-): number {
-  const relicById = buildRelicLookup(content);
-  if (relicById === null) {
-    return 0;
-  }
+): number | null {
   const activeRelicIds =
     knownActiveRelicIds !== undefined
       ? knownActiveRelicIds
@@ -1266,10 +1363,28 @@ function computeSelfHpCostDeltaBpForCoach(
   if (activeRelicIds.length === 0) {
     return 0;
   }
-  const safeTriggeredOnceKeys =
-    triggeredOnceKeys !== EOT_READ_FAILED && isSafeArray(triggeredOnceKeys)
-      ? triggeredOnceKeys
-      : undefined;
+  const relicById = buildRelicLookup(content);
+  if (lastRelicLookupCorrupt) {
+    return null;
+  }
+  if (relicById === null) {
+    return 0;
+  }
+  let triggeredOnceKeysCorrupted = triggeredOnceKeys === EOT_READ_FAILED;
+  let safeTriggeredOnceKeys: readonly unknown[] | undefined;
+  if (!triggeredOnceKeysCorrupted && triggeredOnceKeys !== undefined && triggeredOnceKeys !== null) {
+    try {
+      if (Array.isArray(triggeredOnceKeys)) {
+        if (readSafeArrayLen(triggeredOnceKeys) === null) {
+          triggeredOnceKeysCorrupted = true;
+        } else {
+          safeTriggeredOnceKeys = triggeredOnceKeys;
+        }
+      }
+    } catch {
+      triggeredOnceKeysCorrupted = true;
+    }
+  }
   const unitClan = hasKnownUnitClan === true ? knownUnitClan : readSafeUnitClan(unit);
   let deltaBp = 0;
   let emberSynergyCount = 0;
@@ -1283,24 +1398,56 @@ function computeSelfHpCostDeltaBpForCoach(
     try {
       rawEffects = def.effects;
     } catch {
-      continue;
+      return null;
     }
-    const effectScanLen = safeArrayLenBounded(rawEffects, MAX_COACH_ARRAY_SCAN);
     let validTrigIdx = 0;
-    if (effectScanLen > 0) {
-      const effectsArr = rawEffects as readonly unknown[];
-      for (let i = 0; i < effectScanLen; i += 1) {
-        const res = evalSelfHpCostRelicTrigger(
-          relicId,
-          readOwnArrayElement(effectsArr, i),
-          validTrigIdx,
-          unitClan,
-          skillElement,
-          safeTriggeredOnceKeys,
-        );
-        if (res.valid) {
-          validTrigIdx += 1;
-          deltaBp += res.delta;
+    if (rawEffects !== undefined && rawEffects !== null) {
+      let isArr = false;
+      try {
+        isArr = Array.isArray(rawEffects);
+      } catch {
+        return null;
+      }
+      if (isArr) {
+        const effectsArr = rawEffects as readonly unknown[];
+        const effLen = readSafeArrayLen(effectsArr);
+        if (effLen === null) {
+          return null;
+        }
+        const effectScanLen = Math.min(effLen, MAX_COACH_ARRAY_SCAN);
+        for (let i = 0; i < effectScanLen; i += 1) {
+          let hasOwn = false;
+          try {
+            hasOwn = Object.prototype.hasOwnProperty.call(effectsArr, i);
+          } catch {
+            return null;
+          }
+          if (!hasOwn) {
+            continue;
+          }
+          let rawTrig: unknown;
+          try {
+            rawTrig = effectsArr[i];
+          } catch {
+            return null;
+          }
+          const res = evalSelfHpCostRelicTrigger(
+            relicId,
+            rawTrig,
+            validTrigIdx,
+            unitClan,
+            skillElement,
+            safeTriggeredOnceKeys,
+            triggeredOnceKeysCorrupted,
+            COACH_SELF_HP_COST_OUT,
+          );
+          if (res < 0) {
+            return null;
+          }
+          if (res > 0) {
+            validTrigIdx += 1;
+            deltaBp += COACH_SELF_HP_COST_OUT[0]!;
+          }
         }
       }
     }
@@ -1308,17 +1455,25 @@ function computeSelfHpCostDeltaBpForCoach(
     try {
       rawDownside = def.downside;
     } catch {
-      rawDownside = undefined;
+      return null;
     }
     if (rawDownside !== undefined) {
-      deltaBp += evalSelfHpCostRelicTrigger(
+      const downRes = evalSelfHpCostRelicTrigger(
         relicId,
         rawDownside,
         validTrigIdx,
         unitClan,
         skillElement,
         safeTriggeredOnceKeys,
-      ).delta;
+        triggeredOnceKeysCorrupted,
+        COACH_SELF_HP_COST_OUT,
+      );
+      if (downRes < 0) {
+        return null;
+      }
+      if (downRes > 0) {
+        deltaBp += COACH_SELF_HP_COST_OUT[0]!;
+      }
     }
     if (relicSynergyMode === true && emberSynergyCount < 3) {
       let rawTags: unknown;
@@ -1496,18 +1651,10 @@ function computeOnHitHpRelicBpForCoach(
   if (activeRelicIds.length === 0) {
     return true;
   }
-  if (content != null) {
-    let rawRelicsProbe: unknown;
-    try {
-      rawRelicsProbe = content.relics;
-      if (rawRelicsProbe !== undefined && rawRelicsProbe !== null) {
-        Array.isArray(rawRelicsProbe);
-      }
-    } catch {
-      return false;
-    }
-  }
   const relicById = buildRelicLookup(content);
+  if (lastRelicLookupCorrupt) {
+    return false;
+  }
   if (relicById === null) {
     return true;
   }
@@ -1526,10 +1673,279 @@ function computeOnHitHpRelicBpForCoach(
       triggeredOnceKeysCorrupted = true;
     }
   }
-  const seenSelfCorrodeOnceKeys: string[] = [];
+  COACH_SEEN_SELF_CORRODE_ONCE_KEYS.length = 0;
   let sustainSynergyCount = 0;
   let sustainId0: string | null = null;
   let sustainId1: string | null = null;
+  try {
+    for (let rIdx = 0; rIdx < activeRelicIds.length; rIdx += 1) {
+      const relicId = activeRelicIds[rIdx]!;
+      const def = relicById.get(relicId);
+      if (!def) continue;
+      let rawEffects: unknown;
+      try {
+        rawEffects = def.effects;
+      } catch {
+        outBp[0] = 0;
+        outBp[1] = 0;
+        outBp[2] = 0;
+        return false;
+      }
+      let validTrigIdx = 0;
+      if (rawEffects !== undefined && rawEffects !== null) {
+        let isArr = false;
+        try {
+          isArr = Array.isArray(rawEffects);
+        } catch {
+          outBp[0] = 0;
+          outBp[1] = 0;
+          outBp[2] = 0;
+          return false;
+        }
+        if (isArr) {
+          const effectsArr = rawEffects as readonly unknown[];
+          const effLen = readSafeArrayLen(effectsArr);
+          if (effLen === null) {
+            outBp[0] = 0;
+            outBp[1] = 0;
+            outBp[2] = 0;
+            return false;
+          }
+          const maxEff = Math.min(effLen, MAX_COACH_ARRAY_SCAN);
+          for (let i = 0; i < maxEff; i += 1) {
+            let hasOwn = false;
+            try {
+              hasOwn = Object.prototype.hasOwnProperty.call(effectsArr, i);
+            } catch {
+              outBp[0] = 0;
+              outBp[1] = 0;
+              outBp[2] = 0;
+              return false;
+            }
+            if (!hasOwn) {
+              continue;
+            }
+            let rawTrig: unknown;
+            try {
+              rawTrig = effectsArr[i];
+            } catch {
+              outBp[0] = 0;
+              outBp[1] = 0;
+              outBp[2] = 0;
+              return false;
+            }
+            const trigRes = evalOnHitHpBpRelicTrigger(
+              relicId,
+              rawTrig,
+              validTrigIdx,
+              unitClan,
+              skillElement,
+              safeTriggeredOnceKeys,
+              triggeredOnceKeysCorrupted,
+              COACH_SEEN_SELF_CORRODE_ONCE_KEYS,
+              outBp,
+            );
+            if (trigRes < 0) {
+              outBp[0] = 0;
+              outBp[1] = 0;
+              outBp[2] = 0;
+              return false;
+            }
+            if (trigRes > 0) {
+              validTrigIdx += 1;
+            }
+          }
+        }
+      }
+      let rawDownside: unknown;
+      try {
+        rawDownside = def.downside;
+      } catch {
+        outBp[0] = 0;
+        outBp[1] = 0;
+        outBp[2] = 0;
+        return false;
+      }
+      if (rawDownside !== undefined) {
+        const downRes = evalOnHitHpBpRelicTrigger(
+          relicId,
+          rawDownside,
+          validTrigIdx,
+          unitClan,
+          skillElement,
+          safeTriggeredOnceKeys,
+          triggeredOnceKeysCorrupted,
+          COACH_SEEN_SELF_CORRODE_ONCE_KEYS,
+          outBp,
+        );
+        if (downRes < 0) {
+          outBp[0] = 0;
+          outBp[1] = 0;
+          outBp[2] = 0;
+          return false;
+        }
+      }
+      if (relicSynergyMode === true && sustainSynergyCount < 3) {
+        let rawTags: unknown;
+        try {
+          rawTags = def.synergyTags;
+        } catch {
+          rawTags = undefined;
+        }
+        if (arrayIncludesStringBounded(rawTags, 'sustain')) {
+          if (sustainId0 === null) {
+            sustainId0 = relicId;
+            sustainSynergyCount = 1;
+          } else if (relicId !== sustainId0) {
+            if (sustainId1 === null) {
+              sustainId1 = relicId;
+              sustainSynergyCount = 2;
+            } else if (relicId !== sustainId1) {
+              sustainSynergyCount = 3;
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    COACH_SEEN_SELF_CORRODE_ONCE_KEYS.length = 0;
+  }
+  if (relicSynergyMode === true) {
+    // Mirror RELIC_SYNERGY_TIER_RULES (src/sim/battle/relicSynergy.ts): Sustain 2pc +200bp / 3pc +400bp onHitHealBp.
+    if (sustainSynergyCount >= 3) {
+      outBp[0] = Math.min(MAX_COACH_ON_HIT_HP_BP, outBp[0]! + 400);
+    } else if (sustainSynergyCount >= 2) {
+      outBp[0] = Math.min(MAX_COACH_ON_HIT_HP_BP, outBp[0]! + 200);
+    }
+  }
+  return true;
+}
+
+function isUnsafeCoachStatusKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function evalScopedSelfCorrodeRelicTrigger(
+  relicId: string,
+  rawTrig: unknown,
+  trigIdx: number,
+  unitClan: CreatureInstance['clan'] | undefined,
+  skillElement: SkillDef['element'] | undefined,
+  safeTriggeredOnceKeys: readonly unknown[] | undefined,
+  triggeredOnceKeysCorrupted: boolean,
+  seenOnceKeys: string[],
+  outBonus: Int32Array,
+): -1 | 0 | 1 {
+  if (rawTrig == null || typeof rawTrig !== 'object') {
+    return 0;
+  }
+  try {
+    if (Array.isArray(rawTrig)) {
+      return 0;
+    }
+    const trig = rawTrig as Record<string, unknown>;
+    const rawOp = trig['op'];
+    if (rawOp == null || typeof rawOp !== 'object' || Array.isArray(rawOp)) {
+      return 0;
+    }
+    if (trig['hook'] !== 'on_hit') {
+      return 1;
+    }
+    const rawTrigStatus = trig['triggerStatusId'];
+    if (typeof rawTrigStatus !== 'string' || rawTrigStatus.trim() !== 'corrode') {
+      return 1;
+    }
+    const op = rawOp as Record<string, unknown>;
+    const opKind = op['op'];
+    if (opKind === 'apply_status') {
+      const rawStatusId = op['statusId'];
+      if (
+        typeof rawStatusId !== 'string' ||
+        rawStatusId.trim().length === 0 ||
+        isUnsafeCoachStatusKey(rawStatusId.trim())
+      ) {
+        return 1;
+      }
+    } else if (opKind !== 'apply_weakness') {
+      return 1;
+    }
+    if (op['target'] !== 'self') {
+      return 1;
+    }
+    const clanFilter = trig['clanFilter'];
+    if (clanFilter !== undefined && clanFilter !== unitClan) {
+      return 1;
+    }
+    const elementFilter = trig['elementFilter'];
+    if (elementFilter !== undefined && elementFilter !== skillElement) {
+      return 1;
+    }
+    const rawStacks = op['stacks'];
+    const stacks =
+      typeof rawStacks === 'number' && Number.isFinite(rawStacks) && rawStacks > 0
+        ? Math.min(MAX_COACH_ON_HIT_STATUS_BONUS, Math.floor(rawStacks))
+        : 0;
+    if (stacks <= 0) {
+      return 1;
+    }
+    if (trig['oncePerBattle'] === true) {
+      const onceKey = `relic:${relicId}:${trigIdx}`;
+      if (
+        (!triggeredOnceKeysCorrupted &&
+          arrayIncludesStringBounded(safeTriggeredOnceKeys, onceKey)) ||
+        seenOnceKeys.includes(onceKey)
+      ) {
+        return 1;
+      }
+      seenOnceKeys.push(onceKey);
+    }
+    outBonus[0] = Math.min(MAX_COACH_ON_HIT_STATUS_BONUS, outBonus[0]! + stacks);
+    return 1;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * Mirrors `src/sim/battle/relics.ts:355-390` + `effects.ts:849-860`:
+ * computes scoped `triggerStatusId === 'corrode'` + `op.target === 'self'` status bonus stacks
+ * applied whenever an active skill applies `corrode` to `self` / `ally_all`.
+ * Returns `-1` on corrupted/revoked Proxy reads (caller must fail closed).
+ */
+function computeScopedSelfCorrodeBonusForCoach(
+  skillElement: SkillDef['element'] | undefined,
+  triggeredOnceKeys: readonly unknown[] | undefined | typeof EOT_READ_FAILED,
+  content: ContentPack | undefined,
+  unitClan: CreatureInstance['clan'] | undefined,
+  activeRelicIds: readonly string[],
+  seenOnceKeys: string[],
+): number {
+  if (activeRelicIds.length === 0) {
+    return 0;
+  }
+  const relicById = buildRelicLookup(content);
+  if (lastRelicLookupCorrupt) {
+    return -1;
+  }
+  if (relicById === null) {
+    return 0;
+  }
+  let triggeredOnceKeysCorrupted = triggeredOnceKeys === EOT_READ_FAILED;
+  let safeTriggeredOnceKeys: readonly unknown[] | undefined;
+  if (!triggeredOnceKeysCorrupted && triggeredOnceKeys !== undefined && triggeredOnceKeys !== null) {
+    try {
+      if (Array.isArray(triggeredOnceKeys)) {
+        if (readSafeArrayLen(triggeredOnceKeys) === null) {
+          triggeredOnceKeysCorrupted = true;
+        } else {
+          safeTriggeredOnceKeys = triggeredOnceKeys;
+        }
+      }
+    } catch {
+      triggeredOnceKeysCorrupted = true;
+    }
+  }
+  COACH_SELF_HP_COST_OUT[0] = 0;
   for (let rIdx = 0; rIdx < activeRelicIds.length; rIdx += 1) {
     const relicId = activeRelicIds[rIdx]!;
     const def = relicById.get(relicId);
@@ -1538,10 +1954,7 @@ function computeOnHitHpRelicBpForCoach(
     try {
       rawEffects = def.effects;
     } catch {
-      outBp[0] = 0;
-      outBp[1] = 0;
-      outBp[2] = 0;
-      return false;
+      return -1;
     }
     let validTrigIdx = 0;
     if (rawEffects !== undefined && rawEffects !== null) {
@@ -1549,19 +1962,13 @@ function computeOnHitHpRelicBpForCoach(
       try {
         isArr = Array.isArray(rawEffects);
       } catch {
-        outBp[0] = 0;
-        outBp[1] = 0;
-        outBp[2] = 0;
-        return false;
+        return -1;
       }
       if (isArr) {
         const effectsArr = rawEffects as readonly unknown[];
         const effLen = readSafeArrayLen(effectsArr);
         if (effLen === null) {
-          outBp[0] = 0;
-          outBp[1] = 0;
-          outBp[2] = 0;
-          return false;
+          return -1;
         }
         const maxEff = Math.min(effLen, MAX_COACH_ARRAY_SCAN);
         for (let i = 0; i < maxEff; i += 1) {
@@ -1569,10 +1976,7 @@ function computeOnHitHpRelicBpForCoach(
           try {
             hasOwn = Object.prototype.hasOwnProperty.call(effectsArr, i);
           } catch {
-            outBp[0] = 0;
-            outBp[1] = 0;
-            outBp[2] = 0;
-            return false;
+            return -1;
           }
           if (!hasOwn) {
             continue;
@@ -1581,12 +1985,9 @@ function computeOnHitHpRelicBpForCoach(
           try {
             rawTrig = effectsArr[i];
           } catch {
-            outBp[0] = 0;
-            outBp[1] = 0;
-            outBp[2] = 0;
-            return false;
+            return -1;
           }
-          const trigRes = evalOnHitHpBpRelicTrigger(
+          const trigRes = evalScopedSelfCorrodeRelicTrigger(
             relicId,
             rawTrig,
             validTrigIdx,
@@ -1594,14 +1995,11 @@ function computeOnHitHpRelicBpForCoach(
             skillElement,
             safeTriggeredOnceKeys,
             triggeredOnceKeysCorrupted,
-            seenSelfCorrodeOnceKeys,
-            outBp,
+            seenOnceKeys,
+            COACH_SELF_HP_COST_OUT,
           );
           if (trigRes < 0) {
-            outBp[0] = 0;
-            outBp[1] = 0;
-            outBp[2] = 0;
-            return false;
+            return -1;
           }
           if (trigRes > 0) {
             validTrigIdx += 1;
@@ -1613,13 +2011,10 @@ function computeOnHitHpRelicBpForCoach(
     try {
       rawDownside = def.downside;
     } catch {
-      outBp[0] = 0;
-      outBp[1] = 0;
-      outBp[2] = 0;
-      return false;
+      return -1;
     }
     if (rawDownside !== undefined) {
-      const downRes = evalOnHitHpBpRelicTrigger(
+      const downRes = evalScopedSelfCorrodeRelicTrigger(
         relicId,
         rawDownside,
         validTrigIdx,
@@ -1627,47 +2022,15 @@ function computeOnHitHpRelicBpForCoach(
         skillElement,
         safeTriggeredOnceKeys,
         triggeredOnceKeysCorrupted,
-        seenSelfCorrodeOnceKeys,
-        outBp,
+        seenOnceKeys,
+        COACH_SELF_HP_COST_OUT,
       );
       if (downRes < 0) {
-        outBp[0] = 0;
-        outBp[1] = 0;
-        outBp[2] = 0;
-        return false;
-      }
-    }
-    if (relicSynergyMode === true && sustainSynergyCount < 3) {
-      let rawTags: unknown;
-      try {
-        rawTags = def.synergyTags;
-      } catch {
-        rawTags = undefined;
-      }
-      if (arrayIncludesStringBounded(rawTags, 'sustain')) {
-        if (sustainId0 === null) {
-          sustainId0 = relicId;
-          sustainSynergyCount = 1;
-        } else if (relicId !== sustainId0) {
-          if (sustainId1 === null) {
-            sustainId1 = relicId;
-            sustainSynergyCount = 2;
-          } else if (relicId !== sustainId1) {
-            sustainSynergyCount = 3;
-          }
-        }
+        return -1;
       }
     }
   }
-  if (relicSynergyMode === true) {
-    // Mirror RELIC_SYNERGY_TIER_RULES (src/sim/battle/relicSynergy.ts): Sustain 2pc +200bp / 3pc +400bp onHitHealBp.
-    if (sustainSynergyCount >= 3) {
-      outBp[0] = Math.min(MAX_COACH_ON_HIT_HP_BP, outBp[0]! + 400);
-    } else if (sustainSynergyCount >= 2) {
-      outBp[0] = Math.min(MAX_COACH_ON_HIT_HP_BP, outBp[0]! + 200);
-    }
-  }
-  return true;
+  return COACH_SELF_HP_COST_OUT[0]!;
 }
 
 function keyHintToHighlightAction(keyHint: string): OnboardingHintView['highlightAction'] {
@@ -1938,7 +2301,7 @@ function evaluateWeaknessSkillGate(
         const deltaBp = computeSelfHpCostDeltaBpForCoach(
           unit,
           resolvedSkillEl,
-          battle?.triggeredOnceKeys,
+          readSafeTriggeredOnceKeysOrFailed(battle),
           options.relics,
           options.content,
           options.relicSynergyMode,
@@ -1946,6 +2309,9 @@ function evaluateWeaknessSkillGate(
           options.coachCache !== undefined,
           options.coachCache?.getActiveRelicIds(),
         );
+        if (deltaBp === null) {
+          return { castable: false, gate: 'hp_pct' };
+        }
         const hpCost =
           deltaBp === 0
             ? rawCost
@@ -2040,22 +2406,33 @@ function slot0GainsCharge(
   for (let i = 0; i < skillIds.length; i += 1) {
     const skillId = skillIds[i]!;
     const def = skillById.get(skillId);
-    if (def !== undefined && def.trigger !== 'active') {
-      continue;
-    }
-    if (!def) {
+    if (def === undefined) {
       return false;
     }
-    if (typeof def.chargeGain === 'number' && Number.isFinite(def.chargeGain) && def.chargeGain > 0) {
-      return true;
+    try {
+      if (def.trigger !== 'active') {
+        continue;
+      }
+      const rawGain: unknown = def.chargeGain;
+      if (typeof rawGain === 'number' && Number.isFinite(rawGain) && rawGain > 0) {
+        return true;
+      }
+      const rawEffects: unknown = def.effects;
+      if (isSafeArray(rawEffects)) {
+        const effLen = safeArrayLenBounded(rawEffects, MAX_COACH_ARRAY_SCAN);
+        for (let ei = 0; ei < effLen; ei += 1) {
+          const eff = readOwnArrayElement(rawEffects, ei) as
+            | NonNullable<SkillDef['effects']>[number]
+            | undefined;
+          if (eff != null && typeof eff === 'object' && eff.kind === 'gain_charge' && eff.amount > 0) {
+            return true;
+          }
+        }
+      }
+      return false;
+    } catch {
+      return false;
     }
-    if (
-      isSafeArray(def.effects) &&
-      def.effects.some((eff) => eff.kind === 'gain_charge' && eff.amount > 0)
-    ) {
-      return true;
-    }
-    return false;
   }
   return false;
 }
@@ -3697,6 +4074,9 @@ export function resolveBossBattleTacticalHint(
         true,
         coachCache.getActiveRelicIds(),
       );
+      if (deltaBp === null) {
+        return false;
+      }
       const hpCost =
         deltaBp === 0
           ? rawCost
@@ -3855,6 +4235,9 @@ export function resolveBossBattleTacticalHint(
           true,
           coachCache.getActiveRelicIds(),
         );
+        if (deltaBp === null) {
+          return false;
+        }
         const hpCost =
           deltaBp === 0
             ? rawCost
@@ -4547,16 +4930,20 @@ export function resolveBossBattleTacticalHint(
         const def = skillById?.get(slot.id);
         if (!isSlotCastableForBoss(slot, def)) return false;
         if (def !== undefined) {
-          if (!skillCanPressBoss(def, activeMember, false, true, allowManualBackRowLock)) {
+          try {
+            if (!skillCanPressBoss(def, activeMember, false, true, allowManualBackRowLock)) {
+              return false;
+            }
+            const rawDefEl: unknown = def.element;
+            const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
+            return (
+              safeBossElement !== undefined &&
+              effEl !== undefined &&
+              getWuXingAdvantageTarget(effEl) === safeBossElement
+            );
+          } catch {
             return false;
           }
-          const rawDefEl: unknown = def.element;
-          const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
-          return (
-            safeBossElement !== undefined &&
-            effEl !== undefined &&
-            getWuXingAdvantageTarget(effEl) === safeBossElement
-          );
         }
         const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
@@ -4596,12 +4983,17 @@ export function resolveBossBattleTacticalHint(
       };
       const counterSlot =
         (targetingOtherFoe
-          ? activeSlots.find(
-              (slot) =>
-                slot != null &&
-                skillById?.get(slot.id)?.target === 'enemy_all' &&
-                isCounterSlot(slot, false, false),
-            )
+          ? activeSlots.find((slot) => {
+              if (slot == null) return false;
+              const d = skillById?.get(slot.id);
+              let isEnemyAll = false;
+              try {
+                isEnemyAll = d?.target === 'enemy_all';
+              } catch {
+                isEnemyAll = false;
+              }
+              return isEnemyAll && isCounterSlot(slot, false, false);
+            })
           : undefined) ??
         activeSlots.find((slot) => isCounterSlot(slot, false, false)) ??
         activeSlots.find((slot) => isCounterSlot(slot, true, false)) ??
@@ -4611,10 +5003,18 @@ export function resolveBossBattleTacticalHint(
           : undefined);
       if (counterSlot !== undefined) {
         const def = skillById?.get(counterSlot.id);
-        const isAoe = def?.target === 'enemy_all';
+        let isAoe = false;
+        let defRowTarget: unknown = undefined;
+        try {
+          isAoe = def?.target === 'enemy_all';
+          defRowTarget = def?.rowTarget;
+        } catch {
+          isAoe = false;
+          defRowTarget = undefined;
+        }
         const needsManualBossLock =
           !isAoe &&
-          (def?.rowTarget ?? counterSlot.rowTarget) === 'back' &&
+          (defRowTarget ?? counterSlot.rowTarget) === 'back' &&
           boss.row === 'front' &&
           hasLivingBackFoe &&
           !manualTargetOnBoss;
@@ -4736,16 +5136,20 @@ export function resolveBossBattleTacticalHint(
         const def = skillById?.get(slot.id);
         if (!isSlotCastableForBoss(slot, def)) return false;
         if (def !== undefined) {
-          if (!skillCanPressBoss(def, activeMember, true, false, allowManualBackRowLock)) {
+          try {
+            if (!skillCanPressBoss(def, activeMember, true, false, allowManualBackRowLock)) {
+              return false;
+            }
+            const rawDefEl: unknown = def.element;
+            const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
+            return (
+              safeBossElement !== undefined &&
+              effEl !== undefined &&
+              getWuXingAdvantageTarget(effEl) === safeBossElement
+            );
+          } catch {
             return false;
           }
-          const rawDefEl: unknown = def.element;
-          const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
-          return (
-            safeBossElement !== undefined &&
-            effEl !== undefined &&
-            getWuXingAdvantageTarget(effEl) === safeBossElement
-          );
         }
         const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
@@ -6862,21 +7266,32 @@ export function resolveBossBattleTacticalHint(
           return cachedActiveCharge;
         };
         let cachedActiveMaxCharge: number | null | undefined;
+        let cachedActiveRawMaxChargeNonNeg: number | null | undefined;
         const getActiveMaxChargeSafe = (): number | null => {
           if (cachedActiveMaxCharge === undefined) {
             try {
               const rawMaxCharge: unknown = activeMember.maxCharge;
-              cachedActiveMaxCharge =
-                typeof rawMaxCharge === 'number' && Number.isFinite(rawMaxCharge)
-                  ? rawMaxCharge > 0
-                    ? clampCoachInt(rawMaxCharge, 1, MAX_COACH_SUPPORT_VALUE)
-                    : 3
-                  : null;
+              if (typeof rawMaxCharge === 'number' && Number.isFinite(rawMaxCharge)) {
+                cachedActiveRawMaxChargeNonNeg =
+                  rawMaxCharge > 0 ? clampCoachInt(rawMaxCharge, 1, MAX_COACH_SUPPORT_VALUE) : 0;
+                cachedActiveMaxCharge =
+                  rawMaxCharge > 0 ? cachedActiveRawMaxChargeNonNeg : 3;
+              } else {
+                cachedActiveRawMaxChargeNonNeg = 0;
+                cachedActiveMaxCharge = null;
+              }
             } catch {
+              cachedActiveRawMaxChargeNonNeg = null;
               cachedActiveMaxCharge = null;
             }
           }
           return cachedActiveMaxCharge;
+        };
+        const getActiveRawMaxChargeNonNegSafe = (): number | null => {
+          if (cachedActiveRawMaxChargeNonNeg === undefined) {
+            getActiveMaxChargeSafe();
+          }
+          return cachedActiveRawMaxChargeNonNeg ?? null;
         };
         let cachedActiveShield: number | null | undefined;
         const getActiveShieldSafe = (): number | null => {
@@ -7085,8 +7500,10 @@ export function resolveBossBattleTacticalHint(
             if (curHp <= 0) break;
             const pDef = onTurnEndPassiveDefs[pIdx]!;
             let rawPEffs: unknown;
+            let rawPChargeGain: unknown;
             try {
               rawPEffs = pDef.effects;
+              rawPChargeGain = pDef.chargeGain;
             } catch {
               continue;
             }
@@ -7213,6 +7630,27 @@ export function resolveBossBattleTacticalHint(
                 efStacks > 0
               ) {
                 curChargeLock = Math.min(99, curChargeLock + Math.floor(efStacks));
+              }
+            }
+            // Mirror src/sim/battle/passives.ts:487-504: explicit `pDef.chargeGain` (clamped 0..10).
+            const explicitPChargeGain =
+              typeof rawPChargeGain === 'number' &&
+              Number.isFinite(rawPChargeGain) &&
+              rawPChargeGain > 0
+                ? Math.min(10, Math.floor(rawPChargeGain))
+                : 0;
+            if (
+              explicitPChargeGain > 0 &&
+              curHp > 0 &&
+              curChargeLock === 0 &&
+              curCharge !== null
+            ) {
+              const rawMaxCh = getActiveRawMaxChargeNonNegSafe();
+              if (rawMaxCh !== null) {
+                curCharge = Math.min(
+                  rawMaxCh,
+                  clampCoachInt(curCharge, 0, MAX_COACH_SUPPORT_VALUE) + explicitPChargeGain,
+                );
               }
             }
           }
@@ -7350,18 +7788,20 @@ export function resolveBossBattleTacticalHint(
           );
         };
 
-        const hasPositiveFoeShield = (foe: CreatureInstance | undefined): boolean => {
+        const hasPositiveFoeShield = (foe: CreatureInstance | undefined): -1 | 0 | 1 => {
           if (foe == null) {
-            return false;
+            return 0;
           }
           try {
             const rawSh: unknown = foe.shield;
             if (rawSh === Number.POSITIVE_INFINITY) {
-              return true;
+              return 1;
             }
-            return typeof rawSh === 'number' && Number.isFinite(rawSh) && Math.floor(rawSh) > 0;
+            return typeof rawSh === 'number' && Number.isFinite(rawSh) && Math.floor(rawSh) > 0
+              ? 1
+              : 0;
           } catch {
-            return false;
+            return -1;
           }
         };
 
@@ -7488,22 +7928,24 @@ export function resolveBossBattleTacticalHint(
                   const safeMaxHp = clampCoachInt(maxHp, 1, MAX_COACH_SUPPORT_VALUE);
                   const clampedBp = clampCoachInt(costSnap.amount, 0, 10000);
                   const rawCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / 10000));
-                  let deltaBp = 0;
+                  let deltaBp: number | null = 0;
                   try {
-                    const triggeredOnceKeys = state.battle?.triggeredOnceKeys;
-                    const relicSynergyMode = state.relicSynergyMode;
                     deltaBp = computeSelfHpCostDeltaBpForCoach(
                       activeMember,
                       isValidElementId(defElement) ? defElement : getActiveMemberElement(),
-                      triggeredOnceKeys,
+                      readSafeTriggeredOnceKeysOrFailed(state.battle),
                       safeRelicsForCache,
                       content,
-                      relicSynergyMode,
+                      readSafeRelicSynergyMode(state),
                       getActiveMemberClan(),
                       true,
                       coachCache.getActiveRelicIds(),
                     );
                   } catch {
+                    costAffordable = false;
+                    break;
+                  }
+                  if (deltaBp === null) {
                     costAffordable = false;
                     break;
                   }
@@ -7551,6 +7993,7 @@ export function resolveBossBattleTacticalHint(
               continue;
             }
             if (rawEffectsArr !== null && effectsLen !== null && effectsLen > 0) {
+              COACH_SEEN_SCOPED_CORRODE_ONCE_KEYS.length = 0;
               const maxEffects = Math.min(effectsLen, MAX_COACH_ARRAY_SCAN);
               let effectsValid = true;
               let simShield: number | null = null;
@@ -7695,13 +8138,29 @@ export function resolveBossBattleTacticalHint(
                     if (defTarget === 'enemy_all') {
                       const maxFoes = Math.min(livingEnemies.length, MAX_COACH_ARRAY_SCAN);
                       for (let fIdx = 0; fIdx < maxFoes; fIdx += 1) {
-                        if (hasPositiveFoeShield(livingEnemies[fIdx])) {
-                          skillHitsLivingFoe = true;
+                        const shState = hasPositiveFoeShield(livingEnemies[fIdx]);
+                        if (shState < 0) {
+                          effectsValid = false;
                           break;
                         }
+                        if (shState > 0) {
+                          skillHitsLivingFoe = true;
+                        }
                       }
-                    } else if (hasPositiveFoeShield(resolveSingleSkillTarget(normalizedRowTarget))) {
-                      skillHitsLivingFoe = true;
+                      if (!effectsValid) {
+                        break;
+                      }
+                    } else {
+                      const shState = hasPositiveFoeShield(
+                        resolveSingleSkillTarget(normalizedRowTarget),
+                      );
+                      if (shState < 0) {
+                        effectsValid = false;
+                        break;
+                      }
+                      if (shState > 0) {
+                        skillHitsLivingFoe = true;
+                      }
                     }
                   }
                 } else if (efKind === 'gain_charge') {
@@ -7750,10 +8209,42 @@ export function resolveBossBattleTacticalHint(
                     const addStacks = Math.min(stCap, Math.floor(rawStacks));
                     if (addStacks > 0) {
                       if (rawTarget === 'self' || rawTarget === 'ally_all') {
-                        const prev = readLiveDetonateStacks(activeMember, rawStId);
-                        recordDetonateConsume(activeMember, rawStId, Math.min(stCap, prev + addStacks));
+                        let finalAddStacks = addStacks;
                         if (rawStId === 'corrode') {
-                          addedSelfCorrodeStacks = Math.min(99, addedSelfCorrodeStacks + addStacks);
+                          const activeRelicIdsForScoped = coachCache.getActiveRelicIds();
+                          if (activeRelicIdsForScoped.length > 0) {
+                            const scopedBonus = computeScopedSelfCorrodeBonusForCoach(
+                              isValidElementId(defElement) ? defElement : getActiveMemberElement(),
+                              readSafeTriggeredOnceKeysOrFailed(state.battle),
+                              content,
+                              getActiveMemberClan(),
+                              activeRelicIdsForScoped,
+                              COACH_SEEN_SCOPED_CORRODE_ONCE_KEYS,
+                            );
+                            if (scopedBonus < 0) {
+                              effectsValid = false;
+                              break;
+                            }
+                            if (scopedBonus > 0) {
+                              finalAddStacks = clampCoachInt(
+                                Math.floor(rawStacks) + scopedBonus,
+                                1,
+                                99,
+                              );
+                            }
+                          }
+                        }
+                        const prev = readLiveDetonateStacks(activeMember, rawStId);
+                        recordDetonateConsume(
+                          activeMember,
+                          rawStId,
+                          Math.min(stCap, prev + finalAddStacks),
+                        );
+                        if (rawStId === 'corrode') {
+                          addedSelfCorrodeStacks = Math.min(
+                            99,
+                            addedSelfCorrodeStacks + finalAddStacks,
+                          );
                         }
                       } else if (rawTarget === 'enemy_all' || defTarget === 'enemy_all') {
                         const maxFoes = Math.min(livingEnemies.length, MAX_COACH_ARRAY_SCAN);
@@ -7893,6 +8384,7 @@ export function resolveBossBattleTacticalHint(
                   }
                 }
               }
+              COACH_SEEN_SCOPED_CORRODE_ONCE_KEYS.length = 0;
               if (!effectsValid) {
                 continue;
               }
@@ -7906,7 +8398,16 @@ export function resolveBossBattleTacticalHint(
               } catch {
                 continue;
               }
-              if (typeof defPower === 'number' && Number.isFinite(defPower) && defPower > 0) {
+              if (
+                (defEffect === 'damage' || defEffect === 'strip_shield') &&
+                livingEnemies.length > 0
+              ) {
+                skillHitsLivingFoe = true;
+              } else if (
+                typeof defPower === 'number' &&
+                Number.isFinite(defPower) &&
+                defPower > 0
+              ) {
                 const legacyAmt = clampCoachInt(defPower, 1, MAX_COACH_SUPPORT_VALUE);
                 if (defEffect === 'heal') {
                   const maxHp = getActiveMemberMaxHp();
@@ -7923,8 +8424,6 @@ export function resolveBossBattleTacticalHint(
                   }
                   const nextShield = Math.min(MAX_COACH_SUPPORT_VALUE, curShield + legacyAmt);
                   totalShieldGained += nextShield - curShield;
-                } else if (defEffect === 'damage' && livingEnemies.length > 0) {
-                  skillHitsLivingFoe = true;
                 }
               }
             }
@@ -8030,7 +8529,7 @@ export function resolveBossBattleTacticalHint(
               if (netEffectiveGain <= 0) {
                 continue;
               }
-            } else if (chargeIncreasedByCast) {
+            } else if (canUseTwoPhaseEot && onTurnEndPassiveDefs !== null) {
               const postShield = Math.min(
                 MAX_COACH_SUPPORT_VALUE,
                 baseShieldForEot + totalShieldGained,
@@ -8045,6 +8544,8 @@ export function resolveBossBattleTacticalHint(
               if (!twoPhaseRes.survived) {
                 continue;
               }
+              hasHeal = hasHeal || twoPhaseRes.passiveHealGained > 0;
+              hasShield = hasShield || twoPhaseRes.passiveShieldGained > 0;
               netEffectiveGain +=
                 twoPhaseRes.passiveHealGained + twoPhaseRes.passiveShieldGained;
               if (netEffectiveGain <= 0) {
@@ -9386,14 +9887,17 @@ export function resolveExploreOnboardingHint(
                     const deltaBp = computeSelfHpCostDeltaBpForCoach(
                       activeMember,
                       isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement(),
-                      state.battle?.triggeredOnceKeys,
+                      readSafeTriggeredOnceKeysOrFailed(state.battle),
                       state.relics,
                       content,
-                      state.relicSynergyMode,
+                      readSafeRelicSynergyMode(state),
                       getActiveMemberClan(),
                       true,
                       coachCache.getActiveRelicIds(),
                     );
+                    if (deltaBp === null) {
+                      return false;
+                    }
                     const hpCost =
                       deltaBp === 0
                         ? rawCost

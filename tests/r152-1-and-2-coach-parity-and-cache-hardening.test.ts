@@ -1635,3 +1635,741 @@ describe('[R152-2][P1] Wave R146 on_hit Proxy guards & SKILL_LOOKUP_CACHE/RELIC_
     expect(mapAllocations).toBe(0);
   });
 });
+
+describe('Round-2 Audit [P1-1]..[P1-7] & [P2-1]..[P2-4] closure (813b2b90 R1 findings)', () => {
+  it('[P1-1] applyActiveOnTurnEndPassives honors explicit pDef.chargeGain (both baseline alarm suppression and post-cast safe unlock)', () => {
+    const p1Base: SkillDef = {
+      id: 'r152_r2_p1_gain1',
+      name: '回末蓄能一',
+      clan: 'echo',
+      element: 'water',
+      trigger: 'on_turn_end',
+      cost: { type: 'none', amount: 0 },
+      chargeGain: 1,
+      power: 0,
+      target: 'enemy_active',
+      effect: 'damage',
+      description: '回末安抚并蓄能1',
+      effects: [{ kind: 'calm_hostility', delta: 2 }],
+    };
+    const p2Shield: SkillDef = {
+      id: 'r152_r2_p2_sh12',
+      name: '回末护壁一',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'on_turn_end',
+      cost: { type: 'charge', amount: 1 },
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '耗1能获12盾',
+      effects: [{ kind: 'shield', power: 12 }],
+    };
+    const pack1: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, p1Base, p2Shield],
+    };
+    const unit1 = makeUnit(
+      'echo_well',
+      'ally_p11_a',
+      'front',
+      {
+        hp: 15,
+        maxHp: 120,
+        charge: 0,
+        maxCharge: 4,
+        skillIds: ['echo_bell', p1Base.id, p2Shield.id],
+      },
+      pack1,
+    );
+    const fix1 = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 22, duration: 2 }],
+      party: [unit1],
+      content: pack1,
+    });
+    // Real step(): casting non-defensive basic skill still survives via p1.chargeGain -> p2 shield
+    const stepped1 = step(fix1.state, { type: 'use_skill', skillIndex: 0 }, pack1);
+    expect(stepped1.party.members[0]!.hp).toBe(5);
+    // Baseline alarm MUST be suppressed because unit already survives via p1.chargeGain -> p2
+    expect(resolveBossBattleTacticalHint(fix1.state, fix1.vm, pack1)).toBeNull();
+
+    // Case 2: p1 needs charge 1 and gives chargeGain: 2, p2 needs charge 2 and grants +12 shield.
+    const p1Need1Gain2: SkillDef = {
+      ...p1Base,
+      id: 'r152_r2_p1_need1_gain2',
+      cost: { type: 'charge', amount: 1 },
+      chargeGain: 2,
+    };
+    const p2Need2Shield: SkillDef = {
+      ...p2Shield,
+      id: 'r152_r2_p2_need2_sh12',
+      cost: { type: 'charge', amount: 2 },
+    };
+    const pack2: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, p1Need1Gain2, p2Need2Shield],
+    };
+    const unit2 = makeUnit(
+      'echo_well',
+      'ally_p11_b',
+      'front',
+      {
+        hp: 15,
+        maxHp: 120,
+        charge: 0,
+        maxCharge: 4,
+        skillIds: ['echo_bell', p1Need1Gain2.id, p2Need2Shield.id],
+      },
+      pack2,
+    );
+    const fix2 = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 22, duration: 2 }],
+      party: [unit2],
+      content: pack2,
+    });
+    const stepped2 = step(fix2.state, { type: 'use_skill', skillIndex: 0 }, pack2);
+    expect(stepped2.party.members[0]!.hp).toBe(5);
+    const hint2 = resolveBossBattleTacticalHint(fix2.state, fix2.vm, pack2);
+    expect(hint2).not.toBeNull();
+    expect(hint2!.highlightAction).toBe('skill0');
+  });
+
+  it('[P1-2] legacy effect: strip_shield (no effects array) sets skillHitsLivingFoe=true even at 0 Boss shield matching combat.ts:2589-2726', () => {
+    const legacyStripSkill: SkillDef = {
+      id: 'r152_r2_legacy_strip',
+      name: '古法破甲',
+      clan: 'echo',
+      element: 'water',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 12,
+      target: 'enemy_active',
+      effect: 'strip_shield',
+      description: '古法卸盾攻击',
+    };
+    const eotShieldPassive: SkillDef = {
+      id: 'r152_r2_legacy_eot_sh12',
+      name: '回末护壁二',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'on_turn_end',
+      cost: { type: 'charge', amount: 1 },
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '耗1能获12盾',
+      effects: [{ kind: 'shield', power: 12 }],
+    };
+    const selfCorrodeRelic: RelicDef = {
+      id: 'r152_r2_relic_legacy_corrode3',
+      name: '蚀反古符',
+      rarity: 'common',
+      category: 'combat',
+      synergyTags: [],
+      upsideSummary: '无',
+      downsideSummary: '命中自蚀3层',
+      description: '命中自蚀3层',
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', target: 'self', statusId: 'corrode', stacks: 3, duration: 3 },
+        },
+      ],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, legacyStripSkill, eotShieldPassive],
+      relics: [...CONTENT_PACK.relics, selfCorrodeRelic],
+    };
+    const unit = makeUnit(
+      'echo_well',
+      'ally_p12',
+      'front',
+      {
+        hp: 15,
+        maxHp: 120,
+        charge: 0,
+        maxCharge: 4,
+        skillIds: [legacyStripSkill.id, eotShieldPassive.id],
+      },
+      pack,
+    );
+    const fix = buildBossFixture({
+      bossShield: 0,
+      bossStatuses: [{ id: 'pending_echo', stacks: 22, duration: 2 }],
+      party: [unit],
+      relics: [
+        { id: selfCorrodeRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      content: pack,
+    });
+    const stepped = step(fix.state, { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(stepped.party.members[0]!.hp).toBe(0);
+    const hint = resolveBossBattleTacticalHint(fix.state, fix.vm, pack);
+    expect(hint).not.toBeNull();
+    expect(hint!.highlightAction).toBeNull();
+  });
+
+  it('[P1-3] buildSkillLookup uses FIRST-wins matching combat.ts:386 / passives.ts:218 (never recommends duplicate-ID lethal skill)', () => {
+    const dupLethal: SkillDef = {
+      id: 'r152_r2_dup_sk',
+      name: '重名裂击',
+      clan: 'echo',
+      element: 'water',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 15,
+      target: 'enemy_active',
+      effect: 'damage',
+      description: '无护盾攻击',
+      effects: [{ kind: 'damage', power: 15 }],
+    };
+    const dupSafeShield: SkillDef = {
+      id: 'r152_r2_dup_sk',
+      name: '重名护壁',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 20,
+      target: 'self',
+      effect: 'shield',
+      description: '获得20护盾',
+      effects: [{ kind: 'shield', power: 20 }],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [dupLethal, dupSafeShield, ...CONTENT_PACK.skills],
+    };
+    const unit = makeUnit(
+      'echo_well',
+      'ally_p13',
+      'front',
+      { hp: 15, maxHp: 120, skillIds: ['r152_r2_dup_sk'] },
+      pack,
+    );
+    const fix = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 20, duration: 2 }],
+      party: [unit],
+      content: pack,
+    });
+    const stepped = step(fix.state, { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(stepped.party.members[0]!.hp).toBe(0);
+    const hint = resolveBossBattleTacticalHint(fix.state, fix.vm, pack);
+    expect(hint).not.toBeNull();
+    expect(hint!.highlightAction).toBeNull();
+  });
+
+  it('[P1-4] frozen skills array holding post-warmup revoked SkillDef Proxy does NOT crash resolveBossBattleTacticalHint', () => {
+    const realCounterSkill = CONTENT_PACK.skills.find((s) => s.id === 'echo_clash')!;
+    const revSk = Proxy.revocable(Object.freeze({ ...realCounterSkill }), {});
+    const frozenPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: Object.freeze([revSk.proxy]),
+    };
+    const unit = makeUnit(
+      'echo_well',
+      'ally_p14',
+      'front',
+      { hp: 120, maxHp: 120, element: 'wood', skillIds: [realCounterSkill.id] },
+      CONTENT_PACK,
+    );
+    // Warm up SKILL_LOOKUP_CACHE via unitHasWeaknessSkill
+    expect(unitHasWeaknessSkill(unit, frozenPack)).toBe(true);
+    // Build a charging Boss fixture requiring counter_element (triggers Priority 1 reader at sceneHelpers.ts:4548)
+    const fix = buildBossFixture({
+      bossHp: 200,
+      bossShield: 0,
+      party: [unit],
+      content: CONTENT_PACK,
+    });
+    const chargingState: RunState = {
+      ...fix.state,
+      battle: {
+        ...fix.state.battle!,
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: 'boss_r152_0',
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: 'ult_kiln_flare',
+            element: 'earth',
+            targetRow: 'all',
+            basePower: 30,
+            pierceShield: false,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: ['counter_element'],
+            backlashDamageBp: 1500,
+            backlashWeakness: 2,
+            backlashVulnerable: 2,
+          },
+        },
+      },
+    };
+    const chargingVm = projectRunStateToViewModel(chargingState, { content: CONTENT_PACK });
+
+    // Revoke SkillDef Proxy AFTER cache warm-up -> MUST NOT throw!
+    revSk.revoke();
+    expect(() => {
+      resolveBossBattleTacticalHint(chargingState, chargingVm, frozenPack);
+    }).not.toThrow();
+  });
+
+  it('[P1-5] computeOnHitHpRelicBpForCoach reads content.relics once and fails closed on throwing relics.length or pre-revoked RelicDef Proxy', () => {
+    const stoneUnit = makeUnit('seal_stele', 'ally_p15', 'front', {
+      hp: 15,
+      maxHp: 120,
+      skillIds: ['uni_stone_step'],
+    });
+    const activeRelic: RelicInstance = {
+      id: 'r152_r2_any_relic',
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    };
+    const fix = buildBossFixture({
+      bossShield: 0,
+      bossStatuses: [{ id: 'pending_echo', stacks: 20, duration: 2 }],
+      party: [stoneUnit],
+      relics: [activeRelic],
+    });
+
+    // 5a. content.relics Proxy whose `.length` throws -> MUST fail closed (highlightAction === null)
+    const throwLenRelics = new Proxy([] as RelicDef[], {
+      get(target, prop, receiver) {
+        if (prop === 'length') throw new Error('boom:relics.length');
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const hLen = resolveBossBattleTacticalHint(fix.state, fix.vm, {
+      ...CONTENT_PACK,
+      relics: throwLenRelics,
+    });
+    expect(hLen).not.toBeNull();
+    expect(hLen!.highlightAction).toBeNull();
+
+    // 5b. content.relics getter returning [] on 1st read and throwing on 2nd read -> single-read (rReads <= 1) & safe
+    let rReads = 0;
+    const toctouPack = Object.create(CONTENT_PACK) as ContentPack;
+    Object.defineProperty(toctouPack, 'relics', {
+      enumerable: true,
+      get() {
+        rReads += 1;
+        if (rReads >= 2) throw new Error('boom:second-relics-read');
+        return [];
+      },
+    });
+    expect(() => resolveBossBattleTacticalHint(fix.state, fix.vm, toctouPack)).not.toThrow();
+    expect(rReads).toBe(1);
+
+    // 5c. Pre-revoked RelicDef Proxy inside content.relics -> MUST fail closed (highlightAction === null)
+    const preRevRelic = Proxy.revocable({ ...CONTENT_PACK.relics[0]! }, {});
+    preRevRelic.revoke();
+    const hPreRev = resolveBossBattleTacticalHint(fix.state, fix.vm, {
+      ...CONTENT_PACK,
+      relics: [preRevRelic.proxy],
+    });
+    expect(hPreRev).not.toBeNull();
+    expect(hPreRev!.highlightAction).toBeNull();
+  });
+
+  it('[P1-6] computeSelfHpCostDeltaBpForCoach fails closed on revoked triggeredOnceKeys & throwing relic.effects (never fabricates consumed discount)', () => {
+    const hpCostShieldSkill: SkillDef = {
+      id: 'r152_r2_hp20_shield15',
+      name: '燃血护壁',
+      clan: 'ember',
+      element: 'fire',
+      trigger: 'active',
+      cost: { type: 'hp_pct', amount: 2000 },
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '耗20%血获15盾',
+      effects: [{ kind: 'shield', power: 15 }],
+    };
+    const onceDiscountRelic: RelicDef = {
+      id: 'r152_r2_once_hp_discount',
+      name: '一次性减血契',
+      rarity: 'common',
+      category: 'combat',
+      synergyTags: [],
+      upsideSummary: '首回合减半自伤耗血',
+      downsideSummary: '无',
+      description: '首回合减半自伤耗血',
+      effects: [
+        {
+          hook: 'on_hit',
+          oncePerBattle: true,
+          op: { op: 'modify_self_hp_cost_bp', value: -5000 },
+        },
+      ],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, hpCostShieldSkill],
+      relics: [...CONTENT_PACK.relics, onceDiscountRelic],
+    };
+    const unit = makeUnit(
+      'ember_kiln',
+      'ally_p16',
+      'front',
+      { hp: 15, maxHp: 100, skillIds: [hpCostShieldSkill.id] },
+      pack,
+    );
+    // In real step() once the oncePerBattle discount is consumed, rawCost = 20 >= hp 15 -> action_ignored
+    const consumedFix = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 19, duration: 2 }],
+      party: [unit],
+      relics: [
+        { id: onceDiscountRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      triggeredOnceKeys: [`relic:${onceDiscountRelic.id}:0`],
+      content: pack,
+    });
+    const stepped = step(consumedFix.state, { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(stepped.lastEvents.some((e) => e.type === 'action_ignored')).toBe(true);
+
+    // Revoked triggeredOnceKeys Proxy MUST fail closed (NOT fabricate the -5000bp discount!)
+    const revOnce = Proxy.revocable([] as string[], {});
+    revOnce.revoke();
+    const hostileState: RunState = {
+      ...consumedFix.state,
+      battle: { ...consumedFix.state.battle!, triggeredOnceKeys: revOnce.proxy },
+    };
+    const hintRev = resolveBossBattleTacticalHint(hostileState, consumedFix.vm, pack);
+    expect(hintRev).not.toBeNull();
+    expect(hintRev!.highlightAction).toBeNull();
+
+    // Throwing relic.effects on a +bp penalty relic MUST ALSO fail closed!
+    const throwingRelic: RelicDef = {
+      id: 'r152_r2_throw_relic_effects',
+      name: '坏损加耗符',
+      rarity: 'common',
+      category: 'combat',
+      synergyTags: [],
+      upsideSummary: '无',
+      downsideSummary: '异常遗物',
+      description: '异常遗物',
+      get effects(): RelicDef['effects'] {
+        throw new Error('boom:relic.effects');
+      },
+    };
+    const unitSafeWithoutPenalty = makeUnit(
+      'ember_kiln',
+      'ally_p16_b',
+      'front',
+      { hp: 25, maxHp: 100, skillIds: [hpCostShieldSkill.id] },
+      pack,
+    );
+    const throwFix = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 28, duration: 2 }],
+      party: [unitSafeWithoutPenalty],
+      relics: [
+        { id: throwingRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      content: pack,
+    });
+    const hintThrow = resolveBossBattleTacticalHint(throwFix.state, throwFix.vm, {
+      ...pack,
+      relics: [...pack.relics, throwingRelic],
+    });
+    expect(hintThrow).not.toBeNull();
+    expect(hintThrow!.highlightAction).toBeNull();
+  });
+
+  it('[P1-7] scoped triggerStatusId: corrode + target: self relic adds bonus self-corrode stacks even on target: self skills matching step()', () => {
+    const selfCorrodeShieldSkill: SkillDef = {
+      id: 'r152_r2_self_corrode_shield',
+      name: '蚀壳凝壁',
+      clan: 'corrode',
+      element: 'water',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '获10盾并自蚀1层',
+      effects: [
+        { kind: 'shield', power: 10 },
+        { kind: 'apply_status', statusId: 'corrode', stacks: 1, target: 'self' },
+      ],
+    };
+    const scopedSelfCorrodeRelic: RelicDef = {
+      id: 'r152_r2_scoped_self_corrode3',
+      name: '增蚀残印',
+      rarity: 'common',
+      category: 'combat',
+      synergyTags: [],
+      upsideSummary: '无',
+      downsideSummary: '施加蚀时额外自蚀3层',
+      description: '施加蚀时额外自蚀3层',
+      effects: [
+        {
+          hook: 'on_hit',
+          triggerStatusId: 'corrode',
+          op: { op: 'apply_status', target: 'self', statusId: 'corrode', stacks: 3, duration: 3 },
+        },
+      ],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, selfCorrodeShieldSkill],
+      relics: [...CONTENT_PACK.relics, scopedSelfCorrodeRelic],
+    };
+    const unit = makeUnit(
+      'corrode_moss',
+      'ally_p17',
+      'front',
+      { hp: 15, maxHp: 120, skillIds: [selfCorrodeShieldSkill.id] },
+      pack,
+    );
+    const fix = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 18, duration: 2 }],
+      party: [unit],
+      relics: [
+        {
+          id: scopedSelfCorrodeRelic.id,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      content: pack,
+    });
+    const stepped = step(fix.state, { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(stepped.party.members[0]!.hp).toBe(0);
+    const hint = resolveBossBattleTacticalHint(fix.state, fix.vm, pack);
+    expect(hint).not.toBeNull();
+    expect(hint!.highlightAction).toBeNull();
+  });
+
+  it('[P2-1] symmetric passive defense scoring picks stronger shield skill (9 HP) over weak charge-gaining skill (1 HP) with real seal_rebound', () => {
+    const strongCdShield: SkillDef = {
+      id: 'r152_r2_strong_cd_sh10',
+      name: '磐印厚壁',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'active',
+      cost: { type: 'cooldown', amount: 2 },
+      chargeGain: 0,
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '获10盾',
+      effects: [{ kind: 'shield', power: 10 }],
+    };
+    const weakChargeShield: SkillDef = {
+      id: 'r152_r2_weak_ch_sh2',
+      name: '薄盾微蓄',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '获2盾',
+      effects: [{ kind: 'shield', power: 2 }],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, strongCdShield, weakChargeShield],
+    };
+    const unit = makeUnit(
+      'seal_stele',
+      'ally_p21',
+      'front',
+      {
+        hp: 20,
+        maxHp: 140,
+        charge: 0,
+        maxCharge: 4,
+        skillIds: [strongCdShield.id, weakChargeShield.id, 'seal_rebound'],
+      },
+      pack,
+    );
+    const fix = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 31, duration: 2 }],
+      party: [unit],
+      content: pack,
+    });
+    const step0 = step(fix.state, { type: 'use_skill', skillIndex: 0 }, pack);
+    const step1 = step(fix.state, { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(step0.party.members[0]!.hp).toBe(9);
+    expect(step1.party.members[0]!.hp).toBe(1);
+    const hint = resolveBossBattleTacticalHint(fix.state, fix.vm, pack);
+    expect(hint).not.toBeNull();
+    expect(hint!.highlightAction).toBe('skill0');
+  });
+
+  it('[P2-2] skillDefAppliesWeakness & buildFrozenIdLookup read properties strictly once (no TOCTOU multi-read or thrown-descriptor skip)', () => {
+    let weakReads = 0;
+    let effReads = 0;
+    const toctouSkill: SkillDef = {
+      id: 'r152_r2_toctou_weak',
+      name: '单读测试技',
+      clan: 'echo',
+      element: 'water',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 10,
+      target: 'enemy_active',
+      effect: 'damage',
+      description: '测试单读',
+      get weaknessStacks(): number {
+        weakReads += 1;
+        return 0;
+      },
+      get effects(): SkillDef['effects'] {
+        effReads += 1;
+        return [
+          { kind: 'damage', power: 10 },
+          { kind: 'apply_status', statusId: 'weakness', stacks: 1, target: 'target' },
+        ];
+      },
+    };
+    const unit = makeUnit('echo_well', 'ally_p22', 'front', { skillIds: [toctouSkill.id] });
+    expect(unitHasWeaknessSkill(unit, { ...CONTENT_PACK, skills: [toctouSkill] })).toBe(true);
+    expect(weakReads).toBe(1);
+    expect(effReads).toBe(1);
+
+    // Frozen Proxy whose getOwnPropertyDescriptor throws on index 0 MUST fall back to element read instead of skipping index 0
+    const weakDef = CONTENT_PACK.skills.find((s) => s.id === 'echo_clash')!;
+    const throwingDescArr = new Proxy(Object.freeze([weakDef]), {
+      getOwnPropertyDescriptor(target, prop) {
+        if (prop === '0') {
+          throw new Error('boom:gopd0');
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    const unit2 = makeUnit('echo_well', 'ally_p22_b', 'front', { skillIds: ['echo_clash'] });
+    expect(unitHasWeaknessSkill(unit2, { ...CONTENT_PACK, skills: throwingDescArr })).toBe(true);
+  });
+
+  it('[P2-3] hasPositiveFoeShield fails closed on throwing foe.shield even when an on_hit downside relic is active', () => {
+    const stripAndShieldSkill: SkillDef = {
+      id: 'r152_r2_strip_and_shield8',
+      name: '卸盾兼护',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 0,
+      target: 'enemy_active',
+      effect: 'shield',
+      description: '卸盾并获8盾',
+      effects: [
+        { kind: 'strip_shield', power: 10 },
+        { kind: 'shield', power: 8 },
+      ],
+    };
+    const selfCorrodeRelic: RelicDef = {
+      id: 'r152_r2_p23_corrode3',
+      name: '蚀反石印',
+      rarity: 'common',
+      category: 'combat',
+      synergyTags: [],
+      upsideSummary: '无',
+      downsideSummary: '命中自蚀3层',
+      description: '命中自蚀3层',
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', target: 'self', statusId: 'corrode', stacks: 3, duration: 3 },
+        },
+      ],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, stripAndShieldSkill],
+      relics: [...CONTENT_PACK.relics, selfCorrodeRelic],
+    };
+    const unit = makeUnit(
+      'seal_stele',
+      'ally_p23',
+      'front',
+      { hp: 15, maxHp: 120, skillIds: [stripAndShieldSkill.id] },
+      pack,
+    );
+    const fix = buildBossFixture({
+      bossShield: 10,
+      bossStatuses: [{ id: 'pending_echo', stacks: 20, duration: 2 }],
+      party: [unit],
+      relics: [
+        { id: selfCorrodeRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      content: pack,
+    });
+    const throwingBoss = new Proxy(fix.state.battle!.enemies[0]!, {
+      get(target, prop, receiver) {
+        if (prop === 'shield') {
+          throw new Error('boom:boss.shield');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const hostileState: RunState = {
+      ...fix.state,
+      battle: { ...fix.state.battle!, enemies: [throwingBoss] },
+    };
+    const hint = resolveBossBattleTacticalHint(hostileState, fix.vm, pack);
+    expect(hint).not.toBeNull();
+    expect(hint!.highlightAction).toBeNull();
+  });
+
+  it('[P2-4] computeOnHitHpRelicBpForCoach avoids per-call array allocation and clears module scratch buffer cleanly across calls', () => {
+    const onceCorrodeRelic: RelicDef = {
+      id: 'r152_r2_p24_once_corrode3',
+      name: '初蚀古印',
+      rarity: 'common',
+      category: 'combat',
+      synergyTags: [],
+      upsideSummary: '无',
+      downsideSummary: '首击自蚀3层',
+      description: '首击自蚀3层',
+      effects: [
+        {
+          hook: 'on_hit',
+          oncePerBattle: true,
+          op: { op: 'apply_status', target: 'self', statusId: 'corrode', stacks: 3, duration: 3 },
+        },
+      ],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [...CONTENT_PACK.relics, onceCorrodeRelic],
+    };
+    const unit = makeUnit(
+      'seal_stele',
+      'ally_p24',
+      'front',
+      { hp: 15, maxHp: 120, skillIds: ['uni_stone_step'] },
+      pack,
+    );
+    const fix = buildBossFixture({
+      bossShield: 0,
+      bossStatuses: [{ id: 'pending_echo', stacks: 20, duration: 2 }],
+      party: [unit],
+      relics: [
+        { id: onceCorrodeRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      content: pack,
+    });
+    // Call twice: both calls must block lethal skill (scratch buffer must not leak stale onceKey across calls!)
+    expect(resolveBossBattleTacticalHint(fix.state, fix.vm, pack)!.highlightAction).toBeNull();
+    expect(resolveBossBattleTacticalHint(fix.state, fix.vm, pack)!.highlightAction).toBeNull();
+
+    // Verify no unconditional `const seenSelfCorrodeOnceKeys: string[] = [];` inside computeOnHitHpRelicBpForCoach
+    const fs = require('node:fs') as typeof import('node:fs');
+    const src = fs.readFileSync('src/scenes/sceneHelpers.ts', 'utf8');
+    expect(src.includes('const seenSelfCorrodeOnceKeys: string[] = [];')).toBe(false);
+  });
+});
