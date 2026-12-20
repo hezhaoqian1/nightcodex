@@ -122,6 +122,7 @@ const MINIMAP_LEGEND_ALTAR = 4;
 const MINIMAP_LEGEND_ELITE = 8;
 const MINIMAP_LEGEND_SECRET = 16;
 const MINIMAP_LEGEND_HEARTH = 32;
+const MINIMAP_LEGEND_BRAZIER = 64;
 
 const MAX_MINIMAP_COURTYARD_HEARTHS = 64;
 // Flat numeric stride [hx, hy, stateCode(1=dim,2=kindled,3=embers), revealed(0|1)] for 0-alloc minimap hearth sync
@@ -131,6 +132,15 @@ const MINIMAP_HEARTH_STATE_KINDLED = 2;
 const MINIMAP_HEARTH_STATE_EMBERS = 3;
 const MINIMAP_HEARTH_DIM_STONE = '#C4D0E8';
 const MINIMAP_HEARTH_KINDLED_HALO = withAlpha(PALETTE.amberBright, 0.36);
+
+const MAX_MINIMAP_STELE_BRAZIERS = 64;
+// Flat numeric stride [bx, by, stateCode(1=unlit,2=lit,3=spent), revealed(0|1)] for 0-alloc minimap brazier sync
+const MINIMAP_BRAZIER_STRIDE = 4;
+const MINIMAP_BRAZIER_STATE_UNLIT = 1;
+const MINIMAP_BRAZIER_STATE_LIT = 2;
+const MINIMAP_BRAZIER_STATE_SPENT = 3;
+const MINIMAP_BRAZIER_UNLIT_STONE = '#C4D0E8';
+const MINIMAP_BRAZIER_LIT_HALO = withAlpha(PALETTE.amberBright, 0.36);
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -160,6 +170,8 @@ let minimapWalkableGridScratch = new Uint8Array(0);
 const minimapMarkedCellsScratch: MinimapCellView[] = [];
 const minimapHearthsHashScratch: number[] = [];
 const minimapHearthsRenderScratch: number[] = [];
+const minimapBraziersHashScratch: number[] = [];
+const minimapBraziersRenderScratch: number[] = [];
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
 const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可择一启封';
@@ -1966,6 +1978,199 @@ function drawCourtyardHearthMinimapMarker(
   }
 }
 
+function collectMinimapBrazierSnapshots(
+  dungeon: DungeonView,
+  cols: number,
+  rows: number,
+  out: number[],
+  preResolvedFloor?: number,
+): void {
+  out.length = 0;
+  let resolvedFloor = 0;
+  try {
+    resolvedFloor =
+      preResolvedFloor !== undefined ? preResolvedFloor : resolveFloorNumber(dungeon.floor);
+  } catch {
+    return;
+  }
+  // Strict 2F-only gate matching 2F stele_mist rule (0 reads of dungeon.steleBraziers on 1F/3F..5F)
+  if (resolvedFloor !== 2) {
+    return;
+  }
+  let rawBraziers: DungeonView['steleBraziers'];
+  let isArr = false;
+  let rawLen = 0;
+  try {
+    rawBraziers = dungeon.steleBraziers;
+    if (Array.isArray(rawBraziers)) {
+      isArr = true;
+      rawLen = rawBraziers.length;
+    }
+  } catch {
+    return;
+  }
+  if (!isArr || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return;
+  }
+  const limit = Math.min(Math.floor(rawLen), MAX_MINIMAP_STELE_BRAZIERS);
+  for (let i = 0; i < limit; i += 1) {
+    let rawX: unknown;
+    let rawY: unknown;
+    let rawState: unknown;
+    let stateCode = 0;
+    let coordsValid = false;
+    try {
+      const item = rawBraziers![i];
+      if (item == null || typeof item !== 'object') {
+        continue;
+      }
+      rawX = item.x;
+      rawY = item.y;
+      if (
+        typeof rawX !== 'number' ||
+        typeof rawY !== 'number' ||
+        !Number.isInteger(rawX) ||
+        !Number.isInteger(rawY) ||
+        rawX < 0 ||
+        rawX >= cols ||
+        rawY < 0 ||
+        rawY >= rows
+      ) {
+        continue;
+      }
+      coordsValid = true;
+      rawState = item.state;
+      if (rawState === 'unlit') {
+        stateCode = MINIMAP_BRAZIER_STATE_UNLIT;
+      } else if (rawState === 'spent') {
+        stateCode = MINIMAP_BRAZIER_STATE_SPENT;
+      } else if (rawState === 'lit') {
+        const rawTurns: unknown = item.turnsRemaining;
+        let turnsOk = false;
+        if (rawTurns === undefined) {
+          turnsOk = true;
+        } else if (typeof rawTurns === 'number' && Number.isFinite(rawTurns)) {
+          const floored = Math.floor(rawTurns);
+          turnsOk = floored > 0 && Number.isSafeInteger(floored);
+        }
+        stateCode = turnsOk ? MINIMAP_BRAZIER_STATE_LIT : MINIMAP_BRAZIER_STATE_SPENT;
+      }
+    } catch {
+      stateCode = 0;
+    }
+    if (!coordsValid) {
+      continue;
+    }
+    const bx = (rawX as number) + 0;
+    const by = (rawY as number) + 0;
+    let existingIdx = -1;
+    for (let j = 0; j < out.length; j += MINIMAP_BRAZIER_STRIDE) {
+      if (out[j] === bx && out[j + 1] === by) {
+        existingIdx = j;
+        break;
+      }
+    }
+    if (stateCode === 0) {
+      // Last-wins tombstone: invalid duplicate at same (bx, by) clears any earlier entry
+      if (existingIdx >= 0) {
+        const lastStart = out.length - MINIMAP_BRAZIER_STRIDE;
+        if (existingIdx !== lastStart) {
+          out[existingIdx] = out[lastStart]!;
+          out[existingIdx + 1] = out[lastStart + 1]!;
+          out[existingIdx + 2] = out[lastStart + 2]!;
+          out[existingIdx + 3] = out[lastStart + 3]!;
+        }
+        out.length = lastStart;
+      }
+      continue;
+    }
+    if (existingIdx >= 0) {
+      out[existingIdx + 2] = stateCode;
+      out[existingIdx + 3] = 0;
+    } else {
+      out.push(bx, by, stateCode, 0);
+    }
+  }
+}
+
+function drawSteleBrazierMinimapMarker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  stateCode: number,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+    return;
+  }
+  const r = Math.max(2.6, size * 0.36);
+  ctx.save();
+  try {
+    if (stateCode === MINIMAP_BRAZIER_STATE_LIT) {
+      // Lit stele brazier: warm-amber radiant halo + #0B0F1A backing + bright amber diamond/flame + crisp parchment spire core
+      ctx.fillStyle = MINIMAP_BRAZIER_LIT_HALO;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(4.4, size * 0.62), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.amberBright;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 1.16);
+      ctx.lineTo(cx + r * 0.84, cy + r * 0.12);
+      ctx.lineTo(cx, cy + r * 0.96);
+      ctx.lineTo(cx - r * 0.84, cy + r * 0.12);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.textPrimary;
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.06, Math.max(1.2, r * 0.36), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stateCode === MINIMAP_BRAZIER_STATE_SPENT) {
+      // Spent stele brazier: #0B0F1A backing + #68C3B7 allyTeal ring (1.5px) + #C4D0E8 center ash pip
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = PALETTE.allyTeal;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = MINIMAP_BRAZIER_UNLIT_STONE;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.2, r * 0.38), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Unlit stele brazier: #0B0F1A backing disc + hollow #C4D0E8 cool stone square frame (1.5px, empty center)
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      const h = r * 0.82;
+      ctx.strokeStyle = MINIMAP_BRAZIER_UNLIT_STONE;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - h, cy - h);
+      ctx.lineTo(cx + h, cy - h);
+      ctx.lineTo(cx + h, cy + h);
+      ctx.lineTo(cx - h, cy + h);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
 function drawMinimapSurveyFrame(
   ctx: CanvasRenderingContext2D,
   minimapW: number,
@@ -2078,6 +2283,7 @@ function renderMinimap(
   canvas: HTMLCanvasElement,
   dungeon: DungeonView,
   preCollectedHearths?: readonly number[],
+  preCollectedBraziers?: readonly number[],
 ): void {
   const { w: minimapW, h: minimapH } = getMinimapCssSize();
   const ctx = prepareCanvas(canvas, minimapW, minimapH);
@@ -2437,6 +2643,34 @@ function renderMinimap(
       }
     }
 
+    // Pass 2b (2F): Stele Braziers (`unlit` / `lit` / `spent`), strictly walkable + FoW-gated on non-hidden floor cells & drawn under Player Diamond
+    let braziersList: readonly number[];
+    if (preCollectedBraziers !== undefined) {
+      braziersList = preCollectedBraziers;
+    } else {
+      collectMinimapBrazierSnapshots(dungeon, cols, rows, minimapBraziersRenderScratch, resolvedFloor);
+      braziersList = minimapBraziersRenderScratch;
+    }
+    if (braziersList.length > 0) {
+      const brazierMarkerSize = Math.min(Math.max(9, cellSize * 1.6), 14);
+      for (let i = 0; i < braziersList.length; i += MINIMAP_BRAZIER_STRIDE) {
+        const bx = braziersList[i]!;
+        const by = braziersList[i + 1]!;
+        const stateCode = braziersList[i + 2]!;
+        if (bx < 0 || bx >= cols || by < 0 || by >= rows) {
+          continue;
+        }
+        // Strict walkable + FoW gate matching tiles.ts:13030: draw ONLY on explicitly present walkable visible/explored floor cells
+        const fillKind = (cellGrid[by * cols + bx] ?? 0) & MINIMAP_FILL_KIND_MASK;
+        if (fillKind !== MINIMAP_FILL_FLOOR_EXPLORED && fillKind !== MINIMAP_FILL_FLOOR_VISIBLE) {
+          continue;
+        }
+        const bcx = offsetX + bx * cellSize + cellSize / 2;
+        const bcy = offsetY + by * cellSize + cellSize / 2;
+        drawSteleBrazierMinimapMarker(ctx, bcx, bcy, brazierMarkerSize, stateCode);
+      }
+    }
+
     // Pass 3: Player lantern diamond indicator (always crisp ON TOP of all markers)
     if (
       Number.isFinite(dungeon.playerX) &&
@@ -2453,6 +2687,7 @@ function renderMinimap(
   } finally {
     minimapMarkedCellsScratch.length = 0;
     minimapHearthsRenderScratch.length = 0;
+    minimapBraziersRenderScratch.length = 0;
   }
 }
 
@@ -4282,13 +4517,14 @@ function updatePartySlot(
 
 interface LegendEntry {
   readonly label: string;
-  readonly marker: RoomMarker | 'player' | 'vault' | 'hearth';
+  readonly marker: RoomMarker | 'player' | 'vault' | 'hearth' | 'brazier';
   readonly conditionalVault?: boolean;
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
   readonly conditionalElite?: boolean;
   readonly conditionalSecret?: boolean;
   readonly conditionalHearth?: boolean;
+  readonly conditionalBrazier?: boolean;
 }
 
 export function encodeMinimapMarkerCode(marker: string | undefined): number {
@@ -4338,10 +4574,16 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
 interface MinimapCellsScanScratch {
   hash: number;
   hearthsHash: number;
+  braziersHash: number;
   legendFlags: number;
 }
 
-const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, hearthsHash: 0, legendFlags: 0 };
+const minimapCellsScanScratch: MinimapCellsScanScratch = {
+  hash: 0,
+  hearthsHash: 0,
+  braziersHash: 0,
+  legendFlags: 0,
+};
 
 export function hashMinimapCells(
   cells: readonly DungeonView['cells'][number][],
@@ -4358,13 +4600,16 @@ function scanMinimapCellsInto(
   width?: number,
   height?: number,
   hearthScratch?: number[],
+  brazierScratch?: number[],
 ): void {
   let h = 0x811c9dc5;
   let legendFlags = 0;
   const hearthLen = hearthScratch !== undefined ? hearthScratch.length : 0;
+  const brazierLen = brazierScratch !== undefined ? brazierScratch.length : 0;
   if (!Array.isArray(cells)) {
     out.hash = h >>> 0;
     out.hearthsHash = 0x811c9dc5;
+    out.braziersHash = 0x811c9dc5;
     out.legendFlags = 0;
     return;
   }
@@ -4377,6 +4622,7 @@ function scanMinimapCellsInto(
     if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
       out.hash = h >>> 0;
       out.hearthsHash = 0x811c9dc5;
+      out.braziersHash = 0x811c9dc5;
       out.legendFlags = 0;
       return;
     }
@@ -4405,6 +4651,13 @@ function scanMinimapCellsInto(
       for (let k = 0; k < hearthLen; k += MINIMAP_HEARTH_STRIDE) {
         if (hearthScratch![k] === c.x && hearthScratch![k + 1] === c.y) {
           hearthScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
+        }
+      }
+    }
+    if (brazierLen > 0) {
+      for (let k = 0; k < brazierLen; k += MINIMAP_BRAZIER_STRIDE) {
+        if (brazierScratch![k] === c.x && brazierScratch![k + 1] === c.y) {
+          brazierScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
         }
       }
     }
@@ -4469,8 +4722,21 @@ function scanMinimapCellsInto(
       }
     }
   }
+  let bh = 0x811c9dc5;
+  if (brazierLen > 0) {
+    for (let k = 0; k < brazierLen; k += MINIMAP_BRAZIER_STRIDE) {
+      if (brazierScratch![k + 3] === 1) {
+        legendFlags |= MINIMAP_LEGEND_BRAZIER;
+        bh ^= ((brazierScratch![k]! << 16) | (brazierScratch![k + 1]! & 0xffff));
+        bh = Math.imul(bh, 0x01000193);
+        bh ^= brazierScratch![k + 2]!;
+        bh = Math.imul(bh, 0x01000193);
+      }
+    }
+  }
   out.hash = h >>> 0;
   out.hearthsHash = hh >>> 0;
+  out.braziersHash = bh >>> 0;
   out.legendFlags = legendFlags;
 }
 
@@ -4500,6 +4766,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '出口', marker: 'exit' },
   { label: '首领', marker: 'boss' },
   { label: '残炉', marker: 'hearth', conditionalHearth: true },
+  { label: '古炉', marker: 'brazier', conditionalBrazier: true },
   { label: '宝库', marker: 'vault', conditionalVault: true },
   { label: '机关', marker: 'trap', conditionalTrap: true },
   { label: '血契', marker: 'altar', conditionalAltar: true },
@@ -4576,6 +4843,7 @@ function buildMinimapLegend(): {
   readonly element: HTMLDivElement;
   readonly canvases: readonly HTMLCanvasElement[];
   readonly hearthItem: HTMLSpanElement | null;
+  readonly brazierItem: HTMLSpanElement | null;
   readonly vaultItem: HTMLSpanElement | null;
   readonly trapItem: HTMLSpanElement | null;
   readonly altarItem: HTMLSpanElement | null;
@@ -4590,6 +4858,7 @@ function buildMinimapLegend(): {
     readonly canvas: HTMLCanvasElement;
   }> = [];
   let hearthItem: HTMLSpanElement | null = null;
+  let brazierItem: HTMLSpanElement | null = null;
   let vaultItem: HTMLSpanElement | null = null;
   let trapItem: HTMLSpanElement | null = null;
   let altarItem: HTMLSpanElement | null = null;
@@ -4602,6 +4871,9 @@ function buildMinimapLegend(): {
     if (entry.conditionalHearth) {
       item.hidden = true;
       hearthItem = item;
+    } else if (entry.conditionalBrazier) {
+      item.hidden = true;
+      brazierItem = item;
     } else if (entry.conditionalVault) {
       item.hidden = true;
       vaultItem = item;
@@ -4638,6 +4910,8 @@ function buildMinimapLegend(): {
         drawPlayerDiamond(ctx, 6, 6, 4.5, false);
       } else if (pair.marker === 'hearth') {
         drawCourtyardHearthMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_HEARTH_STATE_KINDLED);
+      } else if (pair.marker === 'brazier') {
+        drawSteleBrazierMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_BRAZIER_STATE_LIT);
       } else if (pair.marker === 'vault') {
         drawVaultMarker(ctx, 6, 6, 11);
       } else {
@@ -4651,6 +4925,7 @@ function buildMinimapLegend(): {
     element: legend,
     canvases,
     hearthItem,
+    brazierItem,
     vaultItem,
     trapItem,
     altarItem,
@@ -4772,6 +5047,7 @@ export function mountHud(
   let lastMinimapStairsUnlocked = -1;
   let lastMinimapCellsHash = 0;
   let lastMinimapHearthsHash = 0;
+  let lastMinimapBraziersHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -4781,6 +5057,7 @@ export function mountHud(
   let lastMinimapDpr = 0;
   let lastRenderedDpr = getHiDpiRatio();
   let lastHearthLegendVisible = false;
+  let lastBrazierLegendVisible = false;
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
   let lastAltarLegendVisible = false;
@@ -6013,6 +6290,7 @@ export function mountHud(
     element: minimapLegend,
     canvases: legendCanvases,
     hearthItem: hearthLegendItem,
+    brazierItem: brazierLegendItem,
     vaultItem: vaultLegendItem,
     trapItem: trapLegendItem,
     altarItem: altarLegendItem,
@@ -14215,6 +14493,7 @@ export function mountHud(
     dungeon: DungeonView,
     cellsHash: number,
     hearthsHash: number,
+    braziersHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
   ): boolean => {
@@ -14238,6 +14517,7 @@ export function mountHud(
       stairsFlag === lastMinimapStairsUnlocked &&
       cellsHash === lastMinimapCellsHash &&
       hearthsHash === lastMinimapHearthsHash &&
+      braziersHash === lastMinimapBraziersHash &&
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr
@@ -14248,6 +14528,7 @@ export function mountHud(
     dungeon: DungeonView,
     cellsHash: number,
     hearthsHash: number,
+    braziersHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
   ): void => {
@@ -14263,6 +14544,7 @@ export function mountHud(
     lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
     lastMinimapCellsHash = cellsHash;
     lastMinimapHearthsHash = hearthsHash;
+    lastMinimapBraziersHash = braziersHash;
     lastMinimapW = mmSize.w;
     lastMinimapH = mmSize.h;
     lastMinimapDpr = dpr;
@@ -14401,23 +14683,37 @@ export function mountHud(
         resizeRows,
         minimapHearthsHashScratch,
       );
+      collectMinimapBrazierSnapshots(
+        lastDungeonView,
+        resizeCols,
+        resizeRows,
+        minimapBraziersHashScratch,
+      );
       scanMinimapCellsInto(
         lastDungeonView.cells,
         minimapCellsScanScratch,
         resizeCols,
         resizeRows,
         minimapHearthsHashScratch,
+        minimapBraziersHashScratch,
       );
       storeMinimapCache(
         lastDungeonView,
         minimapCellsScanScratch.hash,
         minimapCellsScanScratch.hearthsHash,
+        minimapCellsScanScratch.braziersHash,
         mmSize,
         dpr,
       );
-      renderMinimap(minimapCanvas, lastDungeonView, minimapHearthsHashScratch);
+      renderMinimap(
+        minimapCanvas,
+        lastDungeonView,
+        minimapHearthsHashScratch,
+        minimapBraziersHashScratch,
+      );
     } finally {
       minimapHearthsHashScratch.length = 0;
+      minimapBraziersHashScratch.length = 0;
     }
   };
 
@@ -14962,7 +15258,8 @@ export function mountHud(
       premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
     }
 
-    const safeFloor = safeInt(vm.dungeon.floor, 1);
+    const rawDungeonFloor = vm.dungeon.floor;
+    const safeFloor = safeInt(rawDungeonFloor, 1);
     const safeMaxFloor = safeInt(vm.dungeon.maxFloor, 1);
     const safeTurn = safeInt(vm.dungeon.turn, 0);
     const safePlayerX = safeInt(vm.dungeon.playerX, 0);
@@ -15178,14 +15475,22 @@ export function mountHud(
       if (!sameRefAndViewport) {
         const mmCols = safeInt(vm.dungeon.width, 1);
         const mmRows = safeInt(vm.dungeon.height, 1);
+        const resolvedMinimapFloor = resolveFloorNumber(rawDungeonFloor);
         try {
-          // Single pass computes 32-bit FNV-1a cells hash, revealed 1F hearth hash, AND all 6 conditional legend flags (0 extra dungeon.cells reads)
+          // Single pass computes 32-bit FNV-1a cells hash, revealed 1F hearth / 2F brazier hashes, AND all 7 conditional legend flags (0 extra dungeon.cells reads)
           collectMinimapHearthSnapshots(
             vm.dungeon,
             mmCols,
             mmRows,
             minimapHearthsHashScratch,
-            safeFloor,
+            resolvedMinimapFloor,
+          );
+          collectMinimapBrazierSnapshots(
+            vm.dungeon,
+            mmCols,
+            mmRows,
+            minimapBraziersHashScratch,
+            resolvedMinimapFloor,
           );
           scanMinimapCellsInto(
             vm.dungeon.cells,
@@ -15193,15 +15498,24 @@ export function mountHud(
             mmCols,
             mmRows,
             minimapHearthsHashScratch,
+            minimapBraziersHashScratch,
           );
           const cellsHash = minimapCellsScanScratch.hash;
           const hearthsHash = minimapCellsScanScratch.hearthsHash;
+          const braziersHash = minimapCellsScanScratch.braziersHash;
           const legendFlags = minimapCellsScanScratch.legendFlags;
           const hasHearth = (legendFlags & MINIMAP_LEGEND_HEARTH) !== 0;
           if (hasHearth !== lastHearthLegendVisible) {
             lastHearthLegendVisible = hasHearth;
             if (hearthLegendItem !== null) {
               hearthLegendItem.hidden = !hasHearth;
+            }
+          }
+          const hasBrazier = (legendFlags & MINIMAP_LEGEND_BRAZIER) !== 0;
+          if (hasBrazier !== lastBrazierLegendVisible) {
+            lastBrazierLegendVisible = hasBrazier;
+            if (brazierLegendItem !== null) {
+              brazierLegendItem.hidden = !hasBrazier;
             }
           }
           const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
@@ -15242,6 +15556,7 @@ export function mountHud(
           const visibleLegendCount =
             6 +
             (hasHearth ? 1 : 0) +
+            (hasBrazier ? 1 : 0) +
             (hasVault ? 1 : 0) +
             (hasTrap ? 1 : 0) +
             (hasAltar ? 1 : 0) +
@@ -15252,13 +15567,26 @@ export function mountHud(
             lastLegendDense = isDenseLegend;
             setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
           }
-          const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
-          storeMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
+          const minimapChanged = !matchesMinimapCache(
+            vm.dungeon,
+            cellsHash,
+            hearthsHash,
+            braziersHash,
+            mmSize,
+            dpr,
+          );
+          storeMinimapCache(vm.dungeon, cellsHash, hearthsHash, braziersHash, mmSize, dpr);
           if (minimapChanged) {
-            renderMinimap(minimapCanvas, vm.dungeon, minimapHearthsHashScratch);
+            renderMinimap(
+              minimapCanvas,
+              vm.dungeon,
+              minimapHearthsHashScratch,
+              minimapBraziersHashScratch,
+            );
           }
         } finally {
           minimapHearthsHashScratch.length = 0;
+          minimapBraziersHashScratch.length = 0;
         }
       }
     }
@@ -15721,6 +16049,7 @@ export function mountHud(
     lastMinimapStairsUnlocked = -1;
     lastMinimapCellsHash = 0;
     lastMinimapHearthsHash = 0;
+    lastMinimapBraziersHash = 0;
     lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
@@ -15757,10 +16086,13 @@ export function mountHud(
     lastMinimapDungeonRef = null;
     minimapHearthsHashScratch.length = 0;
     minimapHearthsRenderScratch.length = 0;
+    minimapBraziersHashScratch.length = 0;
+    minimapBraziersRenderScratch.length = 0;
     hasRenderedParty = false;
     lastPartyUnits = [];
     lastActiveMatchupCtx = null;
     lastHearthLegendVisible = false;
+    lastBrazierLegendVisible = false;
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;
