@@ -8,9 +8,6 @@ import {
   STATUS_SEAL,
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
-  addStatusStacks,
-  getStatusStacks,
-  setStatusStacks,
 } from '../battle/statuses';
 import { BACK_ROW_DAMAGE_BP, FRONT_ROW_DAMAGE_BP } from '../battle/wuxing';
 import type { ContentPack, CreatureInstance, SimEvent, SpeciesDef } from '../types';
@@ -26,6 +23,7 @@ const MAX_LIVING_BOSS_ENEMIES = 3;
 const MAX_BATTLE_ENEMIES = 16;
 const MAX_SAFE_PARTY_SCAN = 64;
 const MAX_SAFE_ENEMY_SCAN = 64;
+const MAX_SAFE_STATUSES_SCAN = 64;
 const MAX_SAFE_SPECIES_SCAN = 4096;
 const MAX_SAFE_INTERRUPT_KINDS_SCAN = 16;
 const MAX_SAFE_SKILL_IDS_SCAN = 16;
@@ -238,36 +236,238 @@ function replaceBoundedArraySlot<T>(
   return out;
 }
 
+function isValidElement(value: unknown): value is CreatureInstance['element'] {
+  return (
+    value === 'metal' ||
+    value === 'wood' ||
+    value === 'water' ||
+    value === 'fire' ||
+    value === 'earth'
+  );
+}
+
+function normalizeBossPhase(value: unknown): BossBattleState['phase'] {
+  return value === 1 || value === 2 || value === 3 ? value : 1;
+}
+
+function normalizeUltimateTargetRow(value: unknown): BossChargeState['targetRow'] {
+  return value === 'all' || value === 'front' ? value : 'back';
+}
+
 function safeGetStatusStacks(unit: CreatureInstance, statusId: string): number {
-  try {
-    return getStatusStacks(unit, statusId);
-  } catch {
+  if (!isUnitObject(unit)) {
     return 0;
+  }
+  if (statusId === STATUS_WEAKNESS) {
+    return clampNonNegInt(safeGetProp(unit, 'weakness'), MAX_VALID_WEAKNESS_STACKS);
+  }
+  const rawStatuses = safeGetProp(unit, 'statuses');
+  const rawLen = safeReadArrayLength(rawStatuses);
+  if (rawLen <= 0) {
+    return 0;
+  }
+  const cap = statusId === STATUS_PENDING_ECHO ? MAX_SAFE_BOSS_STAT : MAX_VALID_STATUS_STACKS;
+  const scanLen = rawLen > MAX_SAFE_STATUSES_SCAN ? MAX_SAFE_STATUSES_SCAN : rawLen;
+  let total = 0;
+  for (let idx = 0; idx < scanLen; idx += 1) {
+    const st = safeReadArraySlot(rawStatuses as readonly unknown[], idx);
+    if (isNonArrayObject(st) && safeGetProp(st, 'id') === statusId) {
+      total = Math.min(cap, total + clampNonNegInt(safeGetProp(st, 'stacks'), cap));
+    }
+  }
+  return total;
+}
+
+function safeSetStatusStacks(
+  unit: CreatureInstance,
+  statusId: string,
+  nextStacks: number,
+): CreatureInstance {
+  if (!isUnitObject(unit)) {
+    return unit;
+  }
+  if (statusId === STATUS_WEAKNESS) {
+    const clamped = clampNonNegInt(nextStacks, MAX_VALID_WEAKNESS_STACKS);
+    const curWeakness = safeGetProp(unit, 'weakness');
+    if (typeof curWeakness === 'number' && Object.is(curWeakness, clamped)) {
+      return unit;
+    }
+    try {
+      return { ...unit, weakness: clamped };
+    } catch {
+      return unit;
+    }
+  }
+  const maxStacks =
+    statusId === STATUS_PENDING_ECHO ? MAX_SAFE_BOSS_STAT : MAX_VALID_STATUS_STACKS;
+  const clamped = clampNonNegInt(nextStacks, maxStacks);
+  const rawStatuses = safeGetProp(unit, 'statuses');
+  const rawLen = safeReadArrayLength(rawStatuses);
+  const filtered: CreatureInstance['statuses'][number][] = [];
+  if (rawLen > 0) {
+    const scanLen = rawLen > MAX_SAFE_STATUSES_SCAN ? MAX_SAFE_STATUSES_SCAN : rawLen;
+    for (let idx = 0; idx < scanLen; idx += 1) {
+      const st = safeReadArraySlot(rawStatuses as readonly unknown[], idx);
+      if (!isNonArrayObject(st)) {
+        continue;
+      }
+      const stId = safeGetProp(st, 'id');
+      const stStacks = safeGetProp(st, 'stacks');
+      if (
+        typeof stId === 'string' &&
+        stId !== statusId &&
+        typeof stStacks === 'number' &&
+        Number.isFinite(stStacks) &&
+        Math.floor(stStacks) > 0
+      ) {
+        filtered.push(st as unknown as CreatureInstance['statuses'][number]);
+      }
+    }
+  }
+  if (clamped > 0) {
+    filtered.push({ id: statusId, stacks: clamped, duration: 0 });
+  }
+  try {
+    filtered.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { ...unit, statuses: filtered };
+  } catch {
+    return unit;
   }
 }
 
 function safeAddStatusStacks(
   unit: CreatureInstance,
   statusId: string,
-  stacks: number,
+  delta: number,
 ): { readonly updatedUnit: CreatureInstance; readonly addedStacks: number; readonly totalStacks: number } {
+  if (!isUnitObject(unit)) {
+    return { updatedUnit: unit, addedStacks: 0, totalStacks: 0 };
+  }
+  const maxStacks =
+    statusId === STATUS_WEAKNESS
+      ? MAX_VALID_WEAKNESS_STACKS
+      : statusId === STATUS_PENDING_ECHO
+        ? MAX_SAFE_BOSS_STAT
+        : MAX_VALID_STATUS_STACKS;
+  const safeDelta = clampNonNegInt(delta, maxStacks);
+  const current = safeGetStatusStacks(unit, statusId);
+  if (safeDelta <= 0) {
+    return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
+  }
+  const nextTotal = Math.min(maxStacks, current + safeDelta);
+  const added = nextTotal - current;
+  if (added <= 0) {
+    return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
+  }
+  const updatedUnit = safeSetStatusStacks(unit, statusId, nextTotal);
+  if (updatedUnit === unit) {
+    return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
+  }
+  return { updatedUnit, addedStacks: added, totalStacks: nextTotal };
+}
+
+function clearBossChargeForDeadBoss(bossState: BossBattleState): BossBattleState {
+  if (!isNonArrayObject(bossState)) {
+    return bossState;
+  }
+  let charge: unknown;
+  let turnsSinceCharge: unknown;
   try {
-    return addStatusStacks(unit, statusId, stacks);
+    charge = bossState.charge;
+    turnsSinceCharge = bossState.turnsSinceCharge;
   } catch {
-    return { updatedUnit: unit, addedStacks: 0, totalStacks: safeGetStatusStacks(unit, statusId) };
+    return bossState;
+  }
+  if (charge == null && Object.is(turnsSinceCharge, 0)) {
+    return bossState;
+  }
+  try {
+    return {
+      ...bossState,
+      turnsSinceCharge: 0,
+      charge: null,
+    };
+  } catch {
+    return bossState;
   }
 }
 
-function safeSetStatusStacks(
-  unit: CreatureInstance,
-  statusId: string,
-  stacks: number,
-): CreatureInstance {
-  try {
-    return setStatusStacks(unit, statusId, stacks);
-  } catch {
-    return unit;
+function computePhaseThresholdHpFromSnapshot(
+  bossUid: unknown,
+  unitUid: unknown,
+  phase: unknown,
+  maxPhases: unknown,
+  archetypeId: unknown,
+  maxHp: unknown,
+  phaseThresholdsBp: unknown,
+): number | null {
+  if (
+    typeof bossUid !== 'string' ||
+    unitUid !== bossUid ||
+    typeof phase !== 'number' ||
+    !Number.isInteger(phase) ||
+    phase < 1 ||
+    typeof maxPhases !== 'number' ||
+    !Number.isFinite(maxPhases) ||
+    phase >= maxPhases ||
+    typeof archetypeId !== 'string'
+  ) {
+    return null;
   }
+  const spec = getBossArchetypeSpec(archetypeId as BossBattleState['archetypeId']);
+  if (
+    spec === undefined ||
+    !Array.isArray(spec.phaseTransitions) ||
+    !spec.phaseTransitions.some(
+      (transition) => transition != null && transition.phase === phase + 1,
+    )
+  ) {
+    return null;
+  }
+  const safeMaxHp = clampNonNegInt(maxHp, MAX_SAFE_BOSS_STAT);
+  if (safeMaxHp <= 1) {
+    return null;
+  }
+  const thresholdsLen = safeReadArrayLength(phaseThresholdsBp);
+  if (thresholdsLen <= phase - 1) {
+    return null;
+  }
+  const thresholdBp = safeReadArraySlot(phaseThresholdsBp as readonly unknown[], phase - 1);
+  if (typeof thresholdBp !== 'number' || !Number.isFinite(thresholdBp)) {
+    return null;
+  }
+  const safeBp = Math.floor(thresholdBp);
+  if (safeBp <= 0 || safeBp >= BP_UNIT) {
+    return null;
+  }
+  return Math.max(1, Math.floor((safeMaxHp * safeBp) / BP_UNIT));
+}
+
+function clampBossHpWithThreshold(
+  prevHp: number,
+  candidateHp: number,
+  thresholdHp: number | null,
+): ClampBossHpResult {
+  const safePrevHp = clampNonNegInt(prevHp, MAX_SAFE_BOSS_STAT);
+  const safeCandidateHp = clampNonNegInt(candidateHp, MAX_SAFE_BOSS_STAT);
+  if (thresholdHp !== null) {
+    if (safePrevHp > thresholdHp && safeCandidateHp <= thresholdHp) {
+      return {
+        hp: thresholdHp,
+        crossedThreshold: true,
+      };
+    }
+    if (safePrevHp <= thresholdHp && safeCandidateHp < safePrevHp) {
+      return {
+        hp: safePrevHp,
+        crossedThreshold: false,
+      };
+    }
+  }
+  return {
+    hp: safeCandidateHp,
+    crossedThreshold: false,
+  };
 }
 
 function isUnitObject(value: unknown): value is CreatureInstance {
@@ -532,30 +732,15 @@ export function clearBossChargeIfDefeated(
     return bossState;
   }
   let bossUid: unknown;
-  let charge: unknown;
-  let turnsSinceCharge: unknown;
   try {
     bossUid = bossState.bossUid;
-    charge = bossState.charge;
-    turnsSinceCharge = bossState.turnsSinceCharge;
   } catch {
     return bossState;
   }
   const bossIdx = typeof bossUid === 'string' ? findBossIndex(enemies, bossUid) : -1;
   const boss = bossIdx >= 0 ? safeReadArraySlot(enemies, bossIdx) : undefined;
   if (!isLivingUnit(boss)) {
-    if (charge == null && Object.is(turnsSinceCharge, 0)) {
-      return bossState;
-    }
-    try {
-      return {
-        ...bossState,
-        turnsSinceCharge: 0,
-        charge: null,
-      };
-    } catch {
-      return bossState;
-    }
+    return clearBossChargeForDeadBoss(bossState);
   }
   return bossState;
 }
@@ -585,46 +770,15 @@ export function getNextBossPhaseThresholdHp(
   } catch {
     return null;
   }
-  if (
-    typeof bossUid !== 'string' ||
-    unitUid !== bossUid ||
-    typeof phase !== 'number' ||
-    !Number.isInteger(phase) ||
-    phase < 1 ||
-    typeof maxPhases !== 'number' ||
-    !Number.isFinite(maxPhases) ||
-    phase >= maxPhases ||
-    typeof archetypeId !== 'string'
-  ) {
-    return null;
-  }
-  const spec = getBossArchetypeSpec(archetypeId as BossBattleState['archetypeId']);
-  if (
-    spec === undefined ||
-    !Array.isArray(spec.phaseTransitions) ||
-    !spec.phaseTransitions.some(
-      (transition) => transition != null && transition.phase === phase + 1,
-    )
-  ) {
-    return null;
-  }
-  const safeMaxHp = clampNonNegInt(maxHp, MAX_SAFE_BOSS_STAT);
-  if (safeMaxHp <= 1) {
-    return null;
-  }
-  const thresholdsLen = safeReadArrayLength(phaseThresholdsBp);
-  if (thresholdsLen <= phase - 1) {
-    return null;
-  }
-  const thresholdBp = safeReadArraySlot(phaseThresholdsBp as readonly unknown[], phase - 1);
-  if (typeof thresholdBp !== 'number' || !Number.isFinite(thresholdBp)) {
-    return null;
-  }
-  const safeBp = Math.floor(thresholdBp);
-  if (safeBp <= 0 || safeBp >= BP_UNIT) {
-    return null;
-  }
-  return Math.max(1, Math.floor((safeMaxHp * safeBp) / BP_UNIT));
+  return computePhaseThresholdHpFromSnapshot(
+    bossUid,
+    unitUid,
+    phase,
+    maxPhases,
+    archetypeId,
+    maxHp,
+    phaseThresholdsBp,
+  );
 }
 
 export function getBossHpFloor(
@@ -634,20 +788,54 @@ export function getBossHpFloor(
   if (!isNonArrayObject(bossState)) {
     return undefined;
   }
-  const bossUid = safeGetProp(bossState, 'bossUid');
+  let bossUid: unknown;
+  let phase: unknown;
+  let maxPhases: unknown;
+  let archetypeId: unknown;
+  let phaseThresholdsBp: unknown;
+  try {
+    bossUid = bossState.bossUid;
+    phase = bossState.phase;
+    maxPhases = bossState.maxPhases;
+    archetypeId = bossState.archetypeId;
+    phaseThresholdsBp = bossState.phaseThresholdsBp;
+  } catch {
+    return undefined;
+  }
   if (typeof bossUid !== 'string') {
     return undefined;
   }
   const bossIdx = findBossIndex(enemies, bossUid);
   const boss = bossIdx >= 0 ? safeReadArraySlot(enemies, bossIdx) : undefined;
-  if (!isLivingUnit(boss)) {
+  if (!isUnitObject(boss)) {
     return undefined;
   }
-  const thresholdHp = getNextBossPhaseThresholdHp(boss, bossState);
+  let unitUid: unknown;
+  let rawBossHp: unknown;
+  let rawBossMaxHp: unknown;
+  try {
+    unitUid = boss.uid;
+    rawBossHp = boss.hp;
+    rawBossMaxHp = boss.maxHp;
+  } catch {
+    return undefined;
+  }
+  const safeBossHp = clampLivingUnitHp(rawBossHp);
+  if (safeBossHp <= 0) {
+    return undefined;
+  }
+  const thresholdHp = computePhaseThresholdHpFromSnapshot(
+    bossUid,
+    unitUid,
+    phase,
+    maxPhases,
+    archetypeId,
+    rawBossMaxHp,
+    phaseThresholdsBp,
+  );
   if (thresholdHp === null) {
     return undefined;
   }
-  const safeBossHp = clampLivingUnitHp(safeGetProp(boss, 'hp'));
   return { uid: bossUid, minHp: Math.min(safeBossHp, thresholdHp) };
 }
 
@@ -657,27 +845,8 @@ export function clampBossHpToNextThreshold(
   boss: CreatureInstance,
   bossState: BossBattleState,
 ): ClampBossHpResult {
-  const safePrevHp = clampNonNegInt(prevHp, MAX_SAFE_BOSS_STAT);
-  const safeCandidateHp = clampNonNegInt(candidateHp, MAX_SAFE_BOSS_STAT);
   const thresholdHp = getNextBossPhaseThresholdHp(boss, bossState);
-  if (thresholdHp !== null) {
-    if (safePrevHp > thresholdHp && safeCandidateHp <= thresholdHp) {
-      return {
-        hp: thresholdHp,
-        crossedThreshold: true,
-      };
-    }
-    if (safePrevHp <= thresholdHp && safeCandidateHp < safePrevHp) {
-      return {
-        hp: safePrevHp,
-        crossedThreshold: false,
-      };
-    }
-  }
-  return {
-    hp: safeCandidateHp,
-    crossedThreshold: false,
-  };
+  return clampBossHpWithThreshold(prevHp, candidateHp, thresholdHp);
 }
 
 export function evaluateBossChargeInterrupt(
@@ -718,10 +887,16 @@ export function evaluateBossChargeInterrupt(
   let rawCharge: unknown;
   let rawBossUid: unknown;
   let rawPhase: unknown;
+  let rawMaxPhases: unknown;
+  let rawArchetypeId: unknown;
+  let rawPhaseThresholdsBp: unknown;
   try {
     rawCharge = bossState.charge;
     rawBossUid = bossState.bossUid;
     rawPhase = bossState.phase;
+    rawMaxPhases = bossState.maxPhases;
+    rawArchetypeId = bossState.archetypeId;
+    rawPhaseThresholdsBp = bossState.phaseThresholdsBp;
   } catch {
     return {
       bossState,
@@ -745,9 +920,35 @@ export function evaluateBossChargeInterrupt(
 
   const bossIdx = findBossIndex(enemies, bossUid);
   const boss = bossIdx >= 0 ? safeReadArraySlot(enemies, bossIdx) : undefined;
-  if (!isLivingUnit(boss)) {
+  if (!isUnitObject(boss)) {
     return {
-      bossState: clearBossChargeIfDefeated(bossState, enemies),
+      bossState: clearBossChargeForDeadBoss(bossState),
+      enemies,
+      interrupted: false,
+      events: [],
+      selfDamage: 0,
+    };
+  }
+  let rawBossUnitUid: unknown;
+  let rawBossHp: unknown;
+  let rawBossMaxHp: unknown;
+  try {
+    rawBossUnitUid = boss.uid;
+    rawBossHp = boss.hp;
+    rawBossMaxHp = boss.maxHp;
+  } catch {
+    return {
+      bossState: clearBossChargeForDeadBoss(bossState),
+      enemies,
+      interrupted: false,
+      events: [],
+      selfDamage: 0,
+    };
+  }
+  const safeBossHp = clampLivingUnitHp(rawBossHp);
+  if (safeBossHp <= 0) {
+    return {
+      bossState: clearBossChargeForDeadBoss(bossState),
       enemies,
       interrupted: false,
       events: [],
@@ -851,15 +1052,11 @@ export function evaluateBossChargeInterrupt(
     };
   }
 
-  let rawBossHp: unknown;
-  let rawBossMaxHp: unknown;
   let rawBacklashBp: unknown;
   let rawBacklashWeakness: unknown;
   let rawBacklashVulnerable: unknown;
   let rawUltimateId: unknown;
   try {
-    rawBossHp = boss.hp;
-    rawBossMaxHp = boss.maxHp;
     rawBacklashBp = charge.backlashDamageBp;
     rawBacklashWeakness = charge.backlashWeakness;
     rawBacklashVulnerable = charge.backlashVulnerable;
@@ -874,17 +1071,25 @@ export function evaluateBossChargeInterrupt(
     };
   }
 
-  const safeBossHp = clampLivingUnitHp(rawBossHp);
   const safeMaxHp = clampNonNegInt(rawBossMaxHp, MAX_SAFE_BOSS_STAT);
   const safeBacklashBp = clampNonNegInt(rawBacklashBp, BP_UNIT);
   const rawSelfDamage =
     safeBacklashBp > 0
       ? Math.max(1, Math.floor((safeMaxHp * safeBacklashBp) / BP_UNIT))
       : 0;
-  const hasPendingPhase = getNextBossPhaseThresholdHp(boss, bossState) !== null;
+  const thresholdHp = computePhaseThresholdHpFromSnapshot(
+    bossUid,
+    rawBossUnitUid,
+    rawPhase,
+    rawMaxPhases,
+    rawArchetypeId,
+    rawBossMaxHp,
+    rawPhaseThresholdsBp,
+  );
+  const hasPendingPhase = thresholdHp !== null;
   const minBacklashHp = hasPendingPhase ? 1 : 0;
   const candidateHp = Math.max(minBacklashHp, safeBossHp - rawSelfDamage);
-  const clamped = clampBossHpToNextThreshold(safeBossHp, candidateHp, boss, bossState);
+  const clamped = clampBossHpWithThreshold(safeBossHp, candidateHp, thresholdHp);
   const nextHp = clamped.hp;
   const selfDamage = Math.max(0, safeBossHp - nextHp);
 
@@ -940,7 +1145,7 @@ export function evaluateBossChargeInterrupt(
     selfDamage,
     weaknessApplied,
     vulnerableApplied,
-    phase: rawPhase as BossBattleState['phase'],
+    phase: normalizeBossPhase(rawPhase),
   };
 
   return {
@@ -990,6 +1195,8 @@ export function applyBossPhaseTransitionIfNeeded(
   let rawBossUid: unknown;
   let rawArchetypeId: unknown;
   let rawPhase: unknown;
+  let rawMaxPhases: unknown;
+  let rawPhaseThresholdsBp: unknown;
   let rawSummonCount: unknown;
   let rawTurnsSinceCharge: unknown;
   let rawExistingCharge: unknown;
@@ -997,6 +1204,8 @@ export function applyBossPhaseTransitionIfNeeded(
     rawBossUid = bossState.bossUid;
     rawArchetypeId = bossState.archetypeId;
     rawPhase = bossState.phase;
+    rawMaxPhases = bossState.maxPhases;
+    rawPhaseThresholdsBp = bossState.phaseThresholdsBp;
     rawSummonCount = bossState.summonCount;
     rawTurnsSinceCharge = bossState.turnsSinceCharge;
     rawExistingCharge = bossState.charge;
@@ -1021,9 +1230,35 @@ export function applyBossPhaseTransitionIfNeeded(
   const bossUid = rawBossUid;
   const bossIdx = findBossIndex(enemies, bossUid);
   const boss = bossIdx >= 0 ? safeReadArraySlot(enemies, bossIdx) : undefined;
-  if (!isLivingUnit(boss)) {
+  if (!isUnitObject(boss)) {
     return {
-      bossState: clearBossChargeIfDefeated(bossState, enemies),
+      bossState: clearBossChargeForDeadBoss(bossState),
+      enemies,
+      transitioned: false,
+      events: [],
+      summonedSpeciesId: null,
+    };
+  }
+  let rawBossUnitUid: unknown;
+  let rawBossHp: unknown;
+  let rawBossMaxHp: unknown;
+  try {
+    rawBossUnitUid = boss.uid;
+    rawBossHp = boss.hp;
+    rawBossMaxHp = boss.maxHp;
+  } catch {
+    return {
+      bossState: clearBossChargeForDeadBoss(bossState),
+      enemies,
+      transitioned: false,
+      events: [],
+      summonedSpeciesId: null,
+    };
+  }
+  const safeBossHp = clampLivingUnitHp(rawBossHp);
+  if (safeBossHp <= 0) {
+    return {
+      bossState: clearBossChargeForDeadBoss(bossState),
       enemies,
       transitioned: false,
       events: [],
@@ -1031,8 +1266,15 @@ export function applyBossPhaseTransitionIfNeeded(
     };
   }
 
-  const safeBossHp = clampLivingUnitHp(safeGetProp(boss, 'hp'));
-  const thresholdHp = getNextBossPhaseThresholdHp(boss, bossState);
+  const thresholdHp = computePhaseThresholdHpFromSnapshot(
+    bossUid,
+    rawBossUnitUid,
+    rawPhase,
+    rawMaxPhases,
+    rawArchetypeId,
+    rawBossMaxHp,
+    rawPhaseThresholdsBp,
+  );
   if (thresholdHp === null || safeBossHp > thresholdHp) {
     return {
       bossState,
@@ -1204,6 +1446,7 @@ export function applyBossPhaseTransitionIfNeeded(
   try {
     updatedBoss = {
       ...updatedBoss,
+      hp: safeBossHp,
       shield: nextBossShield,
       spd: nextBossSpd,
       def: nextBossDef,
@@ -1481,28 +1724,48 @@ export function resolveBossUltimateExecution(
 
   const bossIdx = findBossIndex(enemies, bossUid);
   const boss = bossIdx >= 0 ? safeReadArraySlot(enemies, bossIdx) : undefined;
-  const rawBossSpeciesId = safeGetProp(boss, 'speciesId');
-  const bossSpeciesId = typeof rawBossSpeciesId === 'string' ? rawBossSpeciesId : '';
-
-  if (!isLivingUnit(boss)) {
-    return failClosed(
-      clearBossChargeIfDefeated(bossState, enemies),
-      enemies,
-      partyMembers,
-      bossSpeciesId,
-    );
+  if (!isUnitObject(boss)) {
+    return failClosed(clearBossChargeForDeadBoss(bossState), enemies, partyMembers, '');
   }
+  let rawBossSpeciesId: unknown;
+  let rawBossUnitUid: unknown;
+  let rawBossAtk: unknown;
+  let rawBossPowerScaleBp: unknown;
+  let rawBossClan: unknown;
+  let rawBossHp: unknown;
+  let rawBossMaxHp: unknown;
+  try {
+    rawBossSpeciesId = boss.speciesId;
+    rawBossUnitUid = boss.uid;
+    rawBossAtk = boss.atk;
+    rawBossPowerScaleBp = boss.powerScaleBp;
+    rawBossClan = boss.clan;
+    rawBossHp = boss.hp;
+    rawBossMaxHp = boss.maxHp;
+  } catch {
+    return failClosed(clearBossChargeForDeadBoss(bossState), enemies, partyMembers, '');
+  }
+  const bossSpeciesId = typeof rawBossSpeciesId === 'string' ? rawBossSpeciesId : '';
+  const safeBossHp = clampLivingUnitHp(rawBossHp);
+  if (safeBossHp <= 0) {
+    return failClosed(clearBossChargeForDeadBoss(bossState), enemies, partyMembers, bossSpeciesId);
+  }
+  const bossUnitUid = typeof rawBossUnitUid === 'string' ? rawBossUnitUid : bossUid;
+  const bossAtk = typeof rawBossAtk === 'number' ? rawBossAtk : 0;
+  const bossPowerScaleBp = typeof rawBossPowerScaleBp === 'number' ? rawBossPowerScaleBp : BP_UNIT;
+  const bossClan = rawBossClan as CreatureInstance['clan'];
+  const bossMaxHp = typeof rawBossMaxHp === 'number' ? rawBossMaxHp : 0;
 
   if (!isNonArrayObject(rawCharge)) {
     return failClosed(bossState, enemies, partyMembers, bossSpeciesId);
   }
   const charge = rawCharge as unknown as BossChargeState;
   let chargeRemainingTurns: unknown;
-  let chargeTargetRow: BossChargeState['targetRow'];
-  let chargeBasePower: number;
+  let rawChargeTargetRow: unknown;
+  let rawChargeBasePower: unknown;
   let chargePierceShield: boolean;
-  let chargeElement: BossChargeState['element'];
-  let chargeUltimateId: string;
+  let rawChargeElement: unknown;
+  let rawChargeUltimateId: unknown;
   let chargeApplyCorrode: number | undefined;
   let chargeApplySeal: number | undefined;
   let chargeApplyWeakness: number | undefined;
@@ -1510,11 +1773,11 @@ export function resolveBossUltimateExecution(
   let chargeApplySelfEmber: number | undefined;
   try {
     chargeRemainingTurns = charge.remainingTurns;
-    chargeTargetRow = charge.targetRow;
-    chargeBasePower = charge.basePower;
+    rawChargeTargetRow = charge.targetRow;
+    rawChargeBasePower = charge.basePower;
     chargePierceShield = Boolean(charge.pierceShield);
-    chargeElement = charge.element;
-    chargeUltimateId = charge.ultimateId;
+    rawChargeElement = charge.element;
+    rawChargeUltimateId = charge.ultimateId;
     chargeApplyCorrode = charge.applyCorrode;
     chargeApplySeal = charge.applySeal;
     chargeApplyWeakness = charge.applyWeakness;
@@ -1523,6 +1786,14 @@ export function resolveBossUltimateExecution(
   } catch {
     return failClosed(bossState, enemies, partyMembers, bossSpeciesId);
   }
+
+  if (!isValidElement(rawChargeElement)) {
+    return failClosed(bossState, enemies, partyMembers, bossSpeciesId);
+  }
+  const chargeElement = rawChargeElement;
+  const chargeTargetRow = normalizeUltimateTargetRow(rawChargeTargetRow);
+  const chargeBasePower = typeof rawChargeBasePower === 'number' ? rawChargeBasePower : 0;
+  const chargeUltimateId = typeof rawChargeUltimateId === 'string' ? rawChargeUltimateId : '';
 
   const rawPartyLen = safeReadArrayLength(partyMembers);
   if (chargeRemainingTurns !== 1 || rawPartyLen <= 0) {
@@ -1548,23 +1819,6 @@ export function resolveBossUltimateExecution(
       turnsSinceCharge: 0,
       charge: null,
     };
-  } catch {
-    return failClosed(bossState, enemies, partyMembers, bossSpeciesId);
-  }
-
-  let bossUnitUid: string;
-  let bossAtk: number;
-  let bossPowerScaleBp: number;
-  let bossClan: CreatureInstance['clan'];
-  let bossHp: number;
-  let bossMaxHp: number;
-  try {
-    bossUnitUid = boss.uid;
-    bossAtk = boss.atk;
-    bossPowerScaleBp = boss.powerScaleBp ?? BP_UNIT;
-    bossClan = boss.clan;
-    bossHp = boss.hp;
-    bossMaxHp = boss.maxHp;
   } catch {
     return failClosed(bossState, enemies, partyMembers, bossSpeciesId);
   }
@@ -1637,56 +1891,69 @@ export function resolveBossUltimateExecution(
 
   for (const planned of targetPlan) {
     const target = nextPartyMembers[planned.index];
-    if (!isLivingUnit(target)) {
+    if (!isUnitObject(target)) {
       continue;
     }
 
-    let targetUid: string;
-    let targetDef: number;
-    let targetElement: CreatureInstance['element'];
-    let targetRow: CreatureInstance['row'];
-    let rawTargetHp: number;
+    let rawTargetUid: unknown;
+    let rawTargetDef: unknown;
+    let rawTargetElement: unknown;
+    let rawTargetRow: unknown;
+    let rawTargetHp: unknown;
     let rawTargetShield: unknown;
     try {
-      targetUid = target.uid;
-      targetDef = target.def;
-      targetElement = target.element;
-      targetRow = target.row;
+      rawTargetUid = target.uid;
+      rawTargetDef = target.def;
+      rawTargetElement = target.element;
+      rawTargetRow = target.row;
       rawTargetHp = target.hp;
       rawTargetShield = target.shield;
     } catch {
       continue;
     }
 
-    const calc = computeIntegerSkillDamage({
-      attackerAtk: bossAtk,
-      skillPower: 100,
-      basePower: chargeBasePower,
-      powerScaleBp: bossPowerScaleBp,
-      attackElement: chargeElement,
-      defenderDef: targetDef,
-      defenderElement: targetElement,
-      defenderRow: targetRow,
-      rowWeightBp: planned.rowWeightBp,
-      defenderCorrodeStacks: safeGetStatusStacks(target, STATUS_CORRODE),
-      defenderVulnerableStacks: safeGetStatusStacks(target, STATUS_VULNERABLE),
-      attackerWeaknessStacks: bossWeakness,
-      attackerClan: bossClan,
-      attackerHp: bossHp,
-      attackerMaxHp: bossMaxHp,
-      attackerEmberStacks: bossEmberStacks,
-      defenseBp: safeDefenseBp,
-    });
+    const safeHp = clampLivingUnitHp(rawTargetHp);
+    if (safeHp <= 0 || !isValidElement(rawTargetElement)) {
+      continue;
+    }
+    const targetUid = typeof rawTargetUid === 'string' ? rawTargetUid : '';
+    const targetDef = typeof rawTargetDef === 'number' ? rawTargetDef : 0;
+    const targetElement = rawTargetElement;
+    const targetRow: CreatureInstance['row'] = rawTargetRow === 'back' ? 'back' : 'front';
+
+    let calc: ReturnType<typeof computeIntegerSkillDamage>;
+    try {
+      calc = computeIntegerSkillDamage({
+        attackerAtk: bossAtk,
+        skillPower: 100,
+        basePower: chargeBasePower,
+        powerScaleBp: bossPowerScaleBp,
+        attackElement: chargeElement,
+        defenderDef: targetDef,
+        defenderElement: targetElement,
+        defenderRow: targetRow,
+        rowWeightBp: planned.rowWeightBp,
+        defenderCorrodeStacks: safeGetStatusStacks(target, STATUS_CORRODE),
+        defenderVulnerableStacks: safeGetStatusStacks(target, STATUS_VULNERABLE),
+        attackerWeaknessStacks: bossWeakness,
+        attackerClan: bossClan,
+        attackerHp: safeBossHp,
+        attackerMaxHp: bossMaxHp,
+        attackerEmberStacks: bossEmberStacks,
+        defenseBp: safeDefenseBp,
+      });
+    } catch {
+      continue;
+    }
 
     const safeShield = normalizeBossShield(rawTargetShield);
-    const safeHp = clampLivingUnitHp(rawTargetHp);
     const safeTotalDamage = clampNonNegInt(calc.totalDamage, Number.MAX_SAFE_INTEGER);
     const blockedByShield = chargePierceShield ? 0 : Math.min(safeShield, safeTotalDamage);
     const nextShield = safeShield - blockedByShield;
     const hpDamage = Math.min(safeHp, safeTotalDamage - blockedByShield);
     const nextHp = safeHp - hpDamage;
     const shieldBroken = !chargePierceShield && safeShield > 0 && nextShield === 0;
-    const fainted = rawTargetHp > 0 && nextHp === 0;
+    const fainted = safeHp > 0 && nextHp === 0;
 
     let updatedTarget: CreatureInstance;
     try {
@@ -1764,6 +2031,10 @@ export function resolveBossUltimateExecution(
     nextPartyMembers[planned.index] = updatedTarget;
   }
 
+  if (targetsHit === 0) {
+    return failClosed(bossState, enemies, partyMembers, bossSpeciesId);
+  }
+
   let nextEnemies = enemies;
   if (
     typeof chargeApplySelfEmber === 'number' &&
@@ -1794,7 +2065,7 @@ export function resolveBossUltimateExecution(
     element: chargeElement,
     totalDamage: damageTaken,
     targetsHit,
-    phase: rawBossPhase as BossBattleState['phase'],
+    phase: normalizeBossPhase(rawBossPhase),
     targetRow: chargeTargetRow,
   });
 
@@ -1869,10 +2140,11 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   const bossUid = rawBossUid;
   const bossIdx = findBossIndex(enemies, bossUid);
   const boss = bossIdx >= 0 ? safeReadArraySlot(enemies, bossIdx) : undefined;
-  const rawBossHp = safeGetProp(boss, 'hp');
+  const rawBossHp = isUnitObject(boss) ? safeGetProp(boss, 'hp') : undefined;
+  const safeBossHp = clampLivingUnitHp(rawBossHp);
   const bossDefeated =
     isUnitObject(boss) && typeof rawBossHp === 'number' && Number.isFinite(rawBossHp) && rawBossHp <= 0;
-  if (!isLivingUnit(boss)) {
+  if (!isUnitObject(boss) || safeBossHp <= 0) {
     let nextEnemies = enemies;
     const collapseEvents: BossTurnEndSimEvent[] = [];
     if (bossDefeated) {
@@ -1939,7 +2211,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
       }
     }
     return {
-      bossState: clearBossChargeIfDefeated(bossState, enemies),
+      bossState: clearBossChargeForDeadBoss(bossState),
       enemies: nextEnemies,
       events: collapseEvents,
     };

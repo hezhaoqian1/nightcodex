@@ -803,4 +803,401 @@ describe('[R152-3][R152-4] src/sim/boss/mechanics.ts audit hardening', () => {
       expect(res.bossState.turnsSinceCharge).toBe(0);
     });
   });
+
+  describe('5. [48bd0e66 R1] F1-F5: sparse statuses, hostile elements, TOCTOU single-read & event sanitization', () => {
+    it('F1 [P0]: bounds 1e8 sparse unit.statuses to <= 64 in < 5ms across interrupt, phase transition, turn-end, and ultimate', () => {
+      const makeSparseStatuses = (
+        seed: ReadonlyArray<{ readonly id: string; readonly stacks: number; readonly duration: number }>,
+      ): CreatureInstance['statuses'] => {
+        const arr = new Array<{ readonly id: string; readonly stacks: number; readonly duration: number }>(
+          100_000_000,
+        );
+        for (let i = 0; i < seed.length; i += 1) {
+          arr[i] = seed[i]!;
+        }
+        return arr;
+      };
+
+      const bossWithSparseStatuses = makeAbyssBoss({
+        hp: 80,
+        maxHp: 100,
+        statuses: makeSparseStatuses([{ id: 'charge_lock', stacks: 1, duration: 1 }]),
+      });
+      const allyWithSparseStatuses = makeUnit({
+        uid: 'ally_sparse_st',
+        hp: 200,
+        maxHp: 200,
+        statuses: makeSparseStatuses([{ id: 'corrode', stacks: 2, duration: 2 }]),
+      });
+      const baseState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', bossWithSparseStatuses)!;
+
+      // 1a. evaluateBossChargeInterrupt (charge_lock read + backlash status add)
+      const tInt = performance.now();
+      const intRes = evaluateBossChargeInterrupt({
+        bossState: {
+          ...baseState,
+          charge: makeReadyCharge({ interruptKinds: ['charge_lock'] }),
+        },
+        enemies: [bossWithSparseStatuses],
+        bossShieldBrokenThisAction: false,
+        counterElementHitThisAction: false,
+        chargeLockAppliedThisAction: true,
+      });
+      const intMs = performance.now() - tInt;
+      expect(intRes.interrupted).toBe(true);
+      expect(intRes.enemies[0]!.statuses.length).toBeLessThanOrEqual(64);
+      expect(intMs).toBeLessThan(5);
+
+      // 1b. applyBossPhaseTransitionIfNeeded (cleanseDebuffs + self ember)
+      const phaseBoss = makeAbyssBoss({
+        hp: 50,
+        maxHp: 100,
+        statuses: makeSparseStatuses([{ id: 'corrode', stacks: 3, duration: 2 }]),
+      });
+      const tPhase = performance.now();
+      const phaseRes = applyBossPhaseTransitionIfNeeded({
+        bossState: baseState,
+        enemies: [phaseBoss],
+        floor: 3,
+        content: CONTENT_PACK,
+        nextUidSeed: () => 0x48bd,
+      });
+      const phaseMs = performance.now() - tPhase;
+      expect(phaseRes.transitioned).toBe(true);
+      expect(phaseRes.enemies[0]!.statuses.length).toBeLessThanOrEqual(64);
+      expect(phaseMs).toBeLessThan(5);
+
+      // 1c. resolveBossUltimateExecution (defender corrode/vuln read + status apply + boss self-ember)
+      const tUlt = performance.now();
+      const ultRes = resolveBossUltimateExecution({
+        bossState: {
+          ...baseState,
+          charge: makeReadyCharge({
+            targetRow: 'all',
+            applyCorrode: 2,
+            applyVulnerable: 1,
+            applySelfEmber: 1,
+          }),
+        },
+        enemies: [bossWithSparseStatuses],
+        partyMembers: [allyWithSparseStatuses],
+        activeIndex: 0,
+        defenseBp: 10000,
+      });
+      const ultMs = performance.now() - tUlt;
+      expect(ultRes.damageTaken).toBeGreaterThan(0);
+      expect(ultRes.partyMembers[0]!.statuses.length).toBeLessThanOrEqual(64);
+      expect(ultRes.enemies[0]!.statuses.length).toBeLessThanOrEqual(64);
+      expect(ultMs).toBeLessThan(5);
+
+      // 1d. advanceBossTurnEnd (dead-boss add collapse with sparse statuses on add)
+      const addWithSparseStatuses = makeUnit({
+        uid: 'enemy_add_sparse_st',
+        hp: 30,
+        maxHp: 30,
+        shield: 5,
+        statuses: makeSparseStatuses([{ id: 'ember', stacks: 1, duration: 2 }]),
+      });
+      const tEnd = performance.now();
+      const endRes = advanceBossTurnEnd({
+        bossState: baseState,
+        enemies: [{ ...bossWithSparseStatuses, hp: 0 }, addWithSparseStatuses],
+        battleTurn: 3,
+      });
+      const endMs = performance.now() - tEnd;
+      expect(endRes.enemies[1]!.statuses.length).toBeLessThanOrEqual(64);
+      expect(endMs).toBeLessThan(5);
+    });
+
+    it('F2 [P1]: fails closed / skips targets on hostile charge.element and target.element (Symbol, throwing toString, prototype keys)', () => {
+      const boss = makeAbyssBoss({ hp: 80, maxHp: 100 });
+      const validAlly = makeUnit({ uid: 'ally_valid', row: 'back', hp: 80, maxHp: 80 });
+      const baseState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!;
+      const throwingToString = {
+        toString() {
+          throw new Error('hostile toString');
+        },
+      };
+      const hostileElements: readonly unknown[] = [
+        Symbol('bad_el'),
+        throwingToString,
+        '__proto__',
+        'constructor',
+        'prototype',
+        'invalid_element',
+        null,
+        123,
+      ];
+
+      for (const badEl of hostileElements) {
+        const resBadCharge = resolveBossUltimateExecution({
+          bossState: {
+            ...baseState,
+            charge: makeReadyCharge({ element: badEl as BossChargeState['element'] }),
+          },
+          enemies: [boss],
+          partyMembers: [validAlly],
+          activeIndex: 0,
+          defenseBp: 10000,
+        });
+        expect(resBadCharge.damageTaken).toBe(0);
+        expect(resBadCharge.events).toEqual([]);
+
+        const hostileTarget = makeUnit({
+          uid: 'ally_hostile_el',
+          row: 'front',
+          hp: 80,
+          maxHp: 80,
+          element: badEl as CreatureInstance['element'],
+        });
+        const resMixedParty = resolveBossUltimateExecution({
+          bossState: {
+            ...baseState,
+            charge: makeReadyCharge({ targetRow: 'all' }),
+          },
+          enemies: [boss],
+          partyMembers: [hostileTarget, validAlly],
+          activeIndex: 0,
+          defenseBp: 10000,
+        });
+        // Hostile target skipped cleanly without throwing; valid ally still damaged
+        expect(resMixedParty.damageTaken).toBeGreaterThan(0);
+        expect(resMixedParty.partyMembers[0]!.hp).toBe(80);
+        expect(resMixedParty.partyMembers[1]!.hp).toBeLessThan(80);
+      }
+    });
+
+    it('F3 [P1]: single-read target.hp prevents throw or phantom KO when target.hp flips to Symbol, Infinity, or string', () => {
+      const boss = makeAbyssBoss({ hp: 80, maxHp: 100 });
+      const baseState: BossBattleState = {
+        ...createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!,
+        charge: makeReadyCharge({ targetRow: 'front' }),
+      };
+
+      const flipValues: readonly unknown[] = [Symbol('flip_hp'), Number.POSITIVE_INFINITY, '50'];
+      for (const flipped of flipValues) {
+        for (const flipAfterReads of [1, 2, 3]) {
+          let hpReads = 0;
+          const baseAlly = makeUnit({ uid: 'ally_flip_hp', row: 'front', hp: 50, maxHp: 80 });
+          const flippingAlly = Object.defineProperty({ ...baseAlly }, 'hp', {
+            enumerable: true,
+            configurable: true,
+            get() {
+              hpReads += 1;
+              return hpReads <= flipAfterReads ? 50 : flipped;
+            },
+          }) as CreatureInstance;
+
+          let res: ReturnType<typeof resolveBossUltimateExecution> | undefined;
+          expect(() => {
+            res = resolveBossUltimateExecution({
+              bossState: baseState,
+              enemies: [boss],
+              partyMembers: [flippingAlly],
+              activeIndex: 0,
+              defenseBp: 10000,
+            });
+          }).not.toThrow();
+
+          // Never a 0-damage phantom KO from non-finite / string / Symbol flipped hp
+          if (res!.damageTaken === 0) {
+            expect(res!.creaturesLost).toBe(0);
+            expect(res!.activeFainted).toBe(false);
+            expect(res!.events.filter((e) => e.type === 'unit_fainted')).toEqual([]);
+          }
+        }
+      }
+    });
+
+    it('F4 [P1]: single-read boss.hp and bossState.phase eliminate multi-read TOCTOU across interrupt, phase transition, and hp floor', () => {
+      const baseBoss = makeAbyssBoss({ hp: 80, maxHp: 100 });
+      const baseState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', baseBoss)!;
+
+      // 4a. evaluateBossChargeInterrupt: boss.hp flips 80 -> 0 on 2nd read must NOT revive dead boss to hp: 1
+      let intBossHpReads = 0;
+      const flippingInterruptBoss = Object.defineProperty({ ...baseBoss }, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          intBossHpReads += 1;
+          return intBossHpReads === 1 ? 80 : 0;
+        },
+      }) as CreatureInstance;
+      const intRes = evaluateBossChargeInterrupt({
+        bossState: {
+          ...baseState,
+          charge: makeReadyCharge({ backlashDamageBp: 1200 }),
+        },
+        enemies: [flippingInterruptBoss],
+        bossShieldBrokenThisAction: true,
+        counterElementHitThisAction: false,
+      });
+      // Single logic read (80) computes backlash 80 - 12 = 68; shallow spread cannot resurrect or zero hp
+      expect(intRes.interrupted).toBe(true);
+      expect(intRes.enemies[0]!.hp).toBe(68);
+      expect(intRes.selfDamage).toBe(12);
+
+      // Dead-first flip 0 -> 80 must fail closed in 1 read without running backlash
+      let deadIntHpReads = 0;
+      const deadFlippingBoss = Object.defineProperty({ ...baseBoss }, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          deadIntHpReads += 1;
+          return deadIntHpReads === 1 ? 0 : 80;
+        },
+      }) as CreatureInstance;
+      const deadIntRes = evaluateBossChargeInterrupt({
+        bossState: {
+          ...baseState,
+          charge: makeReadyCharge({ backlashDamageBp: 1200 }),
+        },
+        enemies: [deadFlippingBoss],
+        bossShieldBrokenThisAction: true,
+        counterElementHitThisAction: false,
+      });
+      expect(deadIntHpReads).toBe(1);
+      expect(deadIntRes.interrupted).toBe(false);
+      expect(deadIntRes.bossState.charge).toBeNull();
+
+      // 4b. applyBossPhaseTransitionIfNeeded: bossState.phase flips 2 -> 1 on 2nd read must NOT cross-validate phase 1 while transitioning from phase 2
+      let phaseReads = 0;
+      const flippingPhaseState = Object.defineProperty(
+        { ...baseState, maxPhases: 2 as const },
+        'phase',
+        {
+          enumerable: true,
+          configurable: true,
+          get() {
+            phaseReads += 1;
+            return phaseReads === 1 ? 2 : 1;
+          },
+        },
+      ) as BossBattleState;
+      const phaseBoss = makeAbyssBoss({ hp: 50, maxHp: 100 });
+      const flipPhaseRes = applyBossPhaseTransitionIfNeeded({
+        bossState: flippingPhaseState,
+        enemies: [phaseBoss],
+        floor: 3,
+        content: CONTENT_PACK,
+        nextUidSeed: () => 0x4444,
+      });
+      expect(phaseReads).toBe(1);
+      expect(flipPhaseRes.transitioned).toBe(false);
+
+      // 4c. applyBossPhaseTransitionIfNeeded: boss.hp flips 50 -> 0 preserves single-read hp: 50; 0 -> 50 fails closed in 1 read
+      let transBossHpReads = 0;
+      const flippingTransBoss = Object.defineProperty({ ...phaseBoss }, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          transBossHpReads += 1;
+          return transBossHpReads === 1 ? 50 : 0;
+        },
+      }) as CreatureInstance;
+      const transHpRes = applyBossPhaseTransitionIfNeeded({
+        bossState: baseState,
+        enemies: [flippingTransBoss],
+        floor: 3,
+        content: CONTENT_PACK,
+        nextUidSeed: () => 0x5555,
+      });
+      expect(transHpRes.transitioned).toBe(true);
+      expect(transHpRes.enemies[0]!.hp).toBe(50);
+
+      let deadTransHpReads = 0;
+      const deadTransBoss = Object.defineProperty({ ...phaseBoss }, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          deadTransHpReads += 1;
+          return deadTransHpReads === 1 ? 0 : 50;
+        },
+      }) as CreatureInstance;
+      const deadTransRes = applyBossPhaseTransitionIfNeeded({
+        bossState: { ...baseState, charge: makeReadyCharge() },
+        enemies: [deadTransBoss],
+        floor: 3,
+        content: CONTENT_PACK,
+        nextUidSeed: () => 0x5556,
+      });
+      expect(deadTransHpReads).toBe(1);
+      expect(deadTransRes.transitioned).toBe(false);
+      expect(deadTransRes.bossState.charge).toBeNull();
+
+      // 4d. getBossHpFloor: boss.hp flips 80 -> 0 on 2nd read must return minHp: 50 (not 0) with single read
+      let floorHpReads = 0;
+      const flippingFloorBoss = Object.defineProperty({ ...baseBoss }, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          floorHpReads += 1;
+          return floorHpReads === 1 ? 80 : 0;
+        },
+      }) as CreatureInstance;
+      const floorRes = getBossHpFloor(baseState, [flippingFloorBoss]);
+      expect(floorHpReads).toBe(1);
+      expect(floorRes).toEqual({ uid: baseBoss.uid, minHp: 50 });
+    });
+
+    it('F5 [P2]: validates/normalizes phase, ultimateId, targetRow, and targetUid before emitting SimEvents', () => {
+      const boss = makeAbyssBoss({ hp: 80, maxHp: 100 });
+      const baseState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!;
+
+      // 5a. boss_charge_interrupted with phase: NaN & ultimateId: 123
+      const intRes = evaluateBossChargeInterrupt({
+        bossState: {
+          ...baseState,
+          phase: Number.NaN as unknown as BossBattleState['phase'],
+          charge: makeReadyCharge({ ultimateId: 123 as unknown as string }),
+        },
+        enemies: [boss],
+        bossShieldBrokenThisAction: true,
+        counterElementHitThisAction: false,
+      });
+      expect(intRes.interrupted).toBe(true);
+      const intEvt = intRes.events.find((e) => e.type === 'boss_charge_interrupted');
+      expect(intEvt).toBeDefined();
+      if (intEvt !== undefined && intEvt.type === 'boss_charge_interrupted') {
+        expect([1, 2, 3]).toContain(intEvt.phase);
+        expect(typeof intEvt.ultimateId).toBe('string');
+        expect(intEvt.ultimateId).toBe('');
+      }
+
+      // 5b. resolveBossUltimateExecution with phase: NaN, ultimateId: 123, targetRow: 'bogus', target.uid: 999
+      const badUidAlly = makeUnit({
+        uid: 999 as unknown as string,
+        row: 'front',
+        hp: 80,
+        maxHp: 80,
+      });
+      const ultRes = resolveBossUltimateExecution({
+        bossState: {
+          ...baseState,
+          phase: Number.NaN as unknown as BossBattleState['phase'],
+          charge: makeReadyCharge({
+            ultimateId: 123 as unknown as string,
+            targetRow: 'bogus' as unknown as BossChargeState['targetRow'],
+          }),
+        },
+        enemies: [boss],
+        partyMembers: [badUidAlly],
+        activeIndex: 0,
+        defenseBp: 10000,
+      });
+      const atkEvt = ultRes.events.find((e) => e.type === 'attack_resolved');
+      expect(atkEvt).toBeDefined();
+      if (atkEvt !== undefined && atkEvt.type === 'attack_resolved') {
+        expect(atkEvt.skillId).toBe('');
+        expect(atkEvt.targetUid).toBe('');
+      }
+      const ultEvt = ultRes.events.find((e) => e.type === 'boss_ultimate_unleashed');
+      expect(ultEvt).toBeDefined();
+      if (ultEvt !== undefined && ultEvt.type === 'boss_ultimate_unleashed') {
+        expect([1, 2, 3]).toContain(ultEvt.phase);
+        expect(ultEvt.ultimateId).toBe('');
+        expect(ultEvt.targetRow).toBe('back');
+      }
+    });
+  });
 });
