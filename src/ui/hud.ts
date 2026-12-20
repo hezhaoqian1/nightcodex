@@ -8888,6 +8888,66 @@ export function mountHud(
     syncSkillInspectButtonState();
   }
 
+  function canToggleBattleLog(): boolean {
+    return (
+      !destroyed &&
+      lastIsBattlePhase &&
+      !bindingBar.hidden &&
+      !battleLogBtn.hidden &&
+      bindingBar.style.pointerEvents !== 'none' &&
+      currentBattleHudAlpha >= 1
+    );
+  }
+
+  function syncBattleLogButtonState(): void {
+    const nextVisible = lastIsBattlePhase && !bindingBar.hidden;
+    if (nextVisible !== lastBattleLogBtnVisible) {
+      lastBattleLogBtnVisible = nextVisible;
+      battleLogBtn.hidden = !nextVisible;
+    }
+    const nextActive = nextVisible && !battleLogDrawer.hidden && battleLogOpen;
+    if (nextActive !== lastBattleLogBtnActive) {
+      lastBattleLogBtnActive = nextActive;
+      setElementClass(battleLogBtn, 'nc-btn--active', nextActive);
+      battleLogBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
+    }
+  }
+
+  function resetBattleLogCache(): void {
+    const hadState =
+      battleLogRingCount > 0 ||
+      battleLogSeenIds.size > 0 ||
+      battleLogFoeIds.size > 0 ||
+      battleLogAllyIds.size > 0 ||
+      lastLoggedBattleTurn !== null ||
+      lastBattleLogDrawerKey !== '' ||
+      battleLogFilter !== 'all';
+    battleLogRing.fill(undefined);
+    battleLogRingHead = 0;
+    battleLogRingCount = 0;
+    battleLogSeenIds.clear();
+    battleLogFoeIds.clear();
+    battleLogAllyIds.clear();
+    lastLoggedBattleTurn = null;
+    lastLoggedBattleRef = null;
+    battleLogFilter = 'all';
+    syncBattleLogFilterButtons();
+    if (hadState) {
+      battleLogVersion += 1;
+    }
+    if (lastBattleLogDrawerKey !== '') {
+      lastBattleLogDrawerKey = '';
+      if (hasElementChildrenSafe(battleLogBody)) {
+        battleLogBody.replaceChildren();
+      }
+      // Core [R161-Play-2]: Reset hidden [H] drawer counter so stale previous-battle counts never persist into next battle T1.
+      const defaultLogCountText = `0/${BATTLE_LOG_MAX_ENTRIES} 条 · [Esc] 关闭`;
+      if (battleLogCount.textContent !== defaultLogCountText) {
+        battleLogCount.textContent = defaultLogCountText;
+      }
+    }
+  }
+
   function syncSkillPopover(): void {
     if (bindingBar.hidden || battleActions.hidden || inspectedSkillSlot === null) {
       closeSkillPopover();
@@ -9107,31 +9167,6 @@ export function mountHud(
     syncSkillInspectButtonState();
   }
 
-  function canToggleBattleLog(): boolean {
-    return (
-      !destroyed &&
-      lastIsBattlePhase &&
-      !bindingBar.hidden &&
-      !battleLogBtn.hidden &&
-      bindingBar.style.pointerEvents !== 'none' &&
-      currentBattleHudAlpha >= 1
-    );
-  }
-
-  function syncBattleLogButtonState(): void {
-    const nextVisible = lastIsBattlePhase && !bindingBar.hidden;
-    if (nextVisible !== lastBattleLogBtnVisible) {
-      lastBattleLogBtnVisible = nextVisible;
-      battleLogBtn.hidden = !nextVisible;
-    }
-    const nextActive = nextVisible && !battleLogDrawer.hidden && battleLogOpen;
-    if (nextActive !== lastBattleLogBtnActive) {
-      lastBattleLogBtnActive = nextActive;
-      setElementClass(battleLogBtn, 'nc-btn--active', nextActive);
-      battleLogBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
-    }
-  }
-
   function pushBattleLogEntry(entry: BattleLogEntry): void {
     if (battleLogRingCount < BATTLE_LOG_MAX_ENTRIES) {
       const idx = (battleLogRingHead + battleLogRingCount) % BATTLE_LOG_MAX_ENTRIES;
@@ -9155,41 +9190,6 @@ export function mountHud(
       battleLogFilterAllBtn.setAttribute?.('aria-pressed', isAll ? 'true' : 'false');
       battleLogFilterKeyBtn.setAttribute?.('aria-pressed', isAll ? 'false' : 'true');
     });
-  }
-
-  function resetBattleLogCache(): void {
-    const hadState =
-      battleLogRingCount > 0 ||
-      battleLogSeenIds.size > 0 ||
-      battleLogFoeIds.size > 0 ||
-      battleLogAllyIds.size > 0 ||
-      lastLoggedBattleTurn !== null ||
-      lastBattleLogDrawerKey !== '' ||
-      battleLogFilter !== 'all';
-    battleLogRing.fill(undefined);
-    battleLogRingHead = 0;
-    battleLogRingCount = 0;
-    battleLogSeenIds.clear();
-    battleLogFoeIds.clear();
-    battleLogAllyIds.clear();
-    lastLoggedBattleTurn = null;
-    lastLoggedBattleRef = null;
-    battleLogFilter = 'all';
-    syncBattleLogFilterButtons();
-    if (hadState) {
-      battleLogVersion += 1;
-    }
-    if (lastBattleLogDrawerKey !== '') {
-      lastBattleLogDrawerKey = '';
-      if (hasElementChildrenSafe(battleLogBody)) {
-        battleLogBody.replaceChildren();
-      }
-      // Core [R161-Play-2]: Reset hidden [H] drawer counter so stale previous-battle counts never persist into next battle T1.
-      const defaultLogCountText = `0/${BATTLE_LOG_MAX_ENTRIES} 条 · [Esc] 关闭`;
-      if (battleLogCount.textContent !== defaultLogCountText) {
-        battleLogCount.textContent = defaultLogCountText;
-      }
-    }
   }
 
   function closeBattleLogDrawer(): void {
