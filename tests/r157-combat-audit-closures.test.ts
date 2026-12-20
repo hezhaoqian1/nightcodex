@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   createRun,
@@ -7,7 +7,10 @@ import {
   type RunState,
   type SkillDef,
 } from '../src/sim/index';
-import { resolveBossBattleTacticalHint } from '../src/scenes/sceneHelpers';
+import {
+  resolveBossBattleTacticalHint,
+  unitHasWeaknessSkill,
+} from '../src/scenes/sceneHelpers';
 import {
   createLiveViewModelSource,
   projectRunStateToViewModel,
@@ -228,8 +231,93 @@ describe('R157 Combat Audit Closures ([R157-2], [R157-6c], liveAdapter Obs1/Obs2
         } as unknown as NonNullable<RunState['battle']>['bossState'],
       },
     };
-    expect(() => resolveBossBattleTacticalHint(weakState, snapshot, pack)).not.toThrow();
-    expect(() => resolveBossBattleTacticalHint(shieldState, snapshot, pack)).not.toThrow();
+    // [P1-2] Directly execute skillDefAppliesWeakness via exported unitHasWeaknessSkill
+    const hugeSparseEffects = new Array(10_000_000) as SkillDef['effects'];
+    const postHoleWeakEffects: Array<NonNullable<SkillDef['effects']>[number]> = new Array(2);
+    postHoleWeakEffects[1] = { kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 1 };
+    const postHoleStripEffects: Array<NonNullable<SkillDef['effects']>[number]> = new Array(2);
+    postHoleStripEffects[1] = { kind: 'strip_shield', power: 20 };
+
+    const extraSkills: SkillDef[] = [
+      {
+        id: 'test_r157_huge_sparse_skill',
+        name: '巨洞技',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 50,
+        cost: { type: 'none', amount: 0 },
+        description: 'huge sparse',
+        effects: hugeSparseEffects,
+      },
+      {
+        id: 'test_r157_post_hole_weak',
+        name: '洞后施弱',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 50,
+        cost: { type: 'none', amount: 0 },
+        description: 'post hole weakness',
+        effects: postHoleWeakEffects,
+      },
+      {
+        id: 'test_r157_post_hole_strip',
+        name: '洞后破盾',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 50,
+        cost: { type: 'none', amount: 0 },
+        description: 'post hole strip shield',
+        effects: postHoleStripEffects,
+      },
+    ];
+    const fullPack: ContentPack = {
+      ...pack,
+      skills: [...pack.skills, ...extraSkills],
+    };
+
+    const tHugeSparse0 = performance.now();
+    const hostileWeakUnit: CreatureInstance = {
+      ...activeWithHostileSkills,
+      skillIds: [...hostileSkills.map((s) => s.id), 'test_r157_huge_sparse_skill'],
+    };
+    expect(unitHasWeaknessSkill(hostileWeakUnit, fullPack)).toBe(false);
+    expect(performance.now() - tHugeSparse0).toBeLessThan(20);
+
+    // Positive post-hole detection for skillDefAppliesWeakness
+    const postHoleWeakUnit: CreatureInstance = {
+      ...activeWithHostileSkills,
+      skillIds: ['test_r157_sparse_skill', 'test_r157_post_hole_weak'],
+    };
+    expect(unitHasWeaknessSkill(postHoleWeakUnit, fullPack)).toBe(true);
+
+    // Positive post-hole detection for skillDefStripsShield via resolveBossBattleTacticalHint
+    const postHoleStripUnit: CreatureInstance = {
+      ...activeWithHostileSkills,
+      skillIds: ['test_r157_sparse_skill', 'test_r157_post_hole_strip'],
+    };
+    const stripTestState: RunState = {
+      ...shieldState,
+      party: {
+        ...shieldState.party,
+        members: [postHoleStripUnit, ...shieldState.party.members.slice(1)],
+      },
+    };
+    const stripSnapshot = projectRunStateToViewModel(stripTestState, { content: fullPack });
+    const stripHint = resolveBossBattleTacticalHint(stripTestState, stripSnapshot, fullPack);
+    expect(stripHint).not.toBeNull();
+    expect(stripHint!.text).toContain('洞后破盾');
+
+    expect(() => resolveBossBattleTacticalHint(weakState, snapshot, fullPack)).not.toThrow();
+    expect(() => resolveBossBattleTacticalHint(shieldState, snapshot, fullPack)).not.toThrow();
   });
 
   it('[R157-Obs1] resolveVisualClanForSpecies avoids stale VISUAL_CLAN_CACHE on mutable ContentPack and bounds sparse/revoked species arrays', () => {
@@ -311,6 +399,103 @@ describe('R157 Combat Audit Closures ([R157-2], [R157-6c], liveAdapter Obs1/Obs2
       clan: 'ember',
       element: 'fire',
     });
+
+    // 7. [P1-3] Mid-call revocation trap on 2nd arr.length read MUST NOT throw
+    const frozenSp = Object.freeze({
+      ...CONTENT_PACK.species[0]!,
+      id: 'mid_revoke_r157',
+      clan: 'ember' as const,
+      element: 'fire' as const,
+    });
+    let revokePackFn: (() => void) | null = null;
+    let lenReads = 0;
+    const revokingArrProxy = new Proxy(Object.freeze([frozenSp]), {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          lenReads += 1;
+          if (lenReads >= 2 && revokePackFn !== null) {
+            revokePackFn();
+          }
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const midRevokeHolder = Proxy.revocable(
+      Object.freeze({ ...CONTENT_PACK, species: revokingArrProxy }),
+      {},
+    );
+    revokePackFn = midRevokeHolder.revoke;
+    expect(() =>
+      resolveVisualClanForSpecies(
+        'mid_revoke_r157',
+        midRevokeHolder.proxy as unknown as ContentPack,
+      ),
+    ).not.toThrow();
+
+    // 8. [P1-3] TOCTOU self-freezing species getter MUST NOT poison VISUAL_CLAN_CACHE
+    const arr1 = Object.freeze([
+      Object.freeze({
+        ...CONTENT_PACK.species[0]!,
+        id: 'toctou_r157_sp',
+        clan: 'ember' as const,
+        element: 'fire' as const,
+      }),
+    ]);
+    const arr2 = Object.freeze([
+      Object.freeze({
+        ...CONTENT_PACK.species[0]!,
+        id: 'toctou_r157_sp',
+        clan: 'seal' as const,
+        element: 'earth' as const,
+      }),
+    ]);
+    const toctouPack: Record<string, unknown> = { ...CONTENT_PACK };
+    Object.defineProperty(toctouPack, 'species', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        Object.defineProperty(toctouPack, 'species', {
+          configurable: false,
+          writable: false,
+          enumerable: true,
+          value: arr2,
+        });
+        Object.freeze(toctouPack);
+        return arr1;
+      },
+    });
+    resolveVisualClanForSpecies('toctou_r157_sp', toctouPack as unknown as ContentPack);
+    expect(
+      resolveVisualClanForSpecies('toctou_r157_sp', toctouPack as unknown as ContentPack),
+    ).toEqual({ clan: 'seal', element: 'earth' });
+
+    // 9. [P2-1] Shallow-frozen ContentPack with mutable species entries MUST allocate 0 Maps
+    const shallowFrozenPack = Object.freeze({
+      ...CONTENT_PACK,
+      species: Object.freeze(CONTENT_PACK.species.map((s) => ({ ...s }))),
+    }) as unknown as ContentPack;
+    const origMap = globalThis.Map;
+    let mapAllocs = 0;
+    const MapSpy = new Proxy(origMap, {
+      construct(target, args, newTarget) {
+        mapAllocs += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    vi.stubGlobal('Map', MapSpy);
+    try {
+      expect(resolveVisualClanForSpecies('ember_candle', shallowFrozenPack)).toEqual({
+        clan: 'ember',
+        element: 'fire',
+      });
+      expect(resolveVisualClanForSpecies('corrode_moss', shallowFrozenPack)).toEqual({
+        clan: 'corrode',
+        element: 'wood',
+      });
+      expect(mapAllocs).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('[R157-Obs2] createLiveViewModelSource and projectRunStateToViewModel fail closed cleanly on null/undefined/primitive/revoked-Proxy state and recover', () => {
@@ -355,5 +540,91 @@ describe('R157 Combat Audit Closures ([R157-2], [R157-6c], liveAdapter Obs1/Obs2
     cur = validState;
     const vmRecovered = recoveringSrc.getSnapshot();
     expect(vmRecovered.party.length).toBe(vm1.party.length);
+
+    // [P1-1] Non-revoked Proxy whose `phase` getter throws MUST fail closed cleanly
+    const throwingPhaseProxy = new Proxy(
+      {},
+      {
+        get(_t, prop) {
+          if (prop === 'phase') {
+            throw new Error('boom-phase');
+          }
+          return undefined;
+        },
+      },
+    ) as unknown as RunState;
+    const throwingSrc = createLiveViewModelSource(() => throwingPhaseProxy, {
+      content: CONTENT_PACK,
+    });
+    expect(() => throwingSrc.getSnapshot()).not.toThrow();
+    expect(throwingSrc.getSnapshot().phase).toBe('explore');
+    expect(() =>
+      projectRunStateToViewModel(throwingPhaseProxy, { content: CONTENT_PACK }),
+    ).not.toThrow();
+
+    // [P1-1] Plain state with revoked Proxy on `battle` and `relics` + null-proto `seed`
+    const revokedBattle = Proxy.revocable({}, {});
+    revokedBattle.revoke();
+    const revokedRelics = Proxy.revocable([], {});
+    revokedRelics.revoke();
+    const hostileSubPropsState = {
+      ...validState,
+      phase: 'battle' as const,
+      seed: Object.create(null) as unknown as number,
+      battle: revokedBattle.proxy as unknown as RunState['battle'],
+      relics: revokedRelics.proxy as unknown as RunState['relics'],
+    };
+    const subProxySrc = createLiveViewModelSource(() => hostileSubPropsState, {
+      content: CONTENT_PACK,
+    });
+    expect(() => subProxySrc.getSnapshot()).not.toThrow();
+    const vmSub = subProxySrc.getSnapshot();
+    expect(vmSub.battle).toBeNull();
+    expect(vmSub.relics).toEqual([]);
+    expect(typeof vmSub.seedLabel).toBe('string');
+    expect(() =>
+      projectRunStateToViewModel(hostileSubPropsState, { content: CONTENT_PACK }),
+    ).not.toThrow();
+
+    // [P2-2] battle -> null -> battle (same seed/floor, undefined encounterId, turn 0) resets tracking cleanly
+    const { state: bossBase } = makeBossChargeState();
+    const battleT0 = {
+      ...bossBase,
+      tick: 10,
+      battle: {
+        ...bossBase.battle!,
+        encounterId: undefined as unknown as string,
+        turn: 0,
+      },
+      lastEvents: [{ type: 'boss_charge_interrupted' as const }],
+    } as unknown as RunState;
+    const battleT0Clean = {
+      ...bossBase,
+      tick: 11,
+      battle: {
+        ...bossBase.battle!,
+        encounterId: undefined as unknown as string,
+        turn: 0,
+      },
+      lastEvents: [],
+    } as unknown as RunState;
+    const gameoverAfterClean = {
+      ...bossBase,
+      phase: 'gameover' as const,
+      battle: null,
+      tick: 12,
+      lastEvents: [],
+    } as unknown as RunState;
+    let p22Cur: RunState = battleT0;
+    const p22Src = createLiveViewModelSource(() => p22Cur, { content: CONTENT_PACK });
+    p22Src.getSnapshot();
+    p22Cur = null as unknown as RunState;
+    p22Src.getSnapshot();
+    p22Cur = battleT0Clean;
+    p22Src.getSnapshot();
+    p22Cur = gameoverAfterClean;
+    const vmGameover = p22Src.getSnapshot();
+    expect(vmGameover.phase).toBe('gameover');
+    expect(vmGameover.settlement).not.toBeNull();
   });
 });

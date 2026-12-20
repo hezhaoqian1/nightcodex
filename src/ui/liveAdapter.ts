@@ -264,7 +264,14 @@ type NarrowRecord<T> = unknown extends T
   : Extract<NonNullable<T>, object>;
 
 function isRecord<T>(value: T): value is T & NarrowRecord<T> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function safeNonNegInt(value: number, fallback = 0): number {
@@ -923,49 +930,22 @@ export function resolveVisualClanForSpecies(
       const found = cached.get(speciesId);
       if (found) return found;
     } else {
-      const rawSpecies = readPropSafe(content, 'species');
-      const scanLen = readBoundedArrayScanLen(rawSpecies, MAX_VISUAL_SPECIES_SCAN);
-      if (scanLen > 0) {
-        const arr = rawSpecies as readonly unknown[];
-        let canCacheImmutable = false;
-        try {
-          canCacheImmutable =
-            (isImmutableContentRef(content) ||
-              (Object.isFrozen(content) &&
-                Object.isFrozen(arr) &&
-                isStaticFrozenDataProp(content, 'species'))) &&
-            arr.length <= MAX_VISUAL_SPECIES_SCAN;
-        } catch {
-          canCacheImmutable = false;
-        }
-        if (canCacheImmutable) {
-          const alreadyDeepImmutable = isImmutableContentRef(content);
-          let allEntriesStaticFrozen = true;
+      let alreadyDeepImmutable = false;
+      try {
+        alreadyDeepImmutable = isImmutableContentRef(content);
+      } catch {
+        alreadyDeepImmutable = false;
+      }
+      if (alreadyDeepImmutable) {
+        const rawSpecies = readPropSafe(content, 'species');
+        const scanLen = readBoundedArrayScanLen(rawSpecies, MAX_VISUAL_SPECIES_SCAN);
+        if (scanLen > 0) {
+          const arr = rawSpecies as readonly unknown[];
           const map = new Map<string, { readonly clan: Clan; readonly element: Element }>();
           for (let i = 0; i < scanLen; i += 1) {
-            if (!alreadyDeepImmutable && allEntriesStaticFrozen && !isStaticFrozenDataProp(arr, String(i))) {
-              allEntriesStaticFrozen = false;
-            }
             const sp = readOwnArrayElemSafe(arr, i);
             if (!isNonArrayObjectSafe(sp)) {
-              if (!alreadyDeepImmutable) {
-                allEntriesStaticFrozen = false;
-              }
               continue;
-            }
-            if (!alreadyDeepImmutable && allEntriesStaticFrozen) {
-              try {
-                if (
-                  !Object.isFrozen(sp) ||
-                  !isStaticFrozenDataProp(sp, 'id') ||
-                  !isStaticFrozenDataProp(sp, 'clan') ||
-                  !isStaticFrozenDataProp(sp, 'element')
-                ) {
-                  allEntriesStaticFrozen = false;
-                }
-              } catch {
-                allEntriesStaticFrozen = false;
-              }
             }
             const spId = readPropSafe(sp, 'id');
             const spClan = readPropSafe(sp, 'clan');
@@ -974,25 +954,124 @@ export function resolveVisualClanForSpecies(
               map.set(spId, { clan: spClan, element: spElement });
             }
           }
-          if (allEntriesStaticFrozen) {
-            VISUAL_CLAN_CACHE.set(content, map);
-          }
+          VISUAL_CLAN_CACHE.set(content, map);
           const found = map.get(speciesId);
           if (found) return found;
-        } else {
-          for (let i = scanLen - 1; i >= 0; i -= 1) {
-            const sp = readOwnArrayElemSafe(arr, i);
+        }
+      } else {
+        // Read descriptor value directly AFTER confirming `Object.isFrozen(content)` + non-writable
+        // non-configurable data prop so a self-freezing getter can never cause TOCTOU cache poisoning.
+        let frozenArr: readonly unknown[] | null = null;
+        let frozenLen = 0;
+        try {
+          if (Object.isFrozen(content)) {
+            const desc = Object.getOwnPropertyDescriptor(content, 'species');
+            if (
+              desc !== undefined &&
+              desc.get === undefined &&
+              desc.set === undefined &&
+              desc.writable === false &&
+              desc.configurable === false &&
+              isSafeArray(desc.value) &&
+              Object.isFrozen(desc.value)
+            ) {
+              const len = desc.value.length;
+              if (Number.isInteger(len) && len > 0 && len <= MAX_VISUAL_SPECIES_SCAN) {
+                frozenArr = desc.value;
+                frozenLen = len;
+              }
+            }
+          }
+        } catch {
+          frozenArr = null;
+          frozenLen = 0;
+        }
+        if (frozenArr !== null) {
+          // Zero-alloc immutability check before allocating a cached Map so shallow-frozen packs
+          // with mutable entries pay 0 Map allocations and fall straight into reverse scan.
+          let allEntriesStaticFrozen = true;
+          for (let i = 0; i < frozenLen; i += 1) {
+            if (!isStaticFrozenDataProp(frozenArr, String(i))) {
+              allEntriesStaticFrozen = false;
+              break;
+            }
+            const sp = readOwnArrayElemSafe(frozenArr, i);
             if (!isNonArrayObjectSafe(sp)) {
-              continue;
+              allEntriesStaticFrozen = false;
+              break;
             }
-            const spId = readPropSafe(sp, 'id');
-            if (spId !== speciesId) {
-              continue;
+            try {
+              if (
+                !Object.isFrozen(sp) ||
+                !isStaticFrozenDataProp(sp, 'id') ||
+                !isStaticFrozenDataProp(sp, 'clan') ||
+                !isStaticFrozenDataProp(sp, 'element')
+              ) {
+                allEntriesStaticFrozen = false;
+                break;
+              }
+            } catch {
+              allEntriesStaticFrozen = false;
+              break;
             }
-            const spClan = readPropSafe(sp, 'clan');
-            const spElement = readPropSafe(sp, 'element');
-            if (isValidClan(spClan) && isValidElement(spElement)) {
-              return { clan: spClan, element: spElement };
+          }
+          if (allEntriesStaticFrozen) {
+            const map = new Map<string, { readonly clan: Clan; readonly element: Element }>();
+            for (let i = 0; i < frozenLen; i += 1) {
+              const sp = readOwnArrayElemSafe(frozenArr, i);
+              if (!isNonArrayObjectSafe(sp)) {
+                continue;
+              }
+              const spId = readPropSafe(sp, 'id');
+              const spClan = readPropSafe(sp, 'clan');
+              const spElement = readPropSafe(sp, 'element');
+              if (typeof spId === 'string' && isValidClan(spClan) && isValidElement(spElement)) {
+                map.set(spId, { clan: spClan, element: spElement });
+              }
+            }
+            try {
+              VISUAL_CLAN_CACHE.set(content, map);
+            } catch {
+              // ignore if revoked mid-call
+            }
+            const found = map.get(speciesId);
+            if (found) return found;
+          } else {
+            for (let i = frozenLen - 1; i >= 0; i -= 1) {
+              const sp = readOwnArrayElemSafe(frozenArr, i);
+              if (!isNonArrayObjectSafe(sp)) {
+                continue;
+              }
+              const spId = readPropSafe(sp, 'id');
+              if (spId !== speciesId) {
+                continue;
+              }
+              const spClan = readPropSafe(sp, 'clan');
+              const spElement = readPropSafe(sp, 'element');
+              if (isValidClan(spClan) && isValidElement(spElement)) {
+                return { clan: spClan, element: spElement };
+              }
+            }
+          }
+        } else {
+          const rawSpecies = readPropSafe(content, 'species');
+          const scanLen = readBoundedArrayScanLen(rawSpecies, MAX_VISUAL_SPECIES_SCAN);
+          if (scanLen > 0) {
+            const arr = rawSpecies as readonly unknown[];
+            for (let i = scanLen - 1; i >= 0; i -= 1) {
+              const sp = readOwnArrayElemSafe(arr, i);
+              if (!isNonArrayObjectSafe(sp)) {
+                continue;
+              }
+              const spId = readPropSafe(sp, 'id');
+              if (spId !== speciesId) {
+                continue;
+              }
+              const spClan = readPropSafe(sp, 'clan');
+              const spElement = readPropSafe(sp, 'element');
+              if (isValidClan(spClan) && isValidElement(spElement)) {
+                return { clan: spClan, element: spElement };
+              }
             }
           }
         }
@@ -19105,8 +19184,9 @@ function resolveSteleMistEffectiveVision(state: RunState): number {
       rawDungeon !== null &&
       Array.isArray(rawDungeon.altars) &&
       rawDungeon.altars.some((a) => isRecord(a) && a.used === true && a.kind === 'sight_pact');
+    const rawDungeonRelics = readPropSafe(state, 'relics');
     const hasActiveRelics =
-      Array.isArray(state.relics) && state.relics.some((r) => isRecord(r) && r.active === true);
+      isSafeArray(rawDungeonRelics) && rawDungeonRelics.some((r) => isRecord(r) && r.active === true);
     if (!hasUsedSightAltar && !hasActiveRelics) {
       return 5;
     }
@@ -20652,7 +20732,7 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
   const offer = state.pendingShrineOffer;
   const battleReward = state.battleRewardMode === true ? state.pendingBattleReward : undefined;
   if (!isRecord(offer) && !isRecord(battleReward)) return null;
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const safeRelics = isSafeArray(state.relics) ? (state.relics as readonly RelicInstance[]) : EMPTY_RELIC_INSTANCE_ARRAY_VIEW;
   const synergyContext =
     state.relicSynergyMode === true
       ? {
@@ -31026,7 +31106,7 @@ function computePactSetupHint(
     0,
   );
 
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const safeRelics = isSafeArray(state.relics) ? (state.relics as readonly RelicInstance[]) : EMPTY_RELIC_INSTANCE_ARRAY_VIEW;
   const relicPactBonusBpSum = computeRelicOnlyPactBonusBpSumView(safeRelics, index);
   const synergyPactBonusBp = resolveActiveRelicSynergyBonuses(
     safeRelics,
@@ -32630,7 +32710,7 @@ function projectBattle(
 
   const safePartyMembersForBattle = readSafePartyMembersSlice(state);
   const enemyIntentDefenseBp = computePlayerDefenseBpView(
-    Array.isArray(state.relics) ? state.relics : [],
+    isSafeArray(state.relics) ? (state.relics as readonly RelicInstance[]) : EMPTY_RELIC_INSTANCE_ARRAY_VIEW,
     index,
     state.relicSynergyMode,
   );
@@ -34988,7 +35068,7 @@ function projectSettlement(
 
   const floorReached = safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1);
   let relicsCollected = 0;
-  if (Array.isArray(state.relics)) {
+  if (isSafeArray(state.relics)) {
     for (let i = 0; i < state.relics.length; i += 1) {
       const relic = state.relics[i];
       if (isRecord(relic) && typeof relic.id === 'string' && relic.id.trim().length > 0) {
@@ -35406,7 +35486,7 @@ function projectPartyUnits(
     state.phase === 'battle' && isRecord(state.battle) ? state : undefined;
 
   const selectedEnemyForSwitch = hasExplicitTarget ? requestedEnemy : undefined;
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const safeRelics = isSafeArray(state.relics) ? (state.relics as readonly RelicInstance[]) : EMPTY_RELIC_INSTANCE_ARRAY_VIEW;
   const rawPartyMembers = readSafePartyMembersSlice(state);
   const activePartyIndex =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
@@ -35465,6 +35545,20 @@ const EMPTY_FALLBACK_RUN_STATE: RunState = Object.freeze({
   seed: 0,
 }) as unknown as RunState;
 
+function safeSeedLabel(rawSeed: unknown): string {
+  if (typeof rawSeed === 'number' || typeof rawSeed === 'string' || typeof rawSeed === 'boolean') {
+    return `种子 · ${rawSeed}`;
+  }
+  if (rawSeed === null || rawSeed === undefined) {
+    return `种子 · ${String(rawSeed)}`;
+  }
+  try {
+    return `种子 · ${String(rawSeed)}`;
+  } catch {
+    return '种子 · 0';
+  }
+}
+
 function projectWithIndex(
   state: RunState, index: ContentIndex, audioMuted: boolean, selectedTargetIndex?: number,
   precomputedDungeon?: DungeonView, precomputedCodex?: CodexView,
@@ -35491,24 +35585,37 @@ function projectWithIndex(
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
 ): UiViewModel {
-  if (!isNonArrayObjectSafe(state)) {
+  const rawPhaseRead = isNonArrayObjectSafe(state)
+    ? readPropSafe(state, 'phase')
+    : SAFE_PROP_READ_FAILED;
+  if (rawPhaseRead === SAFE_PROP_READ_FAILED) {
     state = EMPTY_FALLBACK_RUN_STATE;
   }
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const statePhase: RunState['phase'] =
+    rawPhaseRead === SAFE_PROP_READ_FAILED
+      ? EMPTY_FALLBACK_RUN_STATE.phase
+      : (rawPhaseRead as RunState['phase']);
+  const rawRelicsRead = readPropSafe(state, 'relics');
+  const safeRelics = isSafeArray(rawRelicsRead)
+    ? (rawRelicsRead as readonly RelicInstance[])
+    : EMPTY_RELIC_INSTANCE_ARRAY_VIEW;
+  const relicSynergyModeEnabled = readPropSafe(state, 'relicSynergyMode') === true;
   const hasActiveSynergy =
-    state.relicSynergyMode === true && safeRelics.length > 0 && index.synergyDefsById.size > 0;
-  const battleObj = state.battle;
-  const isBattleProjection = state.phase === 'battle' && isRecord(battleObj);
-  const rawBaseOnceKeys =
-    isBattleProjection && isSafeArray(battleObj.triggeredOnceKeys)
-      ? battleObj.triggeredOnceKeys
-      : undefined;
-  const isTerminalProjection = state.phase === 'gameover' || state.phase === 'victory';
+    relicSynergyModeEnabled && safeRelics.length > 0 && index.synergyDefsById.size > 0;
+  const battleObj = readPropSafe(state, 'battle');
+  const isBattleProjection = statePhase === 'battle' && isNonArrayObjectSafe(battleObj);
+  const rawOnceKeysRead = isBattleProjection
+    ? readPropSafe(battleObj, 'triggeredOnceKeys')
+    : undefined;
+  const rawBaseOnceKeys = isSafeArray(rawOnceKeysRead)
+    ? (rawOnceKeysRead as readonly string[])
+    : undefined;
+  const isTerminalProjection = statePhase === 'gameover' || statePhase === 'victory';
   const previewTurnCache: PreviewTurnCache | undefined =
     isBattleProjection || isTerminalProjection
       ? {
           relicsRef: safeRelics,
-          relicSynergyMode: state.relicSynergyMode === true,
+          relicSynergyMode: relicSynergyModeEnabled,
           baseOnceKeysRef: rawBaseOnceKeys,
           baseOnceKeysSet: buildBoundedOnceKeysSet(rawBaseOnceKeys),
           playerDefenseBp: undefined,
@@ -35535,7 +35642,7 @@ function projectWithIndex(
   }
   const effectiveSwitchSimCache =
     switchIncomingSimCache ??
-    (state.phase === 'battle' && isRecord(state.battle)
+    (isBattleProjection
       ? new Map<CreatureInstance, SwitchIncomingSimResult>()
       : undefined);
   const party =
@@ -35580,8 +35687,8 @@ function projectWithIndex(
     const resolvedScanCount =
       localEventsSnap !== null ? localEventsSnap.scanCount : preReadScanCount!;
     return {
-      phase: state.phase,
-      seedLabel: `种子 · ${String(state.seed)}`,
+      phase: statePhase,
+      seedLabel: safeSeedLabel(readPropSafe(state, 'seed')),
       dungeon: resolvedDungeon,
       party,
       relics: precomputedSlices?.relics ?? projectRelics(state, index),
@@ -36511,9 +36618,13 @@ export function createLiveViewModelSource(
     mode: 'live' as const,
     getSnapshot(): UiViewModel {
       const rawState = getState();
-      const state: RunState = isNonArrayObjectSafe(rawState)
-        ? (rawState as unknown as RunState)
-        : EMPTY_FALLBACK_RUN_STATE;
+      const rawPhaseRead = isNonArrayObjectSafe(rawState)
+        ? readPropSafe(rawState, 'phase')
+        : SAFE_PROP_READ_FAILED;
+      const state: RunState =
+        rawPhaseRead !== SAFE_PROP_READ_FAILED
+          ? (rawState as unknown as RunState)
+          : EMPTY_FALLBACK_RUN_STATE;
       const currentContent = options?.content;
       const audioMuted = Boolean(options?.getAudioMuted?.());
       const rawAudioMixer = options?.getAudioMixer?.();
@@ -36549,11 +36660,17 @@ export function createLiveViewModelSource(
           Object.is(nextAmbienceVolume, lastVmAudioMixer.ambienceVolume)
         : lastVmAudioMixer === undefined;
       const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
-      const statePhase = state.phase;
-      const rawSeed = state.seed;
-      const rawFloor = state.floor;
-      const rawBattle = state.battle;
-      const hasBattleRecord = isRecord(rawBattle);
+      const statePhase: RunState['phase'] =
+        rawPhaseRead !== SAFE_PROP_READ_FAILED
+          ? (rawPhaseRead as RunState['phase'])
+          : EMPTY_FALLBACK_RUN_STATE.phase;
+      const rawSeedRead = readPropSafe(state, 'seed');
+      const rawSeed = rawSeedRead === SAFE_PROP_READ_FAILED ? 0 : (rawSeedRead as number);
+      const rawFloorRead = readPropSafe(state, 'floor');
+      const rawFloor = rawFloorRead === SAFE_PROP_READ_FAILED ? 1 : (rawFloorRead as number);
+      const rawBattleRead = readPropSafe(state, 'battle');
+      const hasBattleRecord = isNonArrayObjectSafe(rawBattleRead);
+      const rawBattle = hasBattleRecord ? (rawBattleRead as unknown as BattleState) : null;
       const isTerminalPhase = statePhase === 'gameover' || statePhase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
       let tickEventsSnap: BoundedLastEventsSnapshot | null = null;
@@ -36564,7 +36681,7 @@ export function createLiveViewModelSource(
         return tickEventsSnap;
       };
       try {
-      if (statePhase === 'battle' && hasBattleRecord) {
+      if (statePhase === 'battle' && hasBattleRecord && rawBattle !== null) {
         const rawEncounterId = rawBattle.encounterId;
         const nextEncounterId = typeof rawEncounterId === 'string' ? rawEncounterId : null;
         const nextTurn = safeNonNegInt(rawBattle.turn, 0);
@@ -36624,6 +36741,8 @@ export function createLiveViewModelSource(
         !Object.is(rawSeed, lastBattleRunSeed) ||
         !Object.is(rawFloor, lastBattleFloor)
       ) {
+        lastBattleRunSeed = null;
+        lastBattleFloor = -1;
         lastBattleEncounterId = null;
         lastBattleObservedTurn = -1;
         lastBattleEventObservedTick = -1;
@@ -36843,7 +36962,10 @@ export function createLiveViewModelSource(
         lastSwitchSimPartyRef = activeBattle !== null && isRecord(state.party) ? state.party : null;
         lastSwitchSimPartyMembersRef = activeBattle !== null ? partyMembers : null;
         lastSwitchSimActiveIndex = activeBattle !== null ? activePartyIndex : -1;
-        lastSwitchSimRelicsRef = activeBattle !== null && Array.isArray(state.relics) ? state.relics : null;
+        lastSwitchSimRelicsRef =
+          activeBattle !== null && isSafeArray(state.relics)
+            ? (state.relics as readonly RelicInstance[])
+            : null;
         lastSwitchSimRelicSynergyMode = activeBattle !== null ? state.relicSynergyMode : undefined;
         lastSwitchSimIndexRef = index;
         cachedSwitchSimByBenchUnit.clear();
@@ -36864,8 +36986,11 @@ export function createLiveViewModelSource(
               }
             : undefined;
 
-      const rawRelics = Array.isArray(state.relics) ? state.relics : null;
-      const synergyEnabled = state.relicSynergyMode === true;
+      const rawRelicsRead = readPropSafe(state, 'relics');
+      const rawRelics = isSafeArray(rawRelicsRead)
+        ? (rawRelicsRead as readonly RelicInstance[])
+        : null;
+      const synergyEnabled = readPropSafe(state, 'relicSynergyMode') === true;
       if (
         rawRelics === null || relicCache.relics === null || index !== relicCache.indexRef ||
         synergyEnabled !== relicCache.synergyMode || !walkRelicsSnap(rawRelics, relicCache.snap, null)
