@@ -9796,6 +9796,248 @@ describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
       expect(forceFailNoSummary.ok).toBe(false);
       expect(fs.existsSync(priorMarker)).toBe(true);
       expect(fs.readFileSync(priorMarker, 'utf8')).toBe('PRIOR_VALID_BUNDLE');
+
+      // Commit 24c P1 #1: release:cut --max-budget-pct --report-out --verify-receipt --bundle-out runs
+      // zlib.inflateRawSync strictly ONCE across Stages 3 + 6 + 7 (NOT 4x!)
+      const c24cArchivePath = path.join(liveReleaseDir, 'c24c-single-inflate.tar.gz');
+      const c24cReceiptPath = path.join(liveReleaseDir, 'c24c-single-inflate-receipt.json');
+      const c24cBundleDir = path.join(liveReleaseDir, 'c24c-single-inflate-bundle');
+      const inflateSpy = vi.spyOn(zlib, 'inflateRawSync');
+      try {
+        const singleInflateCut = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: liveDist,
+            outFile: c24cArchivePath,
+            maxBudgetPct: 95,
+            reportOut: c24cReceiptPath,
+            verifyReceipt: true,
+            bundleOut: c24cBundleDir,
+            runners: {
+              runPreflight: async () => makeStubPreflight(),
+            },
+          },
+          REPO_ROOT,
+        );
+        expect(singleInflateCut.ok, singleInflateCut.failureReasons.join('\n')).toBe(true);
+        expect(singleInflateCut.budgetCeiling?.ok).toBe(true);
+        // 1x in Stage 2 pack pre-write check + 1x in Stage 3 verify-archive; 0x in Stages 6, 7a, 7b (was 5x!)
+        expect(inflateSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        inflateSpy.mockRestore();
+      }
+
+      // Commit 24c P1 #2: Stage 0b rejects doctor ok=true with failed check, and snapshots doctor fields once so Stage 8 --summary-out never crashes
+      const failedCheckDoctorRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          doctor: true,
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'c24c-doc-failed-check.tar.gz'),
+          runners: {
+            runDoctor: async () => ({
+              ok: true,
+              repoRoot: REPO_ROOT,
+              nodeVersion: process.version,
+              platform: process.platform,
+              requireCleanGit: false,
+              checkSmoke: false,
+              smokePort: null,
+              chromePath: null,
+              wallDurationMs: 5,
+              passedCount: 4,
+              warnedCount: 0,
+              failedCount: 0,
+              skippedCount: 0,
+              checks: [
+                {
+                  id: 'git-worktree',
+                  label: 'Git',
+                  status: 'failed',
+                  ok: false,
+                  durationMs: 2,
+                  summary: 'FAIL',
+                  details: ['dirty'],
+                  remediation: [],
+                },
+              ],
+              failureReasons: [],
+              warnings: [],
+            }),
+            runPreflight: async () => makeStubPreflight(),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(failedCheckDoctorRes.ok).toBe(false);
+      expect(failedCheckDoctorRes.failureReasons.join('\n')).toMatch(/doctor|git-worktree/i);
+
+      const hostileCheckSummaryPath = path.join(liveReleaseDir, 'c24c-hostile-doc-summary.md');
+      let repoRootReads = 0;
+      const hostileDocObj = {
+        ok: true,
+        get repoRoot(): string {
+          repoRootReads += 1;
+          if (repoRootReads > 1) {
+            throw new TypeError('doc-repoRoot-second-read-boom');
+          }
+          return REPO_ROOT;
+        },
+        nodeVersion: process.version,
+        platform: process.platform,
+        requireCleanGit: false,
+        checkSmoke: false,
+        smokePort: null,
+        chromePath: null,
+        wallDurationMs: 5,
+        passedCount: 1,
+        warnedCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        checks: [
+          Object.defineProperty(
+            {
+              label: 'Node',
+              status: 'passed',
+              ok: true,
+              durationMs: 1,
+              summary: 'PASS',
+              details: [],
+              remediation: [],
+            },
+            'id',
+            {
+              enumerable: true,
+              get() {
+                throw new TypeError('doc-check-id-boom');
+              },
+            },
+          ),
+        ],
+        failureReasons: [],
+        warnings: [],
+      };
+      const hostileCheckDocRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          doctor: true,
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'c24c-hostile-doc.tar.gz'),
+          summaryOut: hostileCheckSummaryPath,
+          runners: {
+            runDoctor: async () => hostileDocObj as unknown as Awaited<ReturnType<typeof runReleaseDoctor>>,
+            runPreflight: async () => makeStubPreflight(),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(hostileCheckDocRes.ok).toBe(false);
+      expect(hostileCheckDocRes.doctor).toBeNull();
+      expect(fs.existsSync(hostileCheckSummaryPath)).toBe(true);
+
+      // Commit 24c P1 #3: runReleaseCut with throwing getters / has() Proxy traps throws domain Error, never TypeError
+      const throwingRunnersCutOpts = Object.defineProperty({}, 'runners', {
+        enumerable: true,
+        get() {
+          throw new TypeError('cut-runners-boom');
+        },
+      });
+      await expect(
+        (async () => {
+          try {
+            await runReleaseCut(
+              throwingRunnersCutOpts as unknown as RunReleaseCutOptions,
+              REPO_ROOT,
+            );
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        })(),
+      ).rejects.toThrow(/Invalid cut options/i);
+
+      // Commit 24c P2 #5: Stage 3 --max-budget-pct fallback MUST fail closed when manifestSha256 is malformed non-hex!
+      const badShaFallbackRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'c24c-bad-manifest-sha.tar.gz'),
+          maxBudgetPct: 95,
+          runners: {
+            runPreflight: async () => {
+              const stub = makeStubPreflight();
+              return {
+                ...stub,
+                buildSummary: {
+                  ...stub.buildSummary!,
+                  manifestSha256: 'tampered-not-hex',
+                },
+              };
+            },
+            verifyArchive: (opts) => ({
+              ok: true,
+              mode: 'verify',
+              archivePath: opts.archivePath,
+              sha256FilePath: opts.sha256FilePath ?? `${opts.archivePath}.sha256`,
+              archiveBytes: fs.statSync(opts.archivePath).size,
+              archiveSha256: crypto.createHash('sha256').update(fs.readFileSync(opts.archivePath)).digest('hex'),
+              packageName: buildRes.pass1.manifest.packageName,
+              packageVersion: buildRes.pass1.manifest.packageVersion,
+              fileCount: buildRes.pass1.manifest.totals.fileCount + 1,
+              aggregateSha256: buildRes.pass1.manifest.aggregateSha256,
+              budgetsOk: true,
+              durationMs: 1,
+              errors: [],
+            }),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(badShaFallbackRes.ok).toBe(false);
+      expect(badShaFallbackRes.failureReasons.join('\n')).toMatch(/max-budget-pct|manifest/i);
+
+      // Post-C24c Audit Finding #4 (P2): empty string "" or non-string manifestSha256 MUST fail closed (NOT skip check!)
+      for (const badManifestSha of ['', 123 as unknown as string]) {
+        const badEmptyShaRes = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: liveDist,
+            outFile: path.join(liveReleaseDir, `c24c-empty-sha-${typeof badManifestSha}.tar.gz`),
+            maxBudgetPct: 95,
+            runners: {
+              runPreflight: async () => {
+                const stub = makeStubPreflight();
+                return {
+                  ...stub,
+                  buildSummary: {
+                    ...stub.buildSummary!,
+                    manifestSha256: badManifestSha,
+                  },
+                };
+              },
+              verifyArchive: (opts) => ({
+                ok: true,
+                mode: 'verify',
+                archivePath: opts.archivePath,
+                sha256FilePath: opts.sha256FilePath ?? `${opts.archivePath}.sha256`,
+                archiveBytes: fs.statSync(opts.archivePath).size,
+                archiveSha256: crypto.createHash('sha256').update(fs.readFileSync(opts.archivePath)).digest('hex'),
+                packageName: buildRes.pass1.manifest.packageName,
+                packageVersion: buildRes.pass1.manifest.packageVersion,
+                fileCount: buildRes.pass1.manifest.totals.fileCount + 1,
+                aggregateSha256: buildRes.pass1.manifest.aggregateSha256,
+                budgetsOk: true,
+                durationMs: 1,
+                errors: [],
+              }),
+            },
+          },
+          REPO_ROOT,
+        );
+        expect(badEmptyShaRes.ok).toBe(false);
+        expect(badEmptyShaRes.failureReasons.join('\n')).toMatch(/max-budget-pct|manifest/i);
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

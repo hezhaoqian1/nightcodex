@@ -25,6 +25,7 @@ import {
   inspectPngHeaderBuffer,
   verifyReleaseReceipt,
   verifyReleaseReceiptWithManifest,
+  verifyReleaseReceiptWithOptionalManifest,
   type PreVerifiedArchiveHint,
   type ReleaseReceiptVerifyReport,
   type ScreenshotKind,
@@ -1417,26 +1418,46 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     }
     return value;
   };
-  const pkgName = sanitizeMarkdownInline(assertNonEmptyStrField(input.packageName, 'packageName'));
-  const pkgVer = sanitizeMarkdownInline(assertNonEmptyStrField(input.packageVersion, 'packageVersion'));
-  const rawMode: unknown = input.mode;
+  const pkgName = sanitizeMarkdownInline(
+    assertNonEmptyStrField(safeReadProp(rawInput, 'packageName', 'release notes input.packageName'), 'packageName'),
+  );
+  const pkgVer = sanitizeMarkdownInline(
+    assertNonEmptyStrField(safeReadProp(rawInput, 'packageVersion', 'release notes input.packageVersion'), 'packageVersion'),
+  );
+  const rawMode: unknown = safeReadProp(rawInput, 'mode', 'release notes input.mode');
   if (rawMode !== 'fast' && rawMode !== 'full') {
     throw new Error(`Invalid mode "${formatUntrustedValue(rawMode)}" (expected "fast" or "full").`);
   }
   const mode = rawMode;
   const archiveFile = sanitizeMarkdownInline(
-    assertNonEmptyStrField(input.archiveFilename, 'archiveFilename'),
+    assertNonEmptyStrField(
+      safeReadProp(rawInput, 'archiveFilename', 'release notes input.archiveFilename'),
+      'archiveFilename',
+    ),
   );
   const sha256File = sanitizeMarkdownInline(
-    assertNonEmptyStrField(input.sha256Filename, 'sha256Filename'),
+    assertNonEmptyStrField(
+      safeReadProp(rawInput, 'sha256Filename', 'release notes input.sha256Filename'),
+      'sha256Filename',
+    ),
   );
   const aggSha = sanitizeMarkdownInline(
-    assertNonEmptyStrField(input.aggregateSha256, 'aggregateSha256'),
+    assertNonEmptyStrField(
+      safeReadProp(rawInput, 'aggregateSha256', 'release notes input.aggregateSha256'),
+      'aggregateSha256',
+    ),
   );
   const archSha = sanitizeMarkdownInline(
-    assertNonEmptyStrField(input.archiveSha256, 'archiveSha256'),
+    assertNonEmptyStrField(
+      safeReadProp(rawInput, 'archiveSha256', 'release notes input.archiveSha256'),
+      'archiveSha256',
+    ),
   );
-  const rawArchiveBytes: unknown = input.archiveBytes;
+  const rawArchiveBytes: unknown = safeReadProp(
+    rawInput,
+    'archiveBytes',
+    'release notes input.archiveBytes',
+  );
   if (
     typeof rawArchiveBytes !== 'number' ||
     !Number.isSafeInteger(rawArchiveBytes) ||
@@ -1447,7 +1468,11 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     );
   }
   const archiveBytes = rawArchiveBytes;
-  const rawArchiveFileCount: unknown = input.archiveFileCount;
+  const rawArchiveFileCount: unknown = safeReadProp(
+    rawInput,
+    'archiveFileCount',
+    'release notes input.archiveFileCount',
+  );
   if (
     typeof rawArchiveFileCount !== 'number' ||
     !Number.isSafeInteger(rawArchiveFileCount) ||
@@ -1458,7 +1483,11 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     );
   }
   const archiveFileCount = rawArchiveFileCount;
-  const rawBudgetsOk: unknown = input.budgetsOk;
+  const rawBudgetsOk: unknown = safeReadProp(
+    rawInput,
+    'budgetsOk',
+    'release notes input.budgetsOk',
+  );
   if (typeof rawBudgetsOk !== 'boolean') {
     throw new Error(
       `Invalid budgetsOk "${formatUntrustedValue(rawBudgetsOk)}" (expected boolean).`,
@@ -1467,32 +1496,40 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
   const budgetsOk = rawBudgetsOk;
   const archiveKb = formatKbBare(bytesToDecimalKb(archiveBytes));
   let smoke: ReleaseNotesSmokeSummary | null = null;
-  const rawSmoke: unknown = input.smoke;
+  const rawSmoke: unknown = safeReadProp(rawInput, 'smoke', 'release notes input.smoke');
   if (rawSmoke !== undefined && rawSmoke !== null) {
     if (!isPlainObject(rawSmoke)) {
       throw new Error(
         `Invalid smoke summary "${formatUntrustedValue(rawSmoke)}" (expected plain object or null).`,
       );
     }
-    const rawSmokeOk = rawSmoke['ok'];
+    const rawSmokeOk = safeReadProp(rawSmoke, 'ok', 'release notes smoke.ok');
     if (typeof rawSmokeOk !== 'boolean') {
       throw new Error(
         `Invalid smoke.ok "${formatUntrustedValue(rawSmokeOk)}" (expected boolean).`,
       );
     }
-    const rawRootPreviewOk = rawSmoke['rootPreviewOk'];
+    const rawRootPreviewOk = safeReadProp(
+      rawSmoke,
+      'rootPreviewOk',
+      'release notes smoke.rootPreviewOk',
+    );
     if (rawRootPreviewOk !== null && typeof rawRootPreviewOk !== 'boolean') {
       throw new Error(
         `Invalid smoke.rootPreviewOk "${formatUntrustedValue(rawRootPreviewOk)}" (expected boolean or null).`,
       );
     }
-    const rawSubpathOk = rawSmoke['subpathOk'];
+    const rawSubpathOk = safeReadProp(rawSmoke, 'subpathOk', 'release notes smoke.subpathOk');
     if (rawSubpathOk !== null && typeof rawSubpathOk !== 'boolean') {
       throw new Error(
         `Invalid smoke.subpathOk "${formatUntrustedValue(rawSubpathOk)}" (expected boolean or null).`,
       );
     }
-    const rawDevParity = rawSmoke['devParityStatus'];
+    const rawDevParity = safeReadProp(
+      rawSmoke,
+      'devParityStatus',
+      'release notes smoke.devParityStatus',
+    );
     if (
       rawDevParity !== null &&
       rawDevParity !== 'PASS' &&
@@ -1515,17 +1552,23 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
           `Invalid smoke.screenshots[${i}] "${formatUntrustedValue(rawShot)}" (expected plain object).`,
         );
       }
-      const sKind = rawShot['kind'];
+      const sKind = safeReadProp(rawShot, 'kind', `release notes smoke.screenshots[${i}].kind`);
       if (sKind !== 'explore' && sKind !== 'battle' && sKind !== 'final') {
         throw new Error(
           `Invalid smoke.screenshots[${i}].kind "${formatUntrustedValue(sKind)}" (expected "explore", "battle", or "final").`,
         );
       }
-      const sRel = assertNonEmptyStrField(rawShot['relativePath'], `smoke.screenshots[${i}].relativePath`);
-      const sSha = assertNonEmptyStrField(rawShot['sha256'], `smoke.screenshots[${i}].sha256`);
-      const sWidth = rawShot['width'];
-      const sHeight = rawShot['height'];
-      const sBytes = rawShot['bytes'];
+      const sRel = assertNonEmptyStrField(
+        safeReadProp(rawShot, 'relativePath', `release notes smoke.screenshots[${i}].relativePath`),
+        `smoke.screenshots[${i}].relativePath`,
+      );
+      const sSha = assertNonEmptyStrField(
+        safeReadProp(rawShot, 'sha256', `release notes smoke.screenshots[${i}].sha256`),
+        `smoke.screenshots[${i}].sha256`,
+      );
+      const sWidth = safeReadProp(rawShot, 'width', `release notes smoke.screenshots[${i}].width`);
+      const sHeight = safeReadProp(rawShot, 'height', `release notes smoke.screenshots[${i}].height`);
+      const sBytes = safeReadProp(rawShot, 'bytes', `release notes smoke.screenshots[${i}].bytes`);
       if (typeof sWidth !== 'number' || !Number.isSafeInteger(sWidth) || sWidth <= 0) {
         throw new Error(
           `Invalid smoke.screenshots[${i}].width "${formatUntrustedValue(sWidth)}" (expected positive safe integer).`,
@@ -1560,7 +1603,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
   }
 
   let diff: ReleaseNotesDiffSummary | null = null;
-  const rawDiff: unknown = input.diff;
+  const rawDiff: unknown = safeReadProp(rawInput, 'diff', 'release notes input.diff');
   if (rawDiff !== undefined && rawDiff !== null) {
     if (!isPlainObject(rawDiff)) {
       throw new Error(
@@ -1629,25 +1672,29 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
         );
       }
       const headDecimalKb = assertOptionalNullableFiniteNum(
-        value['headDecimalKb'],
+        safeReadProp(value, 'headDecimalKb', `release notes diff.${field}.headDecimalKb`),
         `${field}.headDecimalKb`,
       );
       const limitDecimalKb = assertOptionalNullableFiniteNum(
-        value['limitDecimalKb'],
+        safeReadProp(value, 'limitDecimalKb', `release notes diff.${field}.limitDecimalKb`),
         `${field}.limitDecimalKb`,
       );
       const headroomDecimalKb = assertOptionalNullableFiniteNum(
-        value['headroomDecimalKb'],
+        safeReadProp(value, 'headroomDecimalKb', `release notes diff.${field}.headroomDecimalKb`),
         `${field}.headroomDecimalKb`,
       );
       if (headDecimalKb === null || limitDecimalKb === null || headroomDecimalKb === null) {
         throw new Error(`Invalid diff.${field} (expected finite numeric budget fields).`);
       }
       const utilizationPct = assertOptionalNullableFiniteNum(
-        value['utilizationPct'],
+        safeReadProp(value, 'utilizationPct', `release notes diff.${field}.utilizationPct`),
         `${field}.utilizationPct`,
       );
-      const rawOverBudget = value['overBudget'];
+      const rawOverBudget = safeReadProp(
+        value,
+        'overBudget',
+        `release notes diff.${field}.overBudget`,
+      );
       if (typeof rawOverBudget !== 'boolean') {
         throw new Error(
           `Invalid diff.${field}.overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
@@ -1663,7 +1710,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     };
 
     let validatedBudgets: ReleaseNotesBudgetHeadroomSummary | null = null;
-    const rawBudgets = rawDiff['budgets'];
+    const rawBudgets = safeReadProp(rawDiff, 'budgets', 'release notes diff.budgets');
     if (rawBudgets !== undefined && rawBudgets !== null) {
       if (!isPlainObject(rawBudgets)) {
         throw new Error(
@@ -1671,10 +1718,22 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
         );
       }
       validatedBudgets = {
-        jsRaw: validateBudgetMetric(rawBudgets['jsRaw'], 'budgets.jsRaw'),
-        jsGzip: validateBudgetMetric(rawBudgets['jsGzip'], 'budgets.jsGzip'),
-        cssRaw: validateBudgetMetric(rawBudgets['cssRaw'], 'budgets.cssRaw'),
-        cssGzip: validateBudgetMetric(rawBudgets['cssGzip'], 'budgets.cssGzip'),
+        jsRaw: validateBudgetMetric(
+          safeReadProp(rawBudgets, 'jsRaw', 'release notes diff.budgets.jsRaw'),
+          'budgets.jsRaw',
+        ),
+        jsGzip: validateBudgetMetric(
+          safeReadProp(rawBudgets, 'jsGzip', 'release notes diff.budgets.jsGzip'),
+          'budgets.jsGzip',
+        ),
+        cssRaw: validateBudgetMetric(
+          safeReadProp(rawBudgets, 'cssRaw', 'release notes diff.budgets.cssRaw'),
+          'budgets.cssRaw',
+        ),
+        cssGzip: validateBudgetMetric(
+          safeReadProp(rawBudgets, 'cssGzip', 'release notes diff.budgets.cssGzip'),
+          'budgets.cssGzip',
+        ),
       };
     }
 
@@ -1690,8 +1749,11 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
             `Invalid diff.chunkDiffs[${i}] "${formatUntrustedValue(entry)}" (expected plain object).`,
           );
         }
-        const chunkName = assertNonEmptyStrField(entry['chunkName'], `diff.chunkDiffs[${i}].chunkName`);
-        const status = entry['status'];
+        const chunkName = assertNonEmptyStrField(
+          safeReadProp(entry, 'chunkName', `release notes diff.chunkDiffs[${i}].chunkName`),
+          `diff.chunkDiffs[${i}].chunkName`,
+        );
+        const status = safeReadProp(entry, 'status', `release notes diff.chunkDiffs[${i}].status`);
         if (typeof status !== 'string' || !VALID_CHUNK_DIFF_STATUSES.has(status)) {
           throw new Error(
             `Invalid diff.chunkDiffs[${i}].status "${formatUntrustedValue(status)}" (expected valid chunk diff status).`,
@@ -1703,7 +1765,11 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
           }
           return v;
         };
-        const rawChunkOverBudget = entry['overBudget'];
+        const rawChunkOverBudget = safeReadProp(
+          entry,
+          'overBudget',
+          `release notes diff.chunkDiffs[${i}].overBudget`,
+        );
         if (typeof rawChunkOverBudget !== 'boolean') {
           throw new Error(
             `Invalid diff.chunkDiffs[${i}].overBudget "${formatUntrustedValue(rawChunkOverBudget)}" (expected boolean).`,
@@ -1712,12 +1778,30 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
         chunksOut.push({
           chunkName,
           status: status as ReleaseNotesChunkDiffStatus,
-          baseRawKb: requireFinite(entry['baseRawKb'], 'baseRawKb'),
-          headRawKb: requireFinite(entry['headRawKb'], 'headRawKb'),
-          deltaRawKb: requireFinite(entry['deltaRawKb'], 'deltaRawKb'),
-          deltaGzipKb: requireFinite(entry['deltaGzipKb'], 'deltaGzipKb'),
-          rawHeadroomKb: requireFinite(entry['rawHeadroomKb'], 'rawHeadroomKb'),
-          gzipHeadroomKb: requireFinite(entry['gzipHeadroomKb'], 'gzipHeadroomKb'),
+          baseRawKb: requireFinite(
+            safeReadProp(entry, 'baseRawKb', `release notes diff.chunkDiffs[${i}].baseRawKb`),
+            'baseRawKb',
+          ),
+          headRawKb: requireFinite(
+            safeReadProp(entry, 'headRawKb', `release notes diff.chunkDiffs[${i}].headRawKb`),
+            'headRawKb',
+          ),
+          deltaRawKb: requireFinite(
+            safeReadProp(entry, 'deltaRawKb', `release notes diff.chunkDiffs[${i}].deltaRawKb`),
+            'deltaRawKb',
+          ),
+          deltaGzipKb: requireFinite(
+            safeReadProp(entry, 'deltaGzipKb', `release notes diff.chunkDiffs[${i}].deltaGzipKb`),
+            'deltaGzipKb',
+          ),
+          rawHeadroomKb: requireFinite(
+            safeReadProp(entry, 'rawHeadroomKb', `release notes diff.chunkDiffs[${i}].rawHeadroomKb`),
+            'rawHeadroomKb',
+          ),
+          gzipHeadroomKb: requireFinite(
+            safeReadProp(entry, 'gzipHeadroomKb', `release notes diff.chunkDiffs[${i}].gzipHeadroomKb`),
+            'gzipHeadroomKb',
+          ),
           overBudget: rawChunkOverBudget,
         });
       }
@@ -1725,7 +1809,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     }
 
     const validatedTruncatedChunkDiffCount = assertOptionalNullableNonNegInt(
-      rawDiff['truncatedChunkDiffCount'],
+      safeReadProp(rawDiff, 'truncatedChunkDiffCount', 'release notes diff.truncatedChunkDiffCount'),
       'truncatedChunkDiffCount',
     );
 
@@ -1741,73 +1825,81 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
             `Invalid diff.gates[${i}] "${formatUntrustedValue(entry)}" (expected plain object).`,
           );
         }
-        const id = assertNonEmptyStrField(entry['id'], `diff.gates[${i}].id`);
-        const rawGateOk = entry['ok'];
+        const id = assertNonEmptyStrField(
+          safeReadProp(entry, 'id', `release notes diff.gates[${i}].id`),
+          `diff.gates[${i}].id`,
+        );
+        const rawGateOk = safeReadProp(entry, 'ok', `release notes diff.gates[${i}].ok`);
         if (typeof rawGateOk !== 'boolean') {
           throw new Error(
             `Invalid diff.gates[${i}].ok "${formatUntrustedValue(rawGateOk)}" (expected boolean).`,
           );
         }
-        const message = assertNonEmptyStrField(entry['message'], `diff.gates[${i}].message`);
+        const message = assertNonEmptyStrField(
+          safeReadProp(entry, 'message', `release notes diff.gates[${i}].message`),
+          `diff.gates[${i}].message`,
+        );
         gatesOut.push({ id, ok: rawGateOk, message });
       }
       validatedGates = gatesOut;
     }
 
+    const readDiffProp = (key: string): unknown =>
+      safeReadProp(rawDiff, key, `release notes diff.${key}`);
     const headAggregateSha256 = assertNonEmptyStrField(
-      rawDiff['headAggregateSha256'],
+      readDiffProp('headAggregateSha256'),
       'diff.headAggregateSha256',
     );
     diff = {
-      basePackageName: assertNullableNonEmptyStr(rawDiff['basePackageName'], 'basePackageName'),
+      basePackageName: assertNullableNonEmptyStr(readDiffProp('basePackageName'), 'basePackageName'),
       basePackageVersion: assertNullableNonEmptyStr(
-        rawDiff['basePackageVersion'],
+        readDiffProp('basePackageVersion'),
         'basePackageVersion',
       ),
       baseAggregateSha256: assertNullableNonEmptyStr(
-        rawDiff['baseAggregateSha256'],
+        readDiffProp('baseAggregateSha256'),
         'baseAggregateSha256',
       ),
       headAggregateSha256,
-      jsRawBaseKb: assertNullableFiniteNum(rawDiff['jsRawBaseKb'], 'jsRawBaseKb'),
-      jsRawHeadKb: assertNullableFiniteNum(rawDiff['jsRawHeadKb'], 'jsRawHeadKb'),
-      jsRawDeltaKb: assertNullableFiniteNum(rawDiff['jsRawDeltaKb'], 'jsRawDeltaKb'),
-      jsGzipBaseKb: assertNullableFiniteNum(rawDiff['jsGzipBaseKb'], 'jsGzipBaseKb'),
-      jsGzipHeadKb: assertNullableFiniteNum(rawDiff['jsGzipHeadKb'], 'jsGzipHeadKb'),
-      jsGzipDeltaKb: assertNullableFiniteNum(rawDiff['jsGzipDeltaKb'], 'jsGzipDeltaKb'),
-      addedChunks: assertNullableNonNegInt(rawDiff['addedChunks'], 'addedChunks'),
-      removedChunks: assertNullableNonNegInt(rawDiff['removedChunks'], 'removedChunks'),
-      regressedChunks: assertNullableNonNegInt(rawDiff['regressedChunks'], 'regressedChunks'),
-      improvedChunks: assertNullableNonNegInt(rawDiff['improvedChunks'], 'improvedChunks'),
-      unchangedChunks: assertNullableNonNegInt(rawDiff['unchangedChunks'], 'unchangedChunks'),
+      jsRawBaseKb: assertNullableFiniteNum(readDiffProp('jsRawBaseKb'), 'jsRawBaseKb'),
+      jsRawHeadKb: assertNullableFiniteNum(readDiffProp('jsRawHeadKb'), 'jsRawHeadKb'),
+      jsRawDeltaKb: assertNullableFiniteNum(readDiffProp('jsRawDeltaKb'), 'jsRawDeltaKb'),
+      jsGzipBaseKb: assertNullableFiniteNum(readDiffProp('jsGzipBaseKb'), 'jsGzipBaseKb'),
+      jsGzipHeadKb: assertNullableFiniteNum(readDiffProp('jsGzipHeadKb'), 'jsGzipHeadKb'),
+      jsGzipDeltaKb: assertNullableFiniteNum(readDiffProp('jsGzipDeltaKb'), 'jsGzipDeltaKb'),
+      addedChunks: assertNullableNonNegInt(readDiffProp('addedChunks'), 'addedChunks'),
+      removedChunks: assertNullableNonNegInt(readDiffProp('removedChunks'), 'removedChunks'),
+      regressedChunks: assertNullableNonNegInt(readDiffProp('regressedChunks'), 'regressedChunks'),
+      improvedChunks: assertNullableNonNegInt(readDiffProp('improvedChunks'), 'improvedChunks'),
+      unchangedChunks: assertNullableNonNegInt(readDiffProp('unchangedChunks'), 'unchangedChunks'),
       overBudgetChunks: assertOptionalNullableNonNegInt(
-        rawDiff['overBudgetChunks'],
+        readDiffProp('overBudgetChunks'),
         'overBudgetChunks',
       ),
-      totalRawBaseKb: assertOptionalNullableFiniteNum(rawDiff['totalRawBaseKb'], 'totalRawBaseKb'),
-      totalRawHeadKb: assertOptionalNullableFiniteNum(rawDiff['totalRawHeadKb'], 'totalRawHeadKb'),
+      totalRawBaseKb: assertOptionalNullableFiniteNum(readDiffProp('totalRawBaseKb'), 'totalRawBaseKb'),
+      totalRawHeadKb: assertOptionalNullableFiniteNum(readDiffProp('totalRawHeadKb'), 'totalRawHeadKb'),
       totalRawDeltaKb: assertOptionalNullableFiniteNum(
-        rawDiff['totalRawDeltaKb'],
+        readDiffProp('totalRawDeltaKb'),
         'totalRawDeltaKb',
       ),
       totalGzipBaseKb: assertOptionalNullableFiniteNum(
-        rawDiff['totalGzipBaseKb'],
+        readDiffProp('totalGzipBaseKb'),
         'totalGzipBaseKb',
       ),
       totalGzipHeadKb: assertOptionalNullableFiniteNum(
-        rawDiff['totalGzipHeadKb'],
+        readDiffProp('totalGzipHeadKb'),
         'totalGzipHeadKb',
       ),
       totalGzipDeltaKb: assertOptionalNullableFiniteNum(
-        rawDiff['totalGzipDeltaKb'],
+        readDiffProp('totalGzipDeltaKb'),
         'totalGzipDeltaKb',
       ),
-      cssRawBaseKb: assertOptionalNullableFiniteNum(rawDiff['cssRawBaseKb'], 'cssRawBaseKb'),
-      cssRawHeadKb: assertOptionalNullableFiniteNum(rawDiff['cssRawHeadKb'], 'cssRawHeadKb'),
-      cssRawDeltaKb: assertOptionalNullableFiniteNum(rawDiff['cssRawDeltaKb'], 'cssRawDeltaKb'),
-      cssGzipBaseKb: assertOptionalNullableFiniteNum(rawDiff['cssGzipBaseKb'], 'cssGzipBaseKb'),
-      cssGzipHeadKb: assertOptionalNullableFiniteNum(rawDiff['cssGzipHeadKb'], 'cssGzipHeadKb'),
-      cssGzipDeltaKb: assertOptionalNullableFiniteNum(rawDiff['cssGzipDeltaKb'], 'cssGzipDeltaKb'),
+      cssRawBaseKb: assertOptionalNullableFiniteNum(readDiffProp('cssRawBaseKb'), 'cssRawBaseKb'),
+      cssRawHeadKb: assertOptionalNullableFiniteNum(readDiffProp('cssRawHeadKb'), 'cssRawHeadKb'),
+      cssRawDeltaKb: assertOptionalNullableFiniteNum(readDiffProp('cssRawDeltaKb'), 'cssRawDeltaKb'),
+      cssGzipBaseKb: assertOptionalNullableFiniteNum(readDiffProp('cssGzipBaseKb'), 'cssGzipBaseKb'),
+      cssGzipHeadKb: assertOptionalNullableFiniteNum(readDiffProp('cssGzipHeadKb'), 'cssGzipHeadKb'),
+      cssGzipDeltaKb: assertOptionalNullableFiniteNum(readDiffProp('cssGzipDeltaKb'), 'cssGzipDeltaKb'),
       budgets: validatedBudgets,
       chunkDiffs: validatedChunkDiffs,
       truncatedChunkDiffCount: validatedTruncatedChunkDiffCount,
@@ -3562,10 +3654,22 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
       `Invalid bundle options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const rawForceInput: unknown = options.force;
-  const rawRequireFullInput: unknown = options.requireFull;
-  const rawRequireSmokeInput: unknown = options.requireSmoke;
-  const rawRequireScreenshotsInput: unknown = options.requireScreenshots;
+  const rawForceInput: unknown = safeReadProp(rawOptions, 'force', 'bundle options.force');
+  const rawRequireFullInput: unknown = safeReadProp(
+    rawOptions,
+    'requireFull',
+    'bundle options.requireFull',
+  );
+  const rawRequireSmokeInput: unknown = safeReadProp(
+    rawOptions,
+    'requireSmoke',
+    'bundle options.requireSmoke',
+  );
+  const rawRequireScreenshotsInput: unknown = safeReadProp(
+    rawOptions,
+    'requireScreenshots',
+    'bundle options.requireScreenshots',
+  );
   const rawForce: unknown = rawForceInput !== undefined ? rawForceInput : false;
   const rawRequireFull: unknown = rawRequireFullInput !== undefined ? rawRequireFullInput : false;
   const rawRequireSmoke: unknown = rawRequireSmokeInput !== undefined ? rawRequireSmokeInput : false;
@@ -3593,9 +3697,21 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   const requireFull = rawRequireFull;
   const requireSmoke = rawRequireSmoke;
   const requireScreenshots = rawRequireScreenshots;
-  const rawMaxReceiptBytesOpt: unknown = options.maxReceiptBytes;
-  const rawMaxArchiveUncompressedBytesOpt: unknown = options.maxArchiveUncompressedBytes;
-  const rawPreVerifiedArchiveOpt = options.preVerifiedArchive;
+  const rawMaxReceiptBytesOpt: unknown = safeReadProp(
+    rawOptions,
+    'maxReceiptBytes',
+    'bundle options.maxReceiptBytes',
+  );
+  const rawMaxArchiveUncompressedBytesOpt: unknown = safeReadProp(
+    rawOptions,
+    'maxArchiveUncompressedBytes',
+    'bundle options.maxArchiveUncompressedBytes',
+  );
+  const rawPreVerifiedArchiveOpt = safeReadProp(
+    rawOptions,
+    'preVerifiedArchive',
+    'bundle options.preVerifiedArchive',
+  ) as PreVerifiedArchiveHint | undefined;
   const maxReceiptBytes =
     rawMaxReceiptBytesOpt !== undefined ? rawMaxReceiptBytesOpt : MAX_RECEIPT_FILE_BYTES;
   if (
@@ -3622,7 +3738,7 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     }
     validatedMaxArchiveUncompressedBytesOpt = rawMaxArchiveUncompressedBytesOpt;
   }
-  const rawRepoRootInput: unknown = options.repoRoot;
+  const rawRepoRootInput: unknown = safeReadProp(rawOptions, 'repoRoot', 'bundle options.repoRoot');
   const rawRepoRoot: unknown = rawRepoRootInput !== undefined ? rawRepoRootInput : REPO_ROOT;
   if (!isCleanNonEmptyString(rawRepoRoot)) {
     throw new Error(
@@ -3639,20 +3755,28 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   }
 
   // Step 1: Validate CLI/API paths & --out-dir upfront BEFORE touching filesystem.
-  const rawReceiptPath: unknown = options.receiptPath;
+  const rawReceiptPath: unknown = safeReadProp(
+    rawOptions,
+    'receiptPath',
+    'bundle options.receiptPath',
+  );
   if (!isCleanNonEmptyString(rawReceiptPath)) {
     throw new Error('Receipt path must be a non-empty valid ".json" file path.');
   }
   assertRawFileNotDirPath(rawReceiptPath, 'receipt path');
   assertValidWindowsPath(rawReceiptPath, rawReceiptPath, 'receipt path');
 
-  const rawOutDir: unknown = options.outDir;
+  const rawOutDir: unknown = safeReadProp(rawOptions, 'outDir', 'bundle options.outDir');
   if (!isCleanNonEmptyString(rawOutDir)) {
     throw new Error('Output directory (--out-dir) must be a non-empty valid path.');
   }
   assertValidWindowsPath(rawOutDir, rawOutDir, '--out-dir');
 
-  const rawSourceBundleDir: unknown = options.sourceBundleDir;
+  const rawSourceBundleDir: unknown = safeReadProp(
+    rawOptions,
+    'sourceBundleDir',
+    'bundle options.sourceBundleDir',
+  );
   if (rawSourceBundleDir !== undefined && rawSourceBundleDir !== null) {
     if (!isCleanNonEmptyString(rawSourceBundleDir)) {
       throw new Error('Option --source-bundle-dir must be a non-empty valid directory path.');
@@ -3664,7 +3788,11 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     );
   }
 
-  const rawScreenshotsDir: unknown = options.screenshotsDir;
+  const rawScreenshotsDir: unknown = safeReadProp(
+    rawOptions,
+    'screenshotsDir',
+    'bundle options.screenshotsDir',
+  );
   if (rawScreenshotsDir !== undefined && rawScreenshotsDir !== null) {
     if (!isCleanNonEmptyString(rawScreenshotsDir)) {
       throw new Error('Option --screenshots-dir must be a non-empty valid directory path.');
@@ -3726,23 +3854,24 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   }
 
   // Step 2: Fail-closed source verification BEFORE creating or touching --out-dir.
-  const sourceVerification = verifyReleaseReceipt({
-    receiptPath: resolvedReceiptInput,
-    bundleDir: resolvedSrcBundle,
-    screenshotsDir: resolvedShots,
-    requireFull,
-    requireSmoke,
-    requireScreenshots,
-    ...(validatedMaxReceiptBytesOpt !== undefined
-      ? { maxReceiptBytes: validatedMaxReceiptBytesOpt }
-      : {}),
-    ...(validatedMaxArchiveUncompressedBytesOpt !== undefined
-      ? { maxArchiveUncompressedBytes: validatedMaxArchiveUncompressedBytesOpt }
-      : {}),
-    ...(rawPreVerifiedArchiveOpt !== undefined
-      ? { preVerifiedArchive: rawPreVerifiedArchiveOpt }
-      : {}),
-  });
+  const { report: sourceVerification, verifiedArchiveManifest: sourceArchiveManifest } =
+    verifyReleaseReceiptWithOptionalManifest({
+      receiptPath: resolvedReceiptInput,
+      bundleDir: resolvedSrcBundle,
+      screenshotsDir: resolvedShots,
+      requireFull,
+      requireSmoke,
+      requireScreenshots,
+      ...(validatedMaxReceiptBytesOpt !== undefined
+        ? { maxReceiptBytes: validatedMaxReceiptBytesOpt }
+        : {}),
+      ...(validatedMaxArchiveUncompressedBytesOpt !== undefined
+        ? { maxArchiveUncompressedBytes: validatedMaxArchiveUncompressedBytesOpt }
+        : {}),
+      ...(rawPreVerifiedArchiveOpt !== undefined
+        ? { preVerifiedArchive: rawPreVerifiedArchiveOpt }
+        : {}),
+    });
 
   if (!sourceVerification.ok) {
     const detail =
@@ -4150,6 +4279,7 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
         archiveVerify,
         verifiedMaxUncompressedBytes:
           validatedMaxArchiveUncompressedBytesOpt ?? DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+        ...(sourceArchiveManifest !== null ? { verifiedManifest: sourceArchiveManifest } : {}),
       },
     });
     if (!stagedVerification.ok) {

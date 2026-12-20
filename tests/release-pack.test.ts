@@ -3470,5 +3470,77 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         }
       }).toThrow(/Invalid release pack report/i);
     }
+
+    // Commit 24c P1 #3: buildDeterministicTarGz & packReleaseArchive guard MAX_SAFE_INTEGER Proxies & throwing getters (zero raw TypeError)
+    const hugeTarEntries = new Proxy([], {
+      has(t, p) {
+        if (p === '0') return true;
+        return Reflect.has(t, p);
+      },
+      get(t, p) {
+        if (p === 'length') return Number.MAX_SAFE_INTEGER;
+        if (p === '0') throw new TypeError('pack-tar-elem-before-length-bound');
+        return Reflect.get(t, p);
+      },
+    });
+    expect(() => {
+      try {
+        buildDeterministicTarGz(hugeTarEntries as unknown as TarInputEntry[]);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid archive entries/i);
+
+    const throwingPackOpts = Object.defineProperty({}, 'distDir', {
+      enumerable: true,
+      get() {
+        throw new TypeError('pack-opts-distdir-boom');
+      },
+    });
+    expect(() => {
+      try {
+        packReleaseArchive(throwingPackOpts as unknown as Parameters<typeof packReleaseArchive>[0]);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid pack options/i);
+
+    // Post-C24c Audit Finding #2 (P1): buildDeterministicTarGz & parseAndValidateDeterministicTarGz guard getPrototypeOf/revoked/Buffer Proxies
+    const protoThrowingBuf = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new TypeError('pack-proto-boom');
+        },
+      },
+    );
+    const revokedPackBuf = Proxy.revocable({}, {});
+    revokedPackBuf.revoke();
+    const proxiedPackBuf = new Proxy(Buffer.alloc(32), {});
+    for (const badBuf of [protoThrowingBuf, revokedPackBuf.proxy, proxiedPackBuf]) {
+      expect(() => {
+        try {
+          buildDeterministicTarGz([{ path: 'index.html', content: badBuf as unknown as Buffer }]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid archive entry/i);
+
+      expect(() => {
+        try {
+          parseAndValidateDeterministicTarGz(badBuf as unknown as Buffer);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid gzip archive buffer/i);
+    }
   });
 });

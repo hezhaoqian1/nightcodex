@@ -4069,6 +4069,95 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
           maxReceiptBytes: 2048,
         }),
       ).toThrow(/RELEASE_NOTES\.md.*2048|size.*bounds|exceeds/i);
+
+      // Commit 24c P1 #3: validateBuildManifest, diffReleaseManifests, and runReleaseDiff guard MAX_SAFE_INTEGER Proxies & throwing getters/has() traps
+      const hugeLenProxy24c = new Proxy([], {
+        has(t, p) {
+          if (p === '0') return true;
+          return Reflect.has(t, p);
+        },
+        get(t, p) {
+          if (p === 'length') return Number.MAX_SAFE_INTEGER;
+          if (p === '0') throw new TypeError('diff-elem-read-before-length-bound');
+          return Reflect.get(t, p);
+        },
+      });
+      const validManifest24c = loadManifestFromReleaseInput(validHandoff.bundleDir).manifest;
+      for (const badManifest of [
+        { ...validManifest24c, files: hugeLenProxy24c },
+        { ...validManifest24c, entry: { ...validManifest24c.entry, scripts: hugeLenProxy24c } },
+        Object.defineProperty({ ...validManifest24c }, 'schemaVersion', {
+          enumerable: true,
+          get() {
+            throw new TypeError('diff-manifest-getter-boom');
+          },
+        }),
+      ]) {
+        expect(() => {
+          try {
+            validateBuildManifest(badManifest);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid|build-manifest/i);
+      }
+
+      const throwingDiffOpts = new Proxy(
+        {},
+        {
+          has() {
+            throw new TypeError('diff-opts-has-boom');
+          },
+          get() {
+            throw new TypeError('diff-opts-get-boom');
+          },
+        },
+      );
+      expect(() => {
+        try {
+          diffReleaseManifests(
+            validManifest24c,
+            validManifest24c,
+            throwingDiffOpts as unknown as Parameters<typeof diffReleaseManifests>[2],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid diff options/i);
+
+      expect(() => {
+        try {
+          runReleaseDiff(throwingDiffOpts as unknown as Parameters<typeof runReleaseDiff>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release diff options/i);
+
+      // Post-C24c Audit Finding #5 (P2): loadManifestFromReleaseInput guards throwing option getters
+      const throwingLoadOpts = Object.defineProperty({}, 'maxManifestBytes', {
+        enumerable: true,
+        get() {
+          throw new TypeError('load-opts-boom');
+        },
+      });
+      expect(() => {
+        try {
+          loadManifestFromReleaseInput(
+            validHandoff.bundleDir,
+            throwingLoadOpts as unknown as Parameters<typeof loadManifestFromReleaseInput>[1],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid load options/i);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

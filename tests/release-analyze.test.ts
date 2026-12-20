@@ -1237,4 +1237,15 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
       gzipSpy.mockRestore();
     }
   });
+
+  it('Commit 24c P2 #4: round2 does not overflow finite 1e308 buildDurationMs to Infinity', () => {
+    const base = makeSyntheticSnapshot();
+    const extremeRep = analyzeRolldownSnapshot({
+      ...base,
+      buildDurationMs: 1e308,
+    });
+    expect(Number.isFinite(extremeRep.buildDurationMs)).toBe(true);
+    expect(extremeRep.buildDurationMs).toBe(1e308);
+    expect(formatAnalyzeHumanReport(extremeRep)).not.toContain('n/a ms');
+  });
 });

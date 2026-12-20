@@ -45,6 +45,7 @@ import {
   verifyReleaseArchive,
   type ReleasePackReport,
   type ReleaseVerifyReport,
+  type VerifiedArchiveManifestInfo,
 } from './pack';
 import {
   runReleasePreflight,
@@ -1717,22 +1718,47 @@ export async function runReleaseCut(
   const validatedSignal = assertOptionalAbortSignal(signal);
   const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
   let runners: ReleaseCutRunners = {};
-  const rawRunnersOpt: unknown = 'runners' in options ? options.runners : undefined;
+  const rawRunnersOpt: unknown = safeReadProp(rawOptions, 'runners', 'cut options.runners');
   if (rawRunnersOpt !== undefined) {
     if (!isPlainObject(rawRunnersOpt)) {
       throw new Error(
         `Invalid runners option "${formatUntrustedValue(rawRunnersOpt)}" (expected plain object).`,
       );
     }
-    const r = rawRunnersOpt as ReleaseCutRunners;
-    const runDoctor = r.runDoctor;
-    const runPreflight = r.runPreflight;
-    const packArchive = r.packArchive;
-    const verifyArchive = r.verifyArchive;
-    const runDiff = r.runDiff;
-    const runSmoke = r.runSmoke;
-    const verifyReceiptRunner = r.verifyReceipt;
-    const bundleArtifacts = r.bundleArtifacts;
+    const runDoctor = safeReadProp(rawRunnersOpt, 'runDoctor', 'cut options.runners.runDoctor') as
+      | ReleaseCutRunners['runDoctor']
+      | undefined;
+    const runPreflight = safeReadProp(
+      rawRunnersOpt,
+      'runPreflight',
+      'cut options.runners.runPreflight',
+    ) as ReleaseCutRunners['runPreflight'] | undefined;
+    const packArchive = safeReadProp(
+      rawRunnersOpt,
+      'packArchive',
+      'cut options.runners.packArchive',
+    ) as ReleaseCutRunners['packArchive'] | undefined;
+    const verifyArchive = safeReadProp(
+      rawRunnersOpt,
+      'verifyArchive',
+      'cut options.runners.verifyArchive',
+    ) as ReleaseCutRunners['verifyArchive'] | undefined;
+    const runDiff = safeReadProp(rawRunnersOpt, 'runDiff', 'cut options.runners.runDiff') as
+      | ReleaseCutRunners['runDiff']
+      | undefined;
+    const runSmoke = safeReadProp(rawRunnersOpt, 'runSmoke', 'cut options.runners.runSmoke') as
+      | ReleaseCutRunners['runSmoke']
+      | undefined;
+    const verifyReceiptRunner = safeReadProp(
+      rawRunnersOpt,
+      'verifyReceipt',
+      'cut options.runners.verifyReceipt',
+    ) as ReleaseCutRunners['verifyReceipt'] | undefined;
+    const bundleArtifacts = safeReadProp(
+      rawRunnersOpt,
+      'bundleArtifacts',
+      'cut options.runners.bundleArtifacts',
+    ) as ReleaseCutRunners['bundleArtifacts'] | undefined;
     runners = {
       ...(runDoctor !== undefined ? { runDoctor } : {}),
       ...(runPreflight !== undefined ? { runPreflight } : {}),
@@ -1745,13 +1771,13 @@ export async function runReleaseCut(
     };
   }
 
-  const rawModeInput: unknown = options.mode;
+  const rawModeInput: unknown = safeReadProp(rawOptions, 'mode', 'cut options.mode');
   const mode = rawModeInput !== undefined ? rawModeInput : 'full';
   if (mode !== 'fast' && mode !== 'full') {
     throw new Error(`Invalid cut mode "${formatUntrustedValue(mode)}" (expected "fast" or "full").`);
   }
 
-  const rawDoctorInput: unknown = options.doctor;
+  const rawDoctorInput: unknown = safeReadProp(rawOptions, 'doctor', 'cut options.doctor');
   const rawDoctor: unknown = rawDoctorInput !== undefined ? rawDoctorInput : false;
   if (typeof rawDoctor !== 'boolean') {
     throw new Error(
@@ -1760,7 +1786,11 @@ export async function runReleaseCut(
   }
   const doctor = rawDoctor;
 
-  const rawRequireCleanGitInput: unknown = options.requireCleanGit;
+  const rawRequireCleanGitInput: unknown = safeReadProp(
+    rawOptions,
+    'requireCleanGit',
+    'cut options.requireCleanGit',
+  );
   const rawRequireCleanGit: unknown =
     rawRequireCleanGitInput !== undefined ? rawRequireCleanGitInput : false;
   if (typeof rawRequireCleanGit !== 'boolean') {
@@ -1773,19 +1803,27 @@ export async function runReleaseCut(
     throw new Error('Option --require-clean-git requires --doctor.');
   }
 
-  const rawMaxBudgetPctInput: unknown = options.maxBudgetPct;
+  const rawMaxBudgetPctInput: unknown = safeReadProp(
+    rawOptions,
+    'maxBudgetPct',
+    'cut options.maxBudgetPct',
+  );
   const maxBudgetPct =
     rawMaxBudgetPctInput !== undefined && rawMaxBudgetPctInput !== null
       ? parseMaxBudgetPct(rawMaxBudgetPctInput, '--max-budget-pct', false)
       : null;
 
-  const rawTestWorkersInput: unknown = options.testWorkers;
+  const rawTestWorkersInput: unknown = safeReadProp(
+    rawOptions,
+    'testWorkers',
+    'cut options.testWorkers',
+  );
   const testWorkers = rawTestWorkersInput !== undefined ? rawTestWorkersInput : 2;
   if (testWorkers !== 1 && testWorkers !== 2) {
     throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
 
-  const rawOutDir: unknown = options.outDir;
+  const rawOutDir: unknown = safeReadProp(rawOptions, 'outDir', 'cut options.outDir');
   if (
     rawOutDir !== undefined &&
     (typeof rawOutDir !== 'string' ||
@@ -1805,8 +1843,14 @@ export async function runReleaseCut(
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
   const canonicalOutDir = resolveCanonicalThroughExistingAncestor(safeOutDir);
 
-  const rawReleaseDir = options.releaseDir ?? null;
-  const rawOutFile = options.outFile ?? null;
+  const rawReleaseDirVal: unknown = safeReadProp(
+    rawOptions,
+    'releaseDir',
+    'cut options.releaseDir',
+  );
+  const rawReleaseDir = rawReleaseDirVal !== undefined ? rawReleaseDirVal : null;
+  const rawOutFileVal: unknown = safeReadProp(rawOptions, 'outFile', 'cut options.outFile');
+  const rawOutFile = rawOutFileVal !== undefined ? rawOutFileVal : null;
   if (rawReleaseDir !== null && rawOutFile !== null) {
     throw new Error('Options --release-dir and --out are mutually exclusive.');
   }
@@ -1904,8 +1948,13 @@ export async function runReleaseCut(
     }
   }
 
-  const rawDiffBase = options.diffBase ?? null;
-  const rawFailOnBudgetInput: unknown = options.failOnBudget;
+  const rawDiffBaseVal: unknown = safeReadProp(rawOptions, 'diffBase', 'cut options.diffBase');
+  const rawDiffBase = rawDiffBaseVal !== undefined ? rawDiffBaseVal : null;
+  const rawFailOnBudgetInput: unknown = safeReadProp(
+    rawOptions,
+    'failOnBudget',
+    'cut options.failOnBudget',
+  );
   const rawFailOnBudget: unknown =
     rawFailOnBudgetInput !== undefined ? rawFailOnBudgetInput : false;
   if (typeof rawFailOnBudget !== 'boolean') {
@@ -1914,8 +1963,18 @@ export async function runReleaseCut(
     );
   }
   const failOnBudget = rawFailOnBudget;
-  const rawMaxJsRawDeltaKb = options.maxJsRawDeltaKb ?? null;
-  const rawMaxJsGzipDeltaKb = options.maxJsGzipDeltaKb ?? null;
+  const rawMaxJsRawDeltaKbVal: unknown = safeReadProp(
+    rawOptions,
+    'maxJsRawDeltaKb',
+    'cut options.maxJsRawDeltaKb',
+  );
+  const rawMaxJsRawDeltaKb = rawMaxJsRawDeltaKbVal !== undefined ? rawMaxJsRawDeltaKbVal : null;
+  const rawMaxJsGzipDeltaKbVal: unknown = safeReadProp(
+    rawOptions,
+    'maxJsGzipDeltaKb',
+    'cut options.maxJsGzipDeltaKb',
+  );
+  const rawMaxJsGzipDeltaKb = rawMaxJsGzipDeltaKbVal !== undefined ? rawMaxJsGzipDeltaKbVal : null;
 
   let maxJsRawDeltaKb: number | null = null;
   if (rawMaxJsRawDeltaKb !== null) {
@@ -2038,7 +2097,7 @@ export async function runReleaseCut(
     }
   }
 
-  const rawSmokeInput: unknown = options.smoke;
+  const rawSmokeInput: unknown = safeReadProp(rawOptions, 'smoke', 'cut options.smoke');
   const rawSmoke: unknown = rawSmokeInput !== undefined ? rawSmokeInput : false;
   if (typeof rawSmoke !== 'boolean') {
     throw new Error(
@@ -2046,18 +2105,36 @@ export async function runReleaseCut(
     );
   }
   const smoke = rawSmoke;
-  const rawSmokePortInput: unknown = options.smokePort;
+  const rawSmokePortInput: unknown = safeReadProp(rawOptions, 'smokePort', 'cut options.smokePort');
   const smokePort = rawSmokePortInput !== undefined ? rawSmokePortInput : DEFAULT_CUT_SMOKE_PORT;
-  const rawSmokeSeedInput: unknown = options.smokeSeed;
+  const rawSmokeSeedInput: unknown = safeReadProp(rawOptions, 'smokeSeed', 'cut options.smokeSeed');
   const smokeSeed = rawSmokeSeedInput !== undefined ? rawSmokeSeedInput : DEFAULT_CUT_SMOKE_SEED;
-  const rawSmokeFloorsInput: unknown = options.smokeFloors;
+  const rawSmokeFloorsInput: unknown = safeReadProp(
+    rawOptions,
+    'smokeFloors',
+    'cut options.smokeFloors',
+  );
   const smokeFloors =
     rawSmokeFloorsInput !== undefined ? rawSmokeFloorsInput : DEFAULT_CUT_SMOKE_FLOORS;
-  const rawSmokeSubpathInput: unknown = options.smokeSubpath;
+  const rawSmokeSubpathInput: unknown = safeReadProp(
+    rawOptions,
+    'smokeSubpath',
+    'cut options.smokeSubpath',
+  );
   const smokeSubpath =
     rawSmokeSubpathInput !== undefined ? rawSmokeSubpathInput : DEFAULT_CUT_SMOKE_SUBPATH;
-  const rawSmokeScreenshotsDir = options.smokeScreenshotsDir ?? null;
-  const rawSkipDevParityInput: unknown = options.skipDevParity;
+  const rawSmokeScreenshotsDirVal: unknown = safeReadProp(
+    rawOptions,
+    'smokeScreenshotsDir',
+    'cut options.smokeScreenshotsDir',
+  );
+  const rawSmokeScreenshotsDir =
+    rawSmokeScreenshotsDirVal !== undefined ? rawSmokeScreenshotsDirVal : null;
+  const rawSkipDevParityInput: unknown = safeReadProp(
+    rawOptions,
+    'skipDevParity',
+    'cut options.skipDevParity',
+  );
   const rawSkipDevParity: unknown =
     rawSkipDevParityInput !== undefined ? rawSkipDevParityInput : false;
   if (typeof rawSkipDevParity !== 'boolean') {
@@ -2102,7 +2179,7 @@ export async function runReleaseCut(
   let canonicalSmokeScreenshotsDir: string | null = null;
   if (rawSmokeScreenshotsDir !== null) {
     canonicalSmokeScreenshotsDir = assertSafeSmokeScreenshotsDir(
-      rawSmokeScreenshotsDir,
+      rawSmokeScreenshotsDir as string,
       resolvedRepoRoot,
     );
     effectiveSmokeScreenshotsDir = canonicalSmokeScreenshotsDir;
@@ -2149,7 +2226,11 @@ export async function runReleaseCut(
     }
   }
 
-  const rawVerifyReceiptInput: unknown = options.verifyReceipt;
+  const rawVerifyReceiptInput: unknown = safeReadProp(
+    rawOptions,
+    'verifyReceipt',
+    'cut options.verifyReceipt',
+  );
   const rawVerifyReceipt: unknown =
     rawVerifyReceiptInput !== undefined ? rawVerifyReceiptInput : false;
   if (typeof rawVerifyReceipt !== 'boolean') {
@@ -2158,7 +2239,8 @@ export async function runReleaseCut(
     );
   }
   const verifyReceipt = rawVerifyReceipt;
-  const rawReportOut = options.reportOut ?? null;
+  const rawReportOutVal: unknown = safeReadProp(rawOptions, 'reportOut', 'cut options.reportOut');
+  const rawReportOut = rawReportOutVal !== undefined ? rawReportOutVal : null;
   if (verifyReceipt && rawReportOut === null) {
     throw new Error('Option --verify-receipt requires --report-out <file.json>.');
   }
@@ -2241,9 +2323,13 @@ export async function runReleaseCut(
     effectiveReportOut = canonicalReportOut;
   }
 
-  const rawBundleOutInput: unknown = options.bundleOut;
+  const rawBundleOutInput: unknown = safeReadProp(rawOptions, 'bundleOut', 'cut options.bundleOut');
   const rawBundleOut: unknown = rawBundleOutInput !== undefined ? rawBundleOutInput : null;
-  const rawBundleForceInput: unknown = options.bundleForce;
+  const rawBundleForceInput: unknown = safeReadProp(
+    rawOptions,
+    'bundleForce',
+    'cut options.bundleForce',
+  );
   const rawBundleForce: unknown = rawBundleForceInput !== undefined ? rawBundleForceInput : false;
   if (typeof rawBundleForce !== 'boolean') {
     throw new Error(
@@ -2361,7 +2447,11 @@ export async function runReleaseCut(
     effectiveBundleOut = canonicalBundleOut;
   }
 
-  const rawSummaryOutInput: unknown = options.summaryOut;
+  const rawSummaryOutInput: unknown = safeReadProp(
+    rawOptions,
+    'summaryOut',
+    'cut options.summaryOut',
+  );
   const rawSummaryOut: unknown = rawSummaryOutInput !== undefined ? rawSummaryOutInput : null;
   let resolvedSummaryOut: string | null = null;
   let effectiveSummaryOut: string | null = null;
@@ -2514,6 +2604,7 @@ export async function runReleaseCut(
   let preflightReport: ReleasePreflightReport | null = null;
   let packReport: ReleasePackReport | null = null;
   let verifyReport: ReleaseVerifyReport | null = null;
+  let stage3VerifiedManifest: VerifiedArchiveManifestInfo | null = null;
   let diffReport: ReleaseDiffReport | null = null;
   let smokeReport: PreviewSmokeReport | null = null;
   let packStepPassed = false;
@@ -2669,6 +2760,9 @@ export async function runReleaseCut(
         ? {
             archiveSha256: verifiedVerify.archiveSha256,
             archiveVerify: verifiedVerify,
+            ...(stage3VerifiedManifest !== null
+              ? { verifiedManifest: stage3VerifiedManifest }
+              : {}),
           }
         : undefined;
 
@@ -3887,37 +3981,84 @@ export async function runReleaseCut(
             Number.isFinite(dWallMs) &&
             typeof dPassed === 'number' &&
             Number.isSafeInteger(dPassed) &&
+            dPassed >= 0 &&
             typeof dWarned === 'number' &&
             Number.isSafeInteger(dWarned) &&
+            dWarned >= 0 &&
             typeof dFailed === 'number' &&
             Number.isSafeInteger(dFailed) &&
+            dFailed >= 0 &&
             typeof dSkipped === 'number' &&
-            Number.isSafeInteger(dSkipped);
+            Number.isSafeInteger(dSkipped) &&
+            dSkipped >= 0;
 
           if (!validBasic) {
             doctorConsistencyErrors.push('Release doctor returned an invalid report object.');
           } else {
             const checkEntries = safeReadDenseArray(dChecks, 'doctor.checks');
             const failureEntries = safeReadDenseArray(dFailures, 'doctor.failureReasons');
-            safeReadDenseArray(dWarnings, 'doctor.warnings');
+            const warningEntries = safeReadDenseArray(dWarnings, 'doctor.warnings');
+            const validDoctorCheckStatuses: ReadonlySet<string> = new Set([
+              'passed',
+              'warned',
+              'failed',
+              'skipped',
+            ]);
             let checksValid = true;
+            const clonedChecks: Array<{
+              readonly id: string;
+              readonly label: string;
+              readonly status: 'passed' | 'warned' | 'failed' | 'skipped';
+              readonly ok: boolean;
+              readonly durationMs: number;
+              readonly summary: string;
+              readonly details: readonly string[];
+              readonly remediation: readonly string[];
+            }> = [];
             for (let ci = 0; ci < checkEntries.length; ci += 1) {
               const cItem = checkEntries[ci];
+              if (!isPlainObject(cItem)) {
+                checksValid = false;
+                break;
+              }
+              const cId = safeReadProp(cItem, 'id', `doctor.checks[${ci}].id`);
+              const cLabel = safeReadProp(cItem, 'label', `doctor.checks[${ci}].label`);
+              const cStatus = safeReadProp(cItem, 'status', `doctor.checks[${ci}].status`);
+              const cOk = safeReadProp(cItem, 'ok', `doctor.checks[${ci}].ok`);
+              const cDur = safeReadProp(cItem, 'durationMs', `doctor.checks[${ci}].durationMs`);
+              const cSummary = safeReadProp(cItem, 'summary', `doctor.checks[${ci}].summary`);
               if (
-                !isPlainObject(cItem) ||
-                typeof safeReadProp(cItem, 'ok', `doctor.checks[${ci}].ok`) !== 'boolean'
+                typeof cId !== 'string' ||
+                cId.length === 0 ||
+                typeof cLabel !== 'string' ||
+                typeof cStatus !== 'string' ||
+                !validDoctorCheckStatuses.has(cStatus) ||
+                typeof cOk !== 'boolean' ||
+                typeof cDur !== 'number' ||
+                !Number.isFinite(cDur) ||
+                typeof cSummary !== 'string'
               ) {
                 checksValid = false;
                 break;
               }
-              safeReadDenseArray(
+              const cDetails = safeReadDenseArray(
                 safeReadProp(cItem, 'details', `doctor.checks[${ci}].details`),
                 `doctor.checks[${ci}].details`,
-              );
-              safeReadDenseArray(
+              ).map((d) => (typeof d === 'string' ? d : formatUntrustedValue(d)));
+              const cRemediation = safeReadDenseArray(
                 safeReadProp(cItem, 'remediation', `doctor.checks[${ci}].remediation`),
                 `doctor.checks[${ci}].remediation`,
-              );
+              ).map((r) => (typeof r === 'string' ? r : formatUntrustedValue(r)));
+              clonedChecks.push({
+                id: cId,
+                label: cLabel,
+                status: cStatus as 'passed' | 'warned' | 'failed' | 'skipped',
+                ok: cOk,
+                durationMs: cDur,
+                summary: cSummary,
+                details: cDetails,
+                remediation: cRemediation,
+              });
             }
             if (!checksValid) {
               doctorConsistencyErrors.push('Release doctor returned malformed checks[] entries.');
@@ -3930,12 +4071,40 @@ export async function runReleaseCut(
               docReasons = failureEntries.map((r) =>
                 typeof r === 'string' ? r : formatUntrustedValue(r),
               );
+              const clonedWarnings = warningEntries.map((w) =>
+                typeof w === 'string' ? w : formatUntrustedValue(w),
+              );
+              doctorReport = {
+                ok: dOk,
+                repoRoot: dRepoRoot,
+                nodeVersion: dNodeVersion,
+                platform: dPlatform as NodeJS.Platform,
+                requireCleanGit: dReqClean,
+                checkSmoke: dCheckSmoke,
+                smokePort: dSmokePort,
+                chromePath: dChromePath,
+                wallDurationMs: dWallMs,
+                passedCount: dPassed,
+                warnedCount: dWarned,
+                failedCount: dFailed,
+                skippedCount: dSkipped,
+                checks: clonedChecks as unknown as ReleaseDoctorReport['checks'],
+                failureReasons: docReasons,
+                warnings: clonedWarnings,
+              };
 
               if (dOk) {
                 if (dFailed !== 0) {
                   doctorConsistencyErrors.push(
                     `Release doctor reported ok=true with failedCount=${formatUntrustedValue(dFailed)}.`,
                   );
+                }
+                for (const chk of clonedChecks) {
+                  if (!chk.ok || chk.status === 'failed') {
+                    doctorConsistencyErrors.push(
+                      `Release doctor reported ok=true but check "${chk.id}" has ok=${String(chk.ok)}, status="${chk.status}".`,
+                    );
+                  }
                 }
                 if (docReasons.length > 0) {
                   doctorConsistencyErrors.push(
@@ -3967,14 +4136,16 @@ export async function runReleaseCut(
             }
           }
         } catch (inspectErr: unknown) {
+          doctorReport = null;
           doctorConsistencyErrors.push(
             `Release doctor returned a hostile/unreadable report: ${formatUnknownError(inspectErr)}`,
           );
         }
       }
 
-      // Only persist doctorReport if structurally valid so Stage 8 --summary-out never crashes on malformed stub output.
-      doctorReport = structurallyValidDoc ? (rawDocReport as unknown as ReleaseDoctorReport) : null;
+      if (!structurallyValidDoc) {
+        doctorReport = null;
+      }
 
       if (structurallyValidDoc && docOkFlag && doctorConsistencyErrors.length === 0) {
         steps.push({
@@ -4365,6 +4536,7 @@ export async function runReleaseCut(
           sha256FilePath: packReport.sha256FilePath,
         });
         verifyReport = archiveRes.report;
+        stage3VerifiedManifest = archiveRes.verifiedManifest;
         verifiedManifestObj = archiveRes.verifiedManifest?.manifest ?? null;
       }
       const verifyDurationMs = roundMs(performance.now() - verifyStart);
@@ -4397,37 +4569,42 @@ export async function runReleaseCut(
 
       if (maxBudgetPct !== null && verifyReport.ok && consistencyErrors.length === 0) {
         if (verifiedManifestObj === null && runners.verifyArchive !== undefined) {
-          const manifestRead = readRegularFileSafeBounded({
-            filePath: path.join(safeOutDir, BUILD_MANIFEST_FILENAME),
-            maxBytes: 10 * 1024 * 1024,
-            minBytes: 1,
-            label: 'build-manifest.json',
-          });
-          if (manifestRead.ok) {
-            const expectedManifestSha = nonEmptyString(
-              preflightReport?.buildSummary?.manifestSha256,
-            );
-            const manifestBytesSha = crypto
-              .createHash('sha256')
-              .update(manifestRead.buffer)
-              .digest('hex');
-            const manifestShaOk =
-              expectedManifestSha === null ||
-              !SHA256_HEX_RE.test(expectedManifestSha) ||
-              manifestBytesSha === expectedManifestSha;
-            if (manifestShaOk) {
-              try {
-                const parsedManifest: unknown = JSON.parse(
-                  STRICT_UTF8_DECODER.decode(manifestRead.buffer),
-                );
-                if (
-                  isPlainObject(parsedManifest) &&
-                  parsedManifest['aggregateSha256'] === packReport.aggregateSha256
-                ) {
-                  verifiedManifestObj = parsedManifest as unknown as BuildManifest;
+          const fallbackManifestPath = path.join(safeOutDir, BUILD_MANIFEST_FILENAME);
+          const manifestAncestor = findForbiddenSymlinkAncestor(fallbackManifestPath);
+          if (manifestAncestor.kind === 'ok') {
+            const manifestRead = readRegularFileSafeBounded({
+              filePath: fallbackManifestPath,
+              maxBytes: 10 * 1024 * 1024,
+              minBytes: 1,
+              label: 'build-manifest.json',
+            });
+            if (manifestRead.ok) {
+              const rawExpectedManifestSha: unknown =
+                preflightReport?.buildSummary?.manifestSha256;
+              const manifestBytesSha = crypto
+                .createHash('sha256')
+                .update(manifestRead.buffer)
+                .digest('hex');
+              const manifestShaOk =
+                rawExpectedManifestSha === undefined || rawExpectedManifestSha === null
+                  ? true
+                  : typeof rawExpectedManifestSha === 'string' &&
+                    SHA256_HEX_RE.test(rawExpectedManifestSha) &&
+                    manifestBytesSha === rawExpectedManifestSha;
+              if (manifestShaOk) {
+                try {
+                  const parsedManifest: unknown = JSON.parse(
+                    STRICT_UTF8_DECODER.decode(manifestRead.buffer),
+                  );
+                  if (
+                    isPlainObject(parsedManifest) &&
+                    parsedManifest['aggregateSha256'] === packReport.aggregateSha256
+                  ) {
+                    verifiedManifestObj = parsedManifest as unknown as BuildManifest;
+                  }
+                } catch {
+                  verifiedManifestObj = null;
                 }
-              } catch {
-                verifiedManifestObj = null;
               }
             }
           }
@@ -4587,7 +4764,7 @@ export async function runReleaseCut(
         canonicalSmokeScreenshotsDir !== null
       ) {
         const liveCanonicalShotsDir = assertSafeSmokeScreenshotsDir(
-          rawSmokeScreenshotsDir,
+          rawSmokeScreenshotsDir as string,
           resolvedRepoRoot,
         );
         if (!pathsEqual(liveCanonicalShotsDir, canonicalSmokeScreenshotsDir)) {

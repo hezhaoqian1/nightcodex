@@ -330,7 +330,11 @@ function normalizeZero(value: number): number {
 }
 
 function round2(value: number): number {
-  return normalizeZero(Math.round(value * 100) / 100);
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const scaled = value * 100;
+  return Number.isFinite(scaled) ? normalizeZero(Math.round(scaled) / 100) : normalizeZero(value);
 }
 
 function normalizePathForCompare(inputPath: string): string {

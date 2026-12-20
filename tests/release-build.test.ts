@@ -5309,5 +5309,112 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     expect(out).not.toContain('secret');
     expect(out).toContain('//cdn.test/a.js');
     expect(out).toContain('/assets/app.js');
+
+    // Commit 24c P1 #3: compareBuildPasses & runReleaseBuild guard MAX_SAFE_INTEGER Proxies & throwing getters (zero raw TypeError)
+    const validPass24c: ReleaseBuildPassResult = {
+      durationMs: 10,
+      manifest: syntheticManifest,
+      manifestSha256: 'a'.repeat(64),
+    };
+    const throwingPass24c = Object.defineProperty({ ...validPass24c }, 'manifest', {
+      enumerable: true,
+      get() {
+        throw new TypeError('compare-manifest-getter-boom');
+      },
+    });
+    for (const badPass of [
+      throwingPass24c,
+      { ...validPass24c, manifest: { ...syntheticManifest, files: hugeLenProxy } },
+      {
+        ...validPass24c,
+        manifest: {
+          ...syntheticManifest,
+          entry: { ...syntheticManifest.entry, scripts: hugeLenProxy },
+        },
+      },
+    ]) {
+      expect(() => {
+        try {
+          compareBuildPasses(badPass as unknown as ReleaseBuildPassResult, validPass24c);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid pass1/i);
+    }
+
+    const throwingBuildOpts = Object.defineProperty({}, 'outDir', {
+      enumerable: true,
+      get() {
+        throw new TypeError('build-opts-outdir-boom');
+      },
+    });
+    await expect(
+      (async () => {
+        try {
+          await runReleaseBuild(throwingBuildOpts as unknown as Parameters<typeof runReleaseBuild>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      })(),
+    ).rejects.toThrow(/Invalid build options/i);
+
+    // Post-C24c Audit Finding #3 (P1): scanArtifactExternalUrls & buildArtifactManifest guard MAX_SAFE_INTEGER Proxies and throwing getters/has() traps
+    const throwingScanOpts = Object.defineProperty({}, 'relPosixPath', {
+      enumerable: true,
+      get() {
+        throw new TypeError('scan-path-getter-boom');
+      },
+    });
+    for (const badScan of [
+      throwingScanOpts,
+      { relPosixPath: 'index.html', content: '<html></html>', cachedHtmlTags: hugeLenProxy },
+      { relPosixPath: 'index.html', content: '<html></html>', cachedHtmlTags: hasThrowingProxy },
+      {
+        relPosixPath: 'index.html',
+        content: '<html></html>',
+        cachedHtmlTags: [{ tagName: 'a', attrEntries: hugeLenProxy }],
+      },
+    ]) {
+      expect(() => {
+        try {
+          scanArtifactExternalUrls(badScan as unknown as Parameters<typeof scanArtifactExternalUrls>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid (?:scanArtifactExternalUrls|cachedHtmlTags)/i);
+    }
+
+    const throwingVerif = Object.defineProperty({ ok: true, stylesheets: [], errors: [] }, 'scripts', {
+      enumerable: true,
+      get() {
+        throw new TypeError('verif-scripts-getter-boom');
+      },
+    });
+    for (const badVerif of [
+      throwingVerif,
+      { ok: true, scripts: hugeLenProxy, stylesheets: [], errors: [] },
+      { ok: true, scripts: [], stylesheets: hasThrowingProxy, errors: [] },
+    ]) {
+      expect(() => {
+        try {
+          buildArtifactManifest(
+            REPO_ROOT,
+            path.join(os.tmpdir(), 'unused-out'),
+            badVerif as unknown as Parameters<typeof buildArtifactManifest>[2],
+            './',
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid verification/i);
+    }
   });
 });

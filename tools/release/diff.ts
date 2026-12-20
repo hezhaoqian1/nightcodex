@@ -328,7 +328,11 @@ function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
 }
 
 function getOwn(obj: Readonly<Record<string, unknown>>, key: string): unknown {
-  return hasOwn(obj, key) ? obj[key] : undefined;
+  try {
+    return hasOwn(obj, key) ? obj[key] : undefined;
+  } catch (err: unknown) {
+    throw new Error(`Invalid property "${key}": failed reading property (${formatSafeUnknownError(err)}).`);
+  }
 }
 
 function normalizeLeadingDotSlash(ref: string): string {
@@ -495,12 +499,10 @@ export function validateBuildManifest(value: unknown, label: string = 'build-man
     throw new Error(`${label} entry.html must be "index.html".`);
   }
   const validateStringArray = (rawArr: unknown, fieldLabel: string): readonly string[] => {
-    if (!isSafeArray(rawArr)) {
-      throw new Error(`${fieldLabel} must be an array of non-empty strings.`);
-    }
+    const entries = safeReadDenseArray(rawArr, fieldLabel);
     const out: string[] = [];
-    for (let i = 0; i < rawArr.length; i += 1) {
-      const item = assertNonEmptyString(rawArr[i], `${fieldLabel}[${i}]`);
+    for (let i = 0; i < entries.length; i += 1) {
+      const item = assertNonEmptyString(entries[i], `${fieldLabel}[${i}]`);
       if (item.trim() !== item || /[\x00-\x1f\x7f]/.test(item) || item.includes('\\')) {
         throw new Error(`${fieldLabel}[${i}] contains forbidden whitespace, control chars, or backslashes.`);
       }
@@ -537,8 +539,8 @@ export function validateBuildManifest(value: unknown, label: string = 'build-man
     htmlGzipBytes: assertNonNegSafeInt(getOwn(rawTotals, 'htmlGzipBytes'), `${label} totals.htmlGzipBytes`),
   };
 
-  const rawFiles = getOwn(value, 'files');
-  if (!isSafeArray(rawFiles) || rawFiles.length === 0) {
+  const rawFiles = safeReadDenseArray(getOwn(value, 'files'), `${label} files`);
+  if (rawFiles.length === 0) {
     throw new Error(`${label} missing non-empty files[] array.`);
   }
 
@@ -1278,9 +1280,18 @@ export function loadManifestFromReleaseInput(
   }
   assertSafeDiffWindowsPath(inputPath, inputPath, 'release input');
 
-  const rawMaxManifestBytes: unknown = options !== undefined ? options.maxManifestBytes : undefined;
-  const rawMaxArchiveBytes: unknown = options !== undefined ? options.maxArchiveBytes : undefined;
-  const rawMaxReceiptBytes: unknown = options !== undefined ? options.maxReceiptBytes : undefined;
+  const rawMaxManifestBytes: unknown =
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'maxManifestBytes', 'load options.maxManifestBytes')
+      : undefined;
+  const rawMaxArchiveBytes: unknown =
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'maxArchiveBytes', 'load options.maxArchiveBytes')
+      : undefined;
+  const rawMaxReceiptBytes: unknown =
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'maxReceiptBytes', 'load options.maxReceiptBytes')
+      : undefined;
   const maxManifestBytes =
     rawMaxManifestBytes !== undefined
       ? assertPositiveSafeInt(rawMaxManifestBytes, 'maxManifestBytes')
@@ -1643,9 +1654,21 @@ function validateThresholds(thresholds: ReleaseDiffThresholds | undefined): {
   readonly maxJsRawDeltaKb: number | null;
   readonly maxJsGzipDeltaKb: number | null;
 } {
-  const rawFailOnBudget: unknown = thresholds !== undefined ? thresholds.failOnBudget : undefined;
-  const rawMax: unknown = thresholds !== undefined ? (thresholds.maxJsRawDeltaKb ?? null) : null;
-  const gzipMax: unknown = thresholds !== undefined ? (thresholds.maxJsGzipDeltaKb ?? null) : null;
+  const rawThresholdsObj = thresholds as Readonly<Record<string, unknown>> | undefined;
+  const rawFailOnBudget: unknown =
+    rawThresholdsObj !== undefined
+      ? safeReadProp(rawThresholdsObj, 'failOnBudget', 'diff thresholds.failOnBudget')
+      : undefined;
+  const rawMaxInput: unknown =
+    rawThresholdsObj !== undefined
+      ? safeReadProp(rawThresholdsObj, 'maxJsRawDeltaKb', 'diff thresholds.maxJsRawDeltaKb')
+      : undefined;
+  const rawMax: unknown = rawMaxInput !== undefined ? rawMaxInput : null;
+  const rawGzipInput: unknown =
+    rawThresholdsObj !== undefined
+      ? safeReadProp(rawThresholdsObj, 'maxJsGzipDeltaKb', 'diff thresholds.maxJsGzipDeltaKb')
+      : undefined;
+  const gzipMax: unknown = rawGzipInput !== undefined ? rawGzipInput : null;
 
   if (rawFailOnBudget !== undefined && typeof rawFailOnBudget !== 'boolean') {
     throw new Error(
@@ -1700,14 +1723,18 @@ export function diffReleaseManifests(
     );
   }
   const rawBudgets: unknown =
-    options !== undefined && 'budgets' in options ? options.budgets : undefined;
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'budgets', 'diff options.budgets')
+      : undefined;
   if (rawBudgets !== undefined && !isPlainObject(rawBudgets)) {
     throw new Error(
       `Invalid budgets option "${formatUntrustedValue(rawBudgets)}" (expected ReleaseBudgetConfig object).`,
     );
   }
   const rawThresholds: unknown =
-    options !== undefined && 'thresholds' in options ? options.thresholds : undefined;
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'thresholds', 'diff options.thresholds')
+      : undefined;
   if (rawThresholds !== undefined && !isPlainObject(rawThresholds)) {
     throw new Error(
       `Invalid thresholds option "${formatUntrustedValue(rawThresholds)}" (expected plain object).`,
@@ -1725,8 +1752,8 @@ export function diffReleaseManifests(
         `Invalid ${label} option "${formatUntrustedValue(rawMeta)}" (expected plain object).`,
       );
     }
-    const metaPath = rawMeta['inputPath'];
-    const metaKind = rawMeta['inputKind'];
+    const metaPath = safeReadProp(rawMeta, 'inputPath', `diff options.${label}.inputPath`);
+    const metaKind = safeReadProp(rawMeta, 'inputKind', `diff options.${label}.inputKind`);
     if (typeof metaPath !== 'string' || metaPath.trim().length === 0 || CONTROL_CHARS_RE.test(metaPath)) {
       throw new Error(
         `Invalid ${label}.inputPath "${formatUntrustedValue(metaPath)}" (expected non-empty string without control characters).`,
@@ -1745,12 +1772,18 @@ export function diffReleaseManifests(
     return { inputPath: metaPath, inputKind: metaKind };
   };
   const validatedBaseMeta =
-    options !== undefined && 'baseMeta' in options
-      ? validateMetaOption(options.baseMeta, 'baseMeta')
+    rawOptions !== undefined
+      ? validateMetaOption(
+          safeReadProp(rawOptions, 'baseMeta', 'diff options.baseMeta'),
+          'baseMeta',
+        )
       : undefined;
   const validatedHeadMeta =
-    options !== undefined && 'headMeta' in options
-      ? validateMetaOption(options.headMeta, 'headMeta')
+    rawOptions !== undefined
+      ? validateMetaOption(
+          safeReadProp(rawOptions, 'headMeta', 'diff options.headMeta'),
+          'headMeta',
+        )
       : undefined;
   const baseManifest = validateBuildManifest(baseManifestInput, 'base manifest');
   const headManifest = validateBuildManifest(headManifestInput, 'head manifest');
@@ -2324,7 +2357,7 @@ export function runReleaseDiff(
 
   const resolvedRepoRoot = resolveSafeDiffRepoRoot(repoRoot);
 
-  const rawBasePath: unknown = options.basePath;
+  const rawBasePath: unknown = safeReadProp(rawOptions, 'basePath', 'release diff options.basePath');
   if (
     rawBasePath === null ||
     rawBasePath === undefined ||
@@ -2342,7 +2375,7 @@ export function runReleaseDiff(
   assertSafeDiffWindowsPath(resolvedBasePath, rawBasePath, 'basePath');
 
   let resolvedHeadPath: string;
-  const rawHeadPath: unknown = options.headPath;
+  const rawHeadPath: unknown = safeReadProp(rawOptions, 'headPath', 'release diff options.headPath');
   if (rawHeadPath === undefined) {
     resolvedHeadPath = path.join(resolvedRepoRoot, 'dist');
   } else {
@@ -2360,14 +2393,23 @@ export function runReleaseDiff(
     assertSafeDiffWindowsPath(resolvedHeadPath, rawHeadPath, 'headPath');
   }
 
-  const maxManifestBytes =
-    'maxManifestBytes' in options ? options.maxManifestBytes : undefined;
-  const maxArchiveBytes =
-    'maxArchiveBytes' in options ? options.maxArchiveBytes : undefined;
-  const maxReceiptBytes =
-    'maxReceiptBytes' in options ? options.maxReceiptBytes : undefined;
+  const maxManifestBytes = safeReadProp(
+    rawOptions,
+    'maxManifestBytes',
+    'release diff options.maxManifestBytes',
+  ) as number | undefined;
+  const maxArchiveBytes = safeReadProp(
+    rawOptions,
+    'maxArchiveBytes',
+    'release diff options.maxArchiveBytes',
+  ) as number | undefined;
+  const maxReceiptBytes = safeReadProp(
+    rawOptions,
+    'maxReceiptBytes',
+    'release diff options.maxReceiptBytes',
+  ) as number | undefined;
   let budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS;
-  const rawBudgets: unknown = 'budgets' in options ? options.budgets : undefined;
+  const rawBudgets: unknown = safeReadProp(rawOptions, 'budgets', 'release diff options.budgets');
   if (rawBudgets !== undefined) {
     if (!isPlainObject(rawBudgets)) {
       throw new Error(
@@ -2382,15 +2424,33 @@ export function runReleaseDiff(
     ...(maxReceiptBytes !== undefined ? { maxReceiptBytes } : {}),
   };
 
-  const rawFailOnBudget: unknown = options.failOnBudget;
+  const rawFailOnBudget: unknown = safeReadProp(
+    rawOptions,
+    'failOnBudget',
+    'release diff options.failOnBudget',
+  );
   if (rawFailOnBudget !== undefined && typeof rawFailOnBudget !== 'boolean') {
     throw new Error(
       `Invalid failOnBudget "${formatUntrustedValue(rawFailOnBudget)}" (expected boolean).`,
     );
   }
   const failOnBudget = rawFailOnBudget === true;
-  const maxJsRawDeltaKb = options.maxJsRawDeltaKb ?? null;
-  const maxJsGzipDeltaKb = options.maxJsGzipDeltaKb ?? null;
+  const rawMaxJsRawDeltaKbVal: unknown = safeReadProp(
+    rawOptions,
+    'maxJsRawDeltaKb',
+    'release diff options.maxJsRawDeltaKb',
+  );
+  const maxJsRawDeltaKb = (rawMaxJsRawDeltaKbVal !== undefined ? rawMaxJsRawDeltaKbVal : null) as
+    | number
+    | null;
+  const rawMaxJsGzipDeltaKbVal: unknown = safeReadProp(
+    rawOptions,
+    'maxJsGzipDeltaKb',
+    'release diff options.maxJsGzipDeltaKb',
+  );
+  const maxJsGzipDeltaKb = (rawMaxJsGzipDeltaKbVal !== undefined ? rawMaxJsGzipDeltaKbVal : null) as
+    | number
+    | null;
 
   const baseLoaded = loadManifestFromReleaseInput(resolvedBasePath, loadOpts);
   const headLoaded = loadManifestFromReleaseInput(resolvedHeadPath, loadOpts);

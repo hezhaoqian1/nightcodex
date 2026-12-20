@@ -2777,6 +2777,173 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
           budgetCeiling: { ...validCeilingPayload, ok: false, violations: [{ message: 'too big' }] },
         });
         expect(verifyReleaseReceipt({ receiptPath: failedCeiling }).ok).toBe(false);
+
+        // Commit 24c P1 #1: preVerifiedArchive carrying verifiedManifest avoids redundant inflateRawSync
+        // when maxBudgetPct is set while STILL enforcing fail-closed Stage 5 ceiling verification!
+        const hintWithManifest = {
+          archiveSha256: archive.archiveSha256,
+          archiveVerify: synthArchiveRead.report,
+          verifiedManifest: synthArchiveRead.verifiedManifest!,
+        };
+        const inflateSpyC24c = vi.spyOn(zlib, 'inflateRawSync');
+        try {
+          const fastRes = verifyReleaseReceipt({
+            receiptPath: withDoctorAndCeiling,
+            preVerifiedArchive: hintWithManifest,
+          });
+          expect(fastRes.ok, fastRes.errors.join('\n')).toBe(true);
+          expect(inflateSpyC24c).toHaveBeenCalledTimes(0);
+
+          // Forged tight maxBudgetPct MUST still fail even with verifiedManifest hint!
+          const forgedFastRes = verifyReleaseReceipt({
+            receiptPath: forgedTightCeilingPath,
+            preVerifiedArchive: hintWithManifest,
+          });
+          expect(forgedFastRes.ok).toBe(false);
+          expect(forgedFastRes.errors.join('\n')).toMatch(/maxBudgetPct|ceiling/i);
+          expect(inflateSpyC24c).toHaveBeenCalledTimes(0);
+        } finally {
+          inflateSpyC24c.mockRestore();
+        }
+
+        // Commit 24c P1 #2: doctor.checks[] failed entry, skipped doctor stage, and doctor.checkSmoke=false with smoke passed MUST FAIL
+        const failedDoctorCheckPath = writeReceipt(path.join(c24Base, 'failed-doc-check.json'), {
+          ...validLegacyReceipt,
+          steps: [doctorStep, ...(validLegacyReceipt['steps'] as readonly unknown[])],
+          doctor: {
+            ...validDoctorPayload,
+            checks: [
+              {
+                id: 'git-worktree',
+                label: 'Git',
+                status: 'failed',
+                ok: false,
+                durationMs: 2,
+                summary: 'FAIL',
+                details: ['dirty'],
+                remediation: [],
+              },
+            ],
+          },
+        });
+        const failedDoctorCheckRes = verifyReleaseReceipt({ receiptPath: failedDoctorCheckPath });
+        expect(failedDoctorCheckRes.ok).toBe(false);
+        expect(failedDoctorCheckRes.errors.join('\n')).toMatch(/doctor\.checks/i);
+
+        const skippedDoctorStepPath = writeReceipt(path.join(c24Base, 'skipped-doc-step.json'), {
+          ...validLegacyReceipt,
+          steps: [
+            { id: 'doctor', label: 'Doctor', status: 'skipped', ok: true, durationMs: 0, summary: 'SKIP', errors: [] },
+            ...(validLegacyReceipt['steps'] as readonly unknown[]),
+          ],
+        });
+        const skippedDoctorStepRes = verifyReleaseReceipt({ receiptPath: skippedDoctorStepPath });
+        expect(skippedDoctorStepRes.ok).toBe(false);
+        expect(skippedDoctorStepRes.errors.join('\n')).toMatch(/doctor.*skipped/i);
+
+        const mismatchDoctorCheckSmokePath = writeReceipt(
+          path.join(c24Base, 'mismatch-doc-checksmoke.json'),
+          {
+            ...validLegacyReceipt,
+            steps: [
+              doctorStep,
+              ...(validLegacyReceipt['steps'] as ReadonlyArray<Record<string, unknown>>).map((s) =>
+                s['id'] === 'smoke' ? { ...s, status: 'passed', ok: true, errors: [] } : s,
+              ),
+            ],
+            doctor: { ...validDoctorPayload, checkSmoke: false },
+          },
+        );
+        const mismatchDoctorCheckSmokeRes = verifyReleaseReceipt({
+          receiptPath: mismatchDoctorCheckSmokePath,
+        });
+        expect(mismatchDoctorCheckSmokeRes.ok).toBe(false);
+        expect(mismatchDoctorCheckSmokeRes.errors.join('\n')).toMatch(/doctor\.checkSmoke/i);
+
+        // Post-C24c Audit Finding #1 (P1): malformed / Proxy / tampered verifiedManifest in preVerifiedArchive
+        // MUST fall back cleanly to verifyAndReadReleaseArchive on disk (never fail valid receipts or return corrupt manifests)
+        const hugeFilesProxy = new Proxy([], {
+          get(t, p) {
+            if (p === 'length') return Number.MAX_SAFE_INTEGER;
+            return Reflect.get(t, p);
+          },
+        });
+        const throwingTotals = Object.defineProperty({}, 'jsRawBytes', {
+          enumerable: true,
+          get() {
+            throw new TypeError('hint-totals-boom');
+          },
+        });
+        const tamperedFilesManifest: BuildManifest = {
+          ...synthArchiveRead.verifiedManifest!.manifest,
+          files: synthArchiveRead.verifiedManifest!.manifest.files.map((f, idx) =>
+            idx === 0 ? { ...f, rawBytes: f.rawBytes + 1 } : f,
+          ),
+        };
+        for (const badHintManifest of [
+          {
+            ...synthArchiveRead.verifiedManifest!.manifest,
+            files: hugeFilesProxy,
+            totals: {},
+          },
+          {
+            ...synthArchiveRead.verifiedManifest!.manifest,
+            totals: throwingTotals,
+          },
+          tamperedFilesManifest,
+        ]) {
+          const fallbackCeilingRes = verifyReleaseReceipt({
+            receiptPath: withDoctorAndCeiling,
+            preVerifiedArchive: {
+              archiveSha256: archive.archiveSha256,
+              archiveVerify: synthArchiveRead.report,
+              verifiedManifest: {
+                manifest: badHintManifest as unknown as BuildManifest,
+                manifestRawBytes: synthArchiveRead.verifiedManifest!.manifestRawBytes,
+              },
+            },
+          });
+          expect(
+            fallbackCeilingRes.ok,
+            `Valid receipt must fall back cleanly on bad verifiedManifest hint: ${fallbackCeilingRes.errors.join('\n')}`,
+          ).toBe(true);
+
+          const withManRes = verifyReleaseReceiptWithManifest({
+            receiptPath: legacyPath,
+            preVerifiedArchive: {
+              archiveSha256: archive.archiveSha256,
+              archiveVerify: synthArchiveRead.report,
+              verifiedManifest: {
+                manifest: badHintManifest as unknown as BuildManifest,
+                manifestRawBytes: synthArchiveRead.verifiedManifest!.manifestRawBytes,
+              },
+            },
+          });
+          expect(withManRes.report.ok, withManRes.report.errors.join('\n')).toBe(true);
+          expect(withManRes.verifiedArchiveManifest?.manifest).toEqual(
+            synthArchiveRead.verifiedManifest!.manifest,
+          );
+        }
+
+        // Post-C24c Audit Finding #2 (P1): inspectPngHeaderBuffer must not throw TypeError on getPrototypeOf/revoked/Buffer Proxy
+        const protoThrowingProxy = new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new TypeError('png-proto-boom');
+            },
+          },
+        );
+        const revokedBuf = Proxy.revocable({}, {});
+        revokedBuf.revoke();
+        const proxiedBuf = new Proxy(Buffer.alloc(33), {});
+        for (const badBuf of [protoThrowingProxy, revokedBuf.proxy, proxiedBuf]) {
+          const pngRes = inspectPngHeaderBuffer(badBuf as unknown as Buffer);
+          expect(pngRes.ok).toBe(false);
+          if (!pngRes.ok) {
+            expect(pngRes.error).toMatch(/Invalid PNG buffer/i);
+          }
+        }
       } finally {
         fs.rmSync(c24Base, { recursive: true, force: true });
       }

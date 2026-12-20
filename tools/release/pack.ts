@@ -16,6 +16,7 @@ import {
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
+  isSafeBuffer,
   readRegularFileSafeBounded as readRegularFileSafeBoundedShared,
   safeReadDenseArray,
   safeReadProp,
@@ -545,13 +546,8 @@ function deriveExpectedSortedDirs(filePaths: readonly string[]): readonly string
 }
 
 export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buffer {
-  const rawEntries: unknown = entries;
-  if (!isSafeArray(rawEntries)) {
-    throw new Error(
-      `Invalid archive entries "${formatUntrustedValue(rawEntries)}" (expected array of { path, content } entries).`,
-    );
-  }
-  if (entries.length === 0) {
+  const rawEntries = safeReadDenseArray(entries, 'archive entries');
+  if (rawEntries.length === 0) {
     throw new Error('Cannot build deterministic archive with 0 file entries.');
   }
 
@@ -559,16 +555,16 @@ export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buff
   const seenLowerPaths = new Set<string>();
   const normalizedEntries: TarInputEntry[] = [];
 
-  for (const rawEntry of entries) {
-    const entry: unknown = rawEntry;
+  for (let idx = 0; idx < rawEntries.length; idx += 1) {
+    const entry: unknown = rawEntries[idx];
     if (!isPlainObject(entry)) {
       throw new Error(
         `Invalid archive entry "${formatUntrustedValue(entry)}" (expected { path: string, content: Buffer }).`,
       );
     }
-    const rawPath: unknown = entry['path'];
-    const rawContent: unknown = entry['content'];
-    if (typeof rawPath !== 'string' || !Buffer.isBuffer(rawContent)) {
+    const rawPath: unknown = safeReadProp(entry, 'path', `archive entries[${idx}].path`);
+    const rawContent: unknown = safeReadProp(entry, 'content', `archive entries[${idx}].content`);
+    if (typeof rawPath !== 'string' || !isSafeBuffer(rawContent)) {
       throw new Error(
         `Invalid archive entry "${formatUntrustedValue(entry)}" (expected { path: string, content: Buffer }).`,
       );
@@ -737,7 +733,7 @@ export function parseAndValidateDeterministicTarGz(
   if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
     throw new Error(`Invalid maxUncompressedBytes "${formatUntrustedValue(maxUncompressedBytes)}" (expected positive safe integer).`);
   }
-  if (!Buffer.isBuffer(gzBuffer)) {
+  if (!isSafeBuffer(gzBuffer)) {
     throw new Error(
       `Invalid gzip archive buffer "${formatUntrustedValue(gzBuffer)}" (expected Buffer).`,
     );
@@ -781,7 +777,7 @@ export function parseAndValidateDeterministicTarGz(
     });
     if (
       !isPlainObject(rawInflated) ||
-      !Buffer.isBuffer(rawInflated['buffer']) ||
+      !isSafeBuffer(rawInflated['buffer']) ||
       !isPlainObject(rawInflated['engine']) ||
       typeof rawInflated['engine']['bytesWritten'] !== 'number'
     ) {
@@ -1856,12 +1852,12 @@ export function packReleaseArchive(options: {
       `Invalid pack options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const rawRepoRootInput: unknown = options.repoRoot;
+  const rawRepoRootInput: unknown = safeReadProp(rawOptions, 'repoRoot', 'pack options.repoRoot');
   const resolvedRepoRoot = resolveSafePackRepoRoot(
     rawRepoRootInput !== undefined ? rawRepoRootInput : REPO_ROOT,
   );
 
-  const rawDistDir: unknown = options.distDir;
+  const rawDistDir: unknown = safeReadProp(rawOptions, 'distDir', 'pack options.distDir');
   if (
     typeof rawDistDir !== 'string' ||
     rawDistDir.trim().length === 0 ||
@@ -1875,9 +1871,13 @@ export function packReleaseArchive(options: {
   const resolvedDistDir = path.resolve(resolvedRepoRoot, rawDistDir);
   assertSafeWindowsPathSegments(resolvedDistDir, rawDistDir, 'distDir');
 
-  const rawOutFileInput: unknown = options.outFile;
-  const rawOutDirInput: unknown = options.outDir;
-  const rawExpectedAggregateSha256: unknown = options.expectedAggregateSha256;
+  const rawOutFileInput: unknown = safeReadProp(rawOptions, 'outFile', 'pack options.outFile');
+  const rawOutDirInput: unknown = safeReadProp(rawOptions, 'outDir', 'pack options.outDir');
+  const rawExpectedAggregateSha256: unknown = safeReadProp(
+    rawOptions,
+    'expectedAggregateSha256',
+    'pack options.expectedAggregateSha256',
+  );
 
   let preResolvedOutFile: string | null = null;
   let preResolvedOutDir: string | null = null;

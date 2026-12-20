@@ -6,17 +6,24 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  bytesToDecimalKb,
+  classifyArtifactKind,
+  compareAscii,
+  evaluateBuildBudgets,
   evaluateBudgetUtilizationCeiling,
   formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
+  isSafeBuffer,
   parseMaxBudgetPct,
   safeReadDenseArray,
   safeReadProp,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
+  type ArtifactFileEntry,
+  type BuildManifest,
 } from './build';
 import {
   parseSha256FileContent,
@@ -109,6 +116,7 @@ export interface PreVerifiedArchiveHint {
   readonly archiveSha256: string;
   readonly archiveVerify: ReleaseVerifyReport;
   readonly verifiedMaxUncompressedBytes?: number;
+  readonly verifiedManifest?: VerifiedArchiveManifestInfo;
 }
 
 export interface VerifyReleaseReceiptOptions {
@@ -257,6 +265,7 @@ interface ParsedReceiptSmoke {
 interface ParsedReceiptDoctorSummary {
   readonly ok: boolean;
   readonly failedCount: number;
+  readonly checkSmoke: boolean | null;
 }
 
 interface ParsedReceiptBudgetCeilingSummary {
@@ -726,7 +735,7 @@ export function parseVerifyReceiptCliArgs(
 export function inspectPngHeaderBuffer(
   buf: Buffer,
 ): { readonly ok: true; readonly info: PngHeaderInfo } | { readonly ok: false; readonly error: string } {
-  if (!Buffer.isBuffer(buf)) {
+  if (!isSafeBuffer(buf)) {
     return {
       ok: false,
       error: `Invalid PNG buffer "${formatUntrustedValue(buf)}" (expected Buffer).`,
@@ -2049,7 +2058,63 @@ function parseAndValidateReceiptSchema(
           );
         }
       }
-      doctorSummary = { ok: docOk, failedCount: docFailedCount };
+      let docCheckSmoke: boolean | null = null;
+      if (hasOwn(doc, 'checkSmoke') && doc['checkSmoke'] !== undefined) {
+        if (typeof doc['checkSmoke'] !== 'boolean') {
+          errors.push('Receipt doctor.checkSmoke must be a boolean.');
+        } else {
+          docCheckSmoke = doc['checkSmoke'];
+        }
+      }
+      if (hasOwn(doc, 'checks') && doc['checks'] !== undefined) {
+        if (!isSafeArray(doc['checks'])) {
+          errors.push('Receipt doctor.checks must be an array.');
+        } else {
+          const validDocStatuses: ReadonlySet<string> = new Set([
+            'passed',
+            'warned',
+            'failed',
+            'skipped',
+          ]);
+          let docCheckErrors = 0;
+          let suppressedDocCheckErrors = 0;
+          const pushDocCheckErr = (msg: string): void => {
+            if (docCheckErrors < MAX_ELEMENT_DIAGNOSTIC_ERRORS) {
+              errors.push(msg);
+              docCheckErrors += 1;
+            } else {
+              suppressedDocCheckErrors += 1;
+            }
+          };
+          for (let ci = 0; ci < doc['checks'].length; ci += 1) {
+            const cItem: unknown = doc['checks'][ci];
+            if (!isPlainObject(cItem)) {
+              pushDocCheckErr(`Receipt doctor.checks[${ci}] must be a plain object.`);
+              continue;
+            }
+            const cOk = cItem['ok'];
+            if (typeof cOk !== 'boolean') {
+              pushDocCheckErr(`Receipt doctor.checks[${ci}].ok must be a boolean.`);
+            } else if (!cOk) {
+              pushDocCheckErr(`Receipt doctor.checks[${ci}] reported ok=false.`);
+            }
+            const cStatus = cItem['status'];
+            if (typeof cStatus !== 'string' || !validDocStatuses.has(cStatus)) {
+              pushDocCheckErr(
+                `Receipt doctor.checks[${ci}].status "${formatUntrustedValue(cStatus)}" is invalid.`,
+              );
+            } else if (cStatus === 'failed') {
+              pushDocCheckErr(`Receipt doctor.checks[${ci}] has status="failed".`);
+            }
+          }
+          if (suppressedDocCheckErrors > 0) {
+            errors.push(
+              `Receipt doctor.checks has ${suppressedDocCheckErrors} additional invalid entry/diagnostic(s).`,
+            );
+          }
+        }
+      }
+      doctorSummary = { ok: docOk, failedCount: docFailedCount, checkSmoke: docCheckSmoke };
     }
   }
 
@@ -2137,6 +2202,10 @@ function parseAndValidateReceiptSchema(
     if (doctorSummary !== null) {
       errors.push('Receipt has non-null top-level "doctor" payload but steps[] omits stage "doctor".');
     }
+  } else if (doctorStep.status === 'skipped') {
+    errors.push(
+      'Receipt stage "doctor" cannot have status="skipped" (doctor stage is only emitted when executed).',
+    );
   } else if (doctorStep.status === 'passed' && doctorSummary === null) {
     errors.push('Receipt stage "doctor" has status="passed" but top-level "doctor" is null or omitted.');
   } else if (doctorStep.status !== 'passed' && doctorSummary !== null) {
@@ -2162,6 +2231,16 @@ function parseAndValidateReceiptSchema(
 
   // Cross-check bidirectional consistency between steps['smoke'] / steps['diff'] and top-level payloads.
   const smokeStep = stepsById.get('smoke');
+  if (
+    doctorSummary !== null &&
+    smokeStep !== undefined &&
+    smokeStep.status === 'passed' &&
+    doctorSummary.checkSmoke === false
+  ) {
+    errors.push(
+      'Receipt doctor.checkSmoke is false while stage "smoke" has status="passed" (expected checkSmoke=true).',
+    );
+  }
   if (smokeStep === undefined) {
     if (smokeSummary !== null) {
       errors.push('Receipt has non-null top-level "smoke" payload but steps[] omits stage "smoke".');
@@ -2702,13 +2781,18 @@ function tryVerifyArchiveWithPreVerifiedHint(
   resolvedSha256Path: string,
   hint: unknown,
   maxArchiveUncompressedBytes: number | undefined,
-): ReleaseVerifyReport | null {
+  requireManifest: boolean,
+): {
+  readonly report: ReleaseVerifyReport;
+  readonly verifiedManifest: VerifiedArchiveManifestInfo | null;
+} | null {
   if (!isPlainObject(hint)) {
     return null;
   }
   let hintSha: unknown;
   let hintVerifyRaw: unknown;
   let rawHintCap: unknown;
+  let rawHintManifest: unknown;
   let hvOk: unknown;
   let hvMode: unknown;
   let hvBudgetsOk: unknown;
@@ -2719,6 +2803,7 @@ function tryVerifyArchiveWithPreVerifiedHint(
   let hvAggregateSha256: unknown;
   let hvPackageName: unknown;
   let hvPackageVersion: unknown;
+  let validatedHintManifest: VerifiedArchiveManifestInfo | null = null;
   try {
     hintSha = hint['archiveSha256'];
     hintVerifyRaw = hint['archiveVerify'];
@@ -2730,6 +2815,7 @@ function tryVerifyArchiveWithPreVerifiedHint(
       return null;
     }
     rawHintCap = hint['verifiedMaxUncompressedBytes'];
+    rawHintManifest = hint['verifiedManifest'];
     hvOk = hintVerifyRaw['ok'];
     hvMode = hintVerifyRaw['mode'];
     hvBudgetsOk = hintVerifyRaw['budgetsOk'];
@@ -2788,6 +2874,253 @@ function tryVerifyArchiveWithPreVerifiedHint(
   const hintVerifiedCap =
     rawHintCap !== undefined ? rawHintCap : DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES;
   if (hintVerifiedCap > effectiveCap || hvArchiveBytes > effectiveCap) {
+    return null;
+  }
+
+  if (rawHintManifest !== undefined && rawHintManifest !== null) {
+    try {
+      if (!isPlainObject(rawHintManifest)) {
+        return null;
+      }
+      const hmRawBytes = safeReadProp(
+        rawHintManifest,
+        'manifestRawBytes',
+        'preVerifiedArchive.verifiedManifest.manifestRawBytes',
+      );
+      const hmManifest = safeReadProp(
+        rawHintManifest,
+        'manifest',
+        'preVerifiedArchive.verifiedManifest.manifest',
+      );
+      if (
+        typeof hmRawBytes !== 'number' ||
+        !Number.isSafeInteger(hmRawBytes) ||
+        hmRawBytes <= 0 ||
+        hmRawBytes > effectiveCap ||
+        !isPlainObject(hmManifest)
+      ) {
+        return null;
+      }
+      const hmSchemaVersion = safeReadProp(hmManifest, 'schemaVersion', 'verifiedManifest.schemaVersion');
+      const hmPackageName = safeReadProp(hmManifest, 'packageName', 'verifiedManifest.packageName');
+      const hmPackageVersion = safeReadProp(hmManifest, 'packageVersion', 'verifiedManifest.packageVersion');
+      const hmBase = safeReadProp(hmManifest, 'base', 'verifiedManifest.base');
+      const hmPhaserVersion = safeReadProp(hmManifest, 'phaserVersion', 'verifiedManifest.phaserVersion');
+      const hmViteVersion = safeReadProp(hmManifest, 'viteVersion', 'verifiedManifest.viteVersion');
+      const hmAggSha = safeReadProp(hmManifest, 'aggregateSha256', 'verifiedManifest.aggregateSha256');
+      const hmEntry = safeReadProp(hmManifest, 'entry', 'verifiedManifest.entry');
+      const hmTotals = safeReadProp(hmManifest, 'totals', 'verifiedManifest.totals');
+      const hmFilesRaw = safeReadDenseArray(
+        safeReadProp(hmManifest, 'files', 'verifiedManifest.files'),
+        'verifiedManifest.files',
+      );
+      if (
+        hmSchemaVersion !== 1 ||
+        hmPackageName !== hvPackageName ||
+        hmPackageVersion !== hvPackageVersion ||
+        hmBase !== './' ||
+        !isCleanNonEmptyString(hmPhaserVersion) ||
+        !isCleanNonEmptyString(hmViteVersion) ||
+        hmAggSha !== hvAggregateSha256 ||
+        !isPlainObject(hmEntry) ||
+        !isPlainObject(hmTotals) ||
+        hmFilesRaw.length === 0 ||
+        hmFilesRaw.length + 1 !== hvFileCount
+      ) {
+        return null;
+      }
+      if (safeReadProp(hmEntry, 'html', 'verifiedManifest.entry.html') !== 'index.html') {
+        return null;
+      }
+      const readCleanEntryRefs = (key: 'scripts' | 'stylesheets'): readonly string[] | null => {
+        const refs = safeReadDenseArray(
+          safeReadProp(hmEntry, key, `verifiedManifest.entry.${key}`),
+          `verifiedManifest.entry.${key}`,
+        );
+        const out: string[] = [];
+        for (let r = 0; r < refs.length; r += 1) {
+          const item = refs[r];
+          if (
+            typeof item !== 'string' ||
+            item.length === 0 ||
+            item.trim() !== item ||
+            CONTROL_CHARS_RE.test(item) ||
+            item.includes('\\')
+          ) {
+            return null;
+          }
+          out.push(item);
+        }
+        return out;
+      };
+      const clonedScripts = readCleanEntryRefs('scripts');
+      const clonedStylesheets = readCleanEntryRefs('stylesheets');
+      if (clonedScripts === null || clonedStylesheets === null) {
+        return null;
+      }
+
+      const clonedFiles: ArtifactFileEntry[] = [];
+      const seenLowerPaths = new Set<string>();
+      const aggregateHasher = crypto.createHash('sha256');
+      let calcTotalRaw = 0;
+      let calcTotalGzip = 0;
+      let calcJsRaw = 0;
+      let calcJsGzip = 0;
+      let calcCssRaw = 0;
+      let calcCssGzip = 0;
+      let calcHtmlRaw = 0;
+      let calcHtmlGzip = 0;
+      let prevPath = '';
+
+      for (let i = 0; i < hmFilesRaw.length; i += 1) {
+        const rawEntry = hmFilesRaw[i];
+        if (!isPlainObject(rawEntry)) {
+          return null;
+        }
+        const fPath = safeReadProp(rawEntry, 'path', `verifiedManifest.files[${i}].path`);
+        const fKind = safeReadProp(rawEntry, 'kind', `verifiedManifest.files[${i}].kind`);
+        const fRawBytes = safeReadProp(rawEntry, 'rawBytes', `verifiedManifest.files[${i}].rawBytes`);
+        const fDecimalKb = safeReadProp(rawEntry, 'decimalKb', `verifiedManifest.files[${i}].decimalKb`);
+        const fGzipBytes = safeReadProp(rawEntry, 'gzipBytes', `verifiedManifest.files[${i}].gzipBytes`);
+        const fGzipDecimalKb = safeReadProp(
+          rawEntry,
+          'gzipDecimalKb',
+          `verifiedManifest.files[${i}].gzipDecimalKb`,
+        );
+        const fSha256 = safeReadProp(rawEntry, 'sha256', `verifiedManifest.files[${i}].sha256`);
+
+        if (
+          typeof fPath !== 'string' ||
+          fPath.length === 0 ||
+          fPath.trim() !== fPath ||
+          CONTROL_CHARS_RE.test(fPath) ||
+          fPath.includes('\\') ||
+          fPath.startsWith('/') ||
+          fPath.endsWith('/') ||
+          fPath.toLowerCase() === 'build-manifest.json' ||
+          fPath.split('/').some((seg) => seg.length === 0 || seg === '.' || seg === '..')
+        ) {
+          return null;
+        }
+        if (i > 0 && compareAscii(prevPath, fPath) >= 0) {
+          return null;
+        }
+        const lowerPath = fPath.toLowerCase();
+        if (seenLowerPaths.has(lowerPath)) {
+          return null;
+        }
+        seenLowerPaths.add(lowerPath);
+        prevPath = fPath;
+
+        const expectedKind = classifyArtifactKind(fPath);
+        if (fKind !== expectedKind) {
+          return null;
+        }
+        if (
+          typeof fRawBytes !== 'number' ||
+          !Number.isSafeInteger(fRawBytes) ||
+          fRawBytes <= 0 ||
+          calcTotalRaw + fRawBytes > effectiveCap ||
+          typeof fGzipBytes !== 'number' ||
+          !Number.isSafeInteger(fGzipBytes) ||
+          fGzipBytes <= 0 ||
+          !Number.isSafeInteger(calcTotalGzip + fGzipBytes) ||
+          typeof fDecimalKb !== 'number' ||
+          fDecimalKb !== bytesToDecimalKb(fRawBytes) ||
+          typeof fGzipDecimalKb !== 'number' ||
+          fGzipDecimalKb !== bytesToDecimalKb(fGzipBytes) ||
+          typeof fSha256 !== 'string' ||
+          !SHA256_HEX_RE.test(fSha256)
+        ) {
+          return null;
+        }
+
+        calcTotalRaw += fRawBytes;
+        calcTotalGzip += fGzipBytes;
+        if (expectedKind === 'js') {
+          calcJsRaw += fRawBytes;
+          calcJsGzip += fGzipBytes;
+        } else if (expectedKind === 'css') {
+          calcCssRaw += fRawBytes;
+          calcCssGzip += fGzipBytes;
+        } else if (expectedKind === 'html') {
+          calcHtmlRaw += fRawBytes;
+          calcHtmlGzip += fGzipBytes;
+        }
+
+        aggregateHasher.update(`${fPath}\0${fRawBytes}\0${fSha256}\n`, 'utf8');
+        clonedFiles.push({
+          path: fPath,
+          kind: expectedKind,
+          rawBytes: fRawBytes,
+          decimalKb: fDecimalKb,
+          gzipBytes: fGzipBytes,
+          gzipDecimalKb: fGzipDecimalKb,
+          sha256: fSha256,
+        });
+      }
+
+      if (aggregateHasher.digest('hex') !== hvAggregateSha256) {
+        return null;
+      }
+
+      const expectedTotals: BuildManifest['totals'] = {
+        fileCount: clonedFiles.length,
+        rawBytes: calcTotalRaw,
+        decimalKb: bytesToDecimalKb(calcTotalRaw),
+        gzipBytes: calcTotalGzip,
+        gzipDecimalKb: bytesToDecimalKb(calcTotalGzip),
+        jsRawBytes: calcJsRaw,
+        jsGzipBytes: calcJsGzip,
+        cssRawBytes: calcCssRaw,
+        cssGzipBytes: calcCssGzip,
+        htmlRawBytes: calcHtmlRaw,
+        htmlGzipBytes: calcHtmlGzip,
+      };
+      if (
+        safeReadProp(hmTotals, 'fileCount', 'verifiedManifest.totals.fileCount') !== expectedTotals.fileCount ||
+        safeReadProp(hmTotals, 'rawBytes', 'verifiedManifest.totals.rawBytes') !== expectedTotals.rawBytes ||
+        safeReadProp(hmTotals, 'decimalKb', 'verifiedManifest.totals.decimalKb') !== expectedTotals.decimalKb ||
+        safeReadProp(hmTotals, 'gzipBytes', 'verifiedManifest.totals.gzipBytes') !== expectedTotals.gzipBytes ||
+        safeReadProp(hmTotals, 'gzipDecimalKb', 'verifiedManifest.totals.gzipDecimalKb') !== expectedTotals.gzipDecimalKb ||
+        safeReadProp(hmTotals, 'jsRawBytes', 'verifiedManifest.totals.jsRawBytes') !== expectedTotals.jsRawBytes ||
+        safeReadProp(hmTotals, 'jsGzipBytes', 'verifiedManifest.totals.jsGzipBytes') !== expectedTotals.jsGzipBytes ||
+        safeReadProp(hmTotals, 'cssRawBytes', 'verifiedManifest.totals.cssRawBytes') !== expectedTotals.cssRawBytes ||
+        safeReadProp(hmTotals, 'cssGzipBytes', 'verifiedManifest.totals.cssGzipBytes') !== expectedTotals.cssGzipBytes ||
+        safeReadProp(hmTotals, 'htmlRawBytes', 'verifiedManifest.totals.htmlRawBytes') !== expectedTotals.htmlRawBytes ||
+        safeReadProp(hmTotals, 'htmlGzipBytes', 'verifiedManifest.totals.htmlGzipBytes') !== expectedTotals.htmlGzipBytes
+      ) {
+        return null;
+      }
+
+      const clonedManifest: BuildManifest = {
+        schemaVersion: 1,
+        packageName: hvPackageName,
+        packageVersion: hvPackageVersion,
+        base: './',
+        phaserVersion: hmPhaserVersion,
+        viteVersion: hmViteVersion,
+        entry: {
+          html: 'index.html',
+          scripts: clonedScripts,
+          stylesheets: clonedStylesheets,
+        },
+        totals: expectedTotals,
+        files: clonedFiles,
+        aggregateSha256: hvAggregateSha256,
+      };
+      if (!evaluateBuildBudgets(clonedManifest).ok) {
+        return null;
+      }
+      validatedHintManifest = {
+        manifest: clonedManifest,
+        manifestRawBytes: hmRawBytes,
+      };
+    } catch {
+      return null;
+    }
+  }
+  if (requireManifest && validatedHintManifest === null) {
     return null;
   }
 
@@ -2888,19 +3221,22 @@ function tryVerifyArchiveWithPreVerifiedHint(
   }
 
   return {
-    ok: true,
-    mode: 'verify',
-    archivePath: resolvedArchivePath,
-    sha256FilePath: resolvedSha256Path,
-    archiveBytes: actualArchBytes,
-    archiveSha256: actualArchSha,
-    packageName: hvPackageName,
-    packageVersion: hvPackageVersion,
-    fileCount: hvFileCount,
-    aggregateSha256: hvAggregateSha256,
-    budgetsOk: true,
-    durationMs: roundMs(performance.now() - verifyStart),
-    errors: [],
+    report: {
+      ok: true,
+      mode: 'verify',
+      archivePath: resolvedArchivePath,
+      sha256FilePath: resolvedSha256Path,
+      archiveBytes: actualArchBytes,
+      archiveSha256: actualArchSha,
+      packageName: hvPackageName,
+      packageVersion: hvPackageVersion,
+      fileCount: hvFileCount,
+      aggregateSha256: hvAggregateSha256,
+      budgetsOk: true,
+      durationMs: roundMs(performance.now() - verifyStart),
+      errors: [],
+    },
+    verifiedManifest: validatedHintManifest,
   };
 }
 
@@ -3426,16 +3762,20 @@ function verifyReleaseReceiptInternal(
 
   if (archiveErrors.length === 0 && resolvedArchivePath !== null && resolvedSha256Path !== null) {
     const mustReadArchiveManifest = needManifest || parsedReceipt.maxBudgetPct !== null;
-    archiveVerifyReport =
-      !mustReadArchiveManifest && rawPreVerifiedArchive !== undefined
+    const preVerifiedRes =
+      rawPreVerifiedArchive !== undefined
         ? tryVerifyArchiveWithPreVerifiedHint(
             resolvedArchivePath,
             resolvedSha256Path,
             rawPreVerifiedArchive,
             validatedMaxArchiveUncompressedBytes,
+            mustReadArchiveManifest,
           )
         : null;
-    if (archiveVerifyReport === null) {
+    if (preVerifiedRes !== null) {
+      archiveVerifyReport = preVerifiedRes.report;
+      verifiedArchiveManifest = preVerifiedRes.verifiedManifest;
+    } else {
       const archiveRes = verifyAndReadReleaseArchive({
         archivePath: resolvedArchivePath,
         sha256FilePath: resolvedSha256Path,
@@ -3776,6 +4116,15 @@ export function verifyReleaseReceiptWithManifest(
   readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
 } {
   return verifyReleaseReceiptInternal(options, true);
+}
+
+export function verifyReleaseReceiptWithOptionalManifest(
+  options: VerifyReleaseReceiptOptions,
+): {
+  readonly report: ReleaseReceiptVerifyReport;
+  readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
+} {
+  return verifyReleaseReceiptInternal(options, false);
 }
 
 export function verifyReleaseReceipt(

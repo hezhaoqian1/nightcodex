@@ -54,6 +54,14 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   }
 }
 
+export function isSafeBuffer(value: unknown): value is Buffer {
+  try {
+    return utilTypes.isUint8Array(value) && Buffer.isBuffer(value);
+  } catch {
+    return false;
+  }
+}
+
 export const MAX_SAFE_CLI_ARGV_LENGTH = 100_000;
 export const MAX_SAFE_RELEASE_ARRAY_LENGTH = 1_000_000;
 
@@ -2316,40 +2324,43 @@ export function scanArtifactExternalUrls(options: {
       `Invalid scanArtifactExternalUrls options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const rawRelPosixPath: unknown = options.relPosixPath;
+  const rawRelPosixPath: unknown = safeReadProp(
+    rawOptions,
+    'relPosixPath',
+    'scanArtifactExternalUrls options.relPosixPath',
+  );
   if (typeof rawRelPosixPath !== 'string') {
     throw new Error(
       `Invalid relPosixPath "${formatUntrustedValue(rawRelPosixPath)}" (expected string).`,
     );
   }
-  const rawContent: unknown = options.content;
+  const rawContent: unknown = safeReadProp(
+    rawOptions,
+    'content',
+    'scanArtifactExternalUrls options.content',
+  );
   if (typeof rawContent !== 'string') {
     throw new Error(`Invalid content "${formatUntrustedValue(rawContent)}" (expected string).`);
   }
   let validatedCachedHtmlTags: readonly HtmlStartTag[] | undefined;
-  const rawCachedHtmlTags: unknown = options.cachedHtmlTags;
+  const rawCachedHtmlTags: unknown = safeReadProp(
+    rawOptions,
+    'cachedHtmlTags',
+    'scanArtifactExternalUrls options.cachedHtmlTags',
+  );
   if (rawCachedHtmlTags !== undefined) {
-    if (!isSafeArray(rawCachedHtmlTags)) {
-      throw new Error(
-        `Invalid cachedHtmlTags "${formatUntrustedValue(rawCachedHtmlTags)}" (expected array of HTML tag objects).`,
-      );
-    }
+    const cachedTagEntries = safeReadDenseArray(rawCachedHtmlTags, 'cachedHtmlTags');
     const tagsOut: HtmlStartTag[] = [];
-    for (let i = 0; i < rawCachedHtmlTags.length; i += 1) {
-      if (!(i in rawCachedHtmlTags)) {
-        throw new Error(
-          `Invalid cachedHtmlTags[${i}] (sparse array hole is forbidden; expected HTML tag object).`,
-        );
-      }
-      const rawTag: unknown = rawCachedHtmlTags[i];
+    for (let i = 0; i < cachedTagEntries.length; i += 1) {
+      const rawTag: unknown = cachedTagEntries[i];
       if (!isPlainObject(rawTag)) {
         throw new Error(
           `Invalid cachedHtmlTags[${i}] "${formatUntrustedValue(rawTag)}" (expected plain object).`,
         );
       }
-      const tagName = rawTag['tagName'];
-      const rawText = rawTag['rawText'];
-      const attrEntries = rawTag['attrEntries'];
+      const tagName = safeReadProp(rawTag, 'tagName', `cachedHtmlTags[${i}].tagName`);
+      const rawText = safeReadProp(rawTag, 'rawText', `cachedHtmlTags[${i}].rawText`);
+      const attrEntriesRaw = safeReadProp(rawTag, 'attrEntries', `cachedHtmlTags[${i}].attrEntries`);
       if (typeof tagName !== 'string') {
         throw new Error(
           `Invalid cachedHtmlTags[${i}].tagName "${formatUntrustedValue(tagName)}" (expected string).`,
@@ -2360,26 +2371,25 @@ export function scanArtifactExternalUrls(options: {
           `Invalid cachedHtmlTags[${i}].rawText "${formatUntrustedValue(rawText)}" (expected string).`,
         );
       }
-      if (!isSafeArray(attrEntries)) {
-        throw new Error(
-          `Invalid cachedHtmlTags[${i}].attrEntries "${formatUntrustedValue(attrEntries)}" (expected array).`,
-        );
-      }
+      const attrEntries = safeReadDenseArray(attrEntriesRaw, `cachedHtmlTags[${i}].attrEntries`);
       const validatedAttrs: { readonly name: string; readonly value: string }[] = [];
       for (let j = 0; j < attrEntries.length; j += 1) {
-        if (!(j in attrEntries)) {
-          throw new Error(
-            `Invalid cachedHtmlTags[${i}].attrEntries[${j}] (sparse array hole is forbidden).`,
-          );
-        }
         const rawAttr: unknown = attrEntries[j];
         if (!isPlainObject(rawAttr)) {
           throw new Error(
             `Invalid cachedHtmlTags[${i}].attrEntries[${j}] "${formatUntrustedValue(rawAttr)}" (expected { name: string, value: string }).`,
           );
         }
-        const attrName: unknown = rawAttr['name'];
-        const attrValue: unknown = rawAttr['value'];
+        const attrName: unknown = safeReadProp(
+          rawAttr,
+          'name',
+          `cachedHtmlTags[${i}].attrEntries[${j}].name`,
+        );
+        const attrValue: unknown = safeReadProp(
+          rawAttr,
+          'value',
+          `cachedHtmlTags[${i}].attrEntries[${j}].value`,
+        );
         if (typeof attrName !== 'string' || typeof attrValue !== 'string') {
           throw new Error(
             `Invalid cachedHtmlTags[${i}].attrEntries[${j}] "${formatUntrustedValue(rawAttr)}" (expected { name: string, value: string }).`,
@@ -3871,21 +3881,17 @@ export function buildArtifactManifest(
       `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult with string[] scripts and stylesheets).`,
     );
   }
-  const rawScripts: unknown = verification.scripts;
-  const rawStylesheets: unknown = verification.stylesheets;
-  if (!isSafeArray(rawScripts) || !isSafeArray(rawStylesheets)) {
-    throw new Error(
-      `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult with string[] scripts and stylesheets).`,
-    );
-  }
+  const rawScriptsEntries = safeReadDenseArray(
+    safeReadProp(verification, 'scripts', 'verification.scripts'),
+    'verification.scripts',
+  );
+  const rawStylesheetsEntries = safeReadDenseArray(
+    safeReadProp(verification, 'stylesheets', 'verification.stylesheets'),
+    'verification.stylesheets',
+  );
   const validatedScripts: string[] = [];
-  for (let i = 0; i < rawScripts.length; i += 1) {
-    if (!(i in rawScripts)) {
-      throw new Error(
-        `Invalid verification.scripts[${i}] (expected dense string[] without sparse holes).`,
-      );
-    }
-    const scriptItem: unknown = rawScripts[i];
+  for (let i = 0; i < rawScriptsEntries.length; i += 1) {
+    const scriptItem: unknown = rawScriptsEntries[i];
     if (typeof scriptItem !== 'string') {
       throw new Error(
         `Invalid verification.scripts[${i}] (expected dense string[] without sparse holes).`,
@@ -3894,13 +3900,8 @@ export function buildArtifactManifest(
     validatedScripts.push(scriptItem);
   }
   const validatedStylesheets: string[] = [];
-  for (let i = 0; i < rawStylesheets.length; i += 1) {
-    if (!(i in rawStylesheets)) {
-      throw new Error(
-        `Invalid verification.stylesheets[${i}] (expected dense string[] without sparse holes).`,
-      );
-    }
-    const styleItem: unknown = rawStylesheets[i];
+  for (let i = 0; i < rawStylesheetsEntries.length; i += 1) {
+    const styleItem: unknown = rawStylesheetsEntries[i];
     if (typeof styleItem !== 'string') {
       throw new Error(
         `Invalid verification.stylesheets[${i}] (expected dense string[] without sparse holes).`,
@@ -5183,13 +5184,13 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
   if (!isPlainObject(pass)) {
     throw new Error(`Invalid ${label} "${formatUntrustedValue(pass)}" (expected plain object).`);
   }
-  const manifest = pass['manifest'];
+  const manifest = safeReadProp(pass, 'manifest', `${label}.manifest`);
   if (!isPlainObject(manifest)) {
     throw new Error(
       `Invalid ${label}.manifest "${formatUntrustedValue(manifest)}" (expected plain object).`,
     );
   }
-  const entry = manifest['entry'];
+  const entry = safeReadProp(manifest, 'entry', `${label}.manifest.entry`);
   if (!isPlainObject(entry)) {
     throw new Error(
       `Invalid ${label}.manifest.entry "${formatUntrustedValue(entry)}" (expected plain object).`,
@@ -5200,20 +5201,13 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
     stylesheets: [],
   };
   for (const arrKey of ['scripts', 'stylesheets'] as const) {
-    const arr = entry[arrKey];
-    if (!isSafeArray(arr)) {
-      throw new Error(
-        `Invalid ${label}.manifest.entry.${arrKey} "${formatUntrustedValue(arr)}" (expected string array).`,
-      );
-    }
+    const arrEntries = safeReadDenseArray(
+      safeReadProp(entry, arrKey, `${label}.manifest.entry.${arrKey}`),
+      `${label}.manifest.entry.${arrKey}`,
+    );
     const copy: string[] = [];
-    for (let i = 0; i < arr.length; i += 1) {
-      if (!(i in arr)) {
-        throw new Error(
-          `Invalid ${label}.manifest.entry.${arrKey}[${i}] (sparse array hole is forbidden; expected string).`,
-        );
-      }
-      const item: unknown = arr[i];
+    for (let i = 0; i < arrEntries.length; i += 1) {
+      const item: unknown = arrEntries[i];
       if (typeof item !== 'string') {
         throw new Error(
           `Invalid ${label}.manifest.entry.${arrKey}[${i}] "${formatUntrustedValue(item)}" (expected string).`,
@@ -5223,32 +5217,25 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
     }
     copiedEntryArrays[arrKey] = copy;
   }
-  const totals = manifest['totals'];
+  const totals = safeReadProp(manifest, 'totals', `${label}.manifest.totals`);
   if (!isPlainObject(totals)) {
     throw new Error(
       `Invalid ${label}.manifest.totals "${formatUntrustedValue(totals)}" (expected plain object).`,
     );
   }
-  const files = manifest['files'];
-  if (!isSafeArray(files)) {
-    throw new Error(
-      `Invalid ${label}.manifest.files "${formatUntrustedValue(files)}" (expected array).`,
-    );
-  }
+  const fileEntries = safeReadDenseArray(
+    safeReadProp(manifest, 'files', `${label}.manifest.files`),
+    `${label}.manifest.files`,
+  );
   const copiedFiles: ArtifactFileEntry[] = [];
-  for (let i = 0; i < files.length; i += 1) {
-    if (!(i in files)) {
-      throw new Error(
-        `Invalid ${label}.manifest.files[${i}] (sparse array hole is forbidden; expected plain object).`,
-      );
-    }
-    const rawFileEntry: unknown = files[i];
+  for (let i = 0; i < fileEntries.length; i += 1) {
+    const rawFileEntry: unknown = fileEntries[i];
     if (!isPlainObject(rawFileEntry)) {
       throw new Error(
         `Invalid ${label}.manifest.files[${i}] "${formatUntrustedValue(rawFileEntry)}" (expected plain object).`,
       );
     }
-    const filePathVal = rawFileEntry['path'];
+    const filePathVal = safeReadProp(rawFileEntry, 'path', `${label}.manifest.files[${i}].path`);
     if (typeof filePathVal !== 'string' || filePathVal.length === 0) {
       throw new Error(
         `Invalid ${label}.manifest.files[${i}].path "${formatUntrustedValue(filePathVal)}" (expected non-empty string).`,
@@ -5256,45 +5243,45 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
     }
     copiedFiles.push({
       path: filePathVal,
-      kind: rawFileEntry['kind'] as ArtifactKind,
-      rawBytes: rawFileEntry['rawBytes'] as number,
-      decimalKb: rawFileEntry['decimalKb'] as number,
-      gzipBytes: rawFileEntry['gzipBytes'] as number,
-      gzipDecimalKb: rawFileEntry['gzipDecimalKb'] as number,
-      sha256: rawFileEntry['sha256'] as string,
+      kind: safeReadProp(rawFileEntry, 'kind', `${label}.manifest.files[${i}].kind`) as ArtifactKind,
+      rawBytes: safeReadProp(rawFileEntry, 'rawBytes', `${label}.manifest.files[${i}].rawBytes`) as number,
+      decimalKb: safeReadProp(rawFileEntry, 'decimalKb', `${label}.manifest.files[${i}].decimalKb`) as number,
+      gzipBytes: safeReadProp(rawFileEntry, 'gzipBytes', `${label}.manifest.files[${i}].gzipBytes`) as number,
+      gzipDecimalKb: safeReadProp(rawFileEntry, 'gzipDecimalKb', `${label}.manifest.files[${i}].gzipDecimalKb`) as number,
+      sha256: safeReadProp(rawFileEntry, 'sha256', `${label}.manifest.files[${i}].sha256`) as string,
     });
   }
   const copiedTotals: BuildManifest['totals'] = {
-    fileCount: totals['fileCount'] as number,
-    rawBytes: totals['rawBytes'] as number,
-    decimalKb: totals['decimalKb'] as number,
-    gzipBytes: totals['gzipBytes'] as number,
-    gzipDecimalKb: totals['gzipDecimalKb'] as number,
-    jsRawBytes: totals['jsRawBytes'] as number,
-    jsGzipBytes: totals['jsGzipBytes'] as number,
-    cssRawBytes: totals['cssRawBytes'] as number,
-    cssGzipBytes: totals['cssGzipBytes'] as number,
-    htmlRawBytes: totals['htmlRawBytes'] as number,
-    htmlGzipBytes: totals['htmlGzipBytes'] as number,
+    fileCount: safeReadProp(totals, 'fileCount', `${label}.manifest.totals.fileCount`) as number,
+    rawBytes: safeReadProp(totals, 'rawBytes', `${label}.manifest.totals.rawBytes`) as number,
+    decimalKb: safeReadProp(totals, 'decimalKb', `${label}.manifest.totals.decimalKb`) as number,
+    gzipBytes: safeReadProp(totals, 'gzipBytes', `${label}.manifest.totals.gzipBytes`) as number,
+    gzipDecimalKb: safeReadProp(totals, 'gzipDecimalKb', `${label}.manifest.totals.gzipDecimalKb`) as number,
+    jsRawBytes: safeReadProp(totals, 'jsRawBytes', `${label}.manifest.totals.jsRawBytes`) as number,
+    jsGzipBytes: safeReadProp(totals, 'jsGzipBytes', `${label}.manifest.totals.jsGzipBytes`) as number,
+    cssRawBytes: safeReadProp(totals, 'cssRawBytes', `${label}.manifest.totals.cssRawBytes`) as number,
+    cssGzipBytes: safeReadProp(totals, 'cssGzipBytes', `${label}.manifest.totals.cssGzipBytes`) as number,
+    htmlRawBytes: safeReadProp(totals, 'htmlRawBytes', `${label}.manifest.totals.htmlRawBytes`) as number,
+    htmlGzipBytes: safeReadProp(totals, 'htmlGzipBytes', `${label}.manifest.totals.htmlGzipBytes`) as number,
   };
   return {
-    durationMs: pass['durationMs'] as number,
-    manifestSha256: pass['manifestSha256'] as string,
+    durationMs: safeReadProp(pass, 'durationMs', `${label}.durationMs`) as number,
+    manifestSha256: safeReadProp(pass, 'manifestSha256', `${label}.manifestSha256`) as string,
     manifest: {
-      schemaVersion: manifest['schemaVersion'] as 1,
-      packageName: manifest['packageName'] as string,
-      packageVersion: manifest['packageVersion'] as string,
-      base: manifest['base'] as string,
-      phaserVersion: manifest['phaserVersion'] as string,
-      viteVersion: manifest['viteVersion'] as string,
+      schemaVersion: safeReadProp(manifest, 'schemaVersion', `${label}.manifest.schemaVersion`) as 1,
+      packageName: safeReadProp(manifest, 'packageName', `${label}.manifest.packageName`) as string,
+      packageVersion: safeReadProp(manifest, 'packageVersion', `${label}.manifest.packageVersion`) as string,
+      base: safeReadProp(manifest, 'base', `${label}.manifest.base`) as string,
+      phaserVersion: safeReadProp(manifest, 'phaserVersion', `${label}.manifest.phaserVersion`) as string,
+      viteVersion: safeReadProp(manifest, 'viteVersion', `${label}.manifest.viteVersion`) as string,
       entry: {
-        html: entry['html'] as 'index.html',
+        html: safeReadProp(entry, 'html', `${label}.manifest.entry.html`) as 'index.html',
         scripts: copiedEntryArrays.scripts,
         stylesheets: copiedEntryArrays.stylesheets,
       },
       totals: copiedTotals,
       files: copiedFiles,
-      aggregateSha256: manifest['aggregateSha256'] as string,
+      aggregateSha256: safeReadProp(manifest, 'aggregateSha256', `${label}.manifest.aggregateSha256`) as string,
     },
   };
 }
@@ -5472,18 +5459,25 @@ export async function runReleaseBuild(
     );
   }
   const resolvedRepoRoot = resolveSafeRepoRoot(repoRoot);
-  const safeOutDir = resolveSafeProgrammaticOutDir(options.outDir, resolvedRepoRoot);
-  const rawVerifyReproducible: unknown = options.verifyReproducible;
+  const safeOutDir = resolveSafeProgrammaticOutDir(
+    safeReadProp(rawOpts, 'outDir', 'build options.outDir') as string,
+    resolvedRepoRoot,
+  );
+  const rawVerifyReproducible: unknown = safeReadProp(
+    rawOpts,
+    'verifyReproducible',
+    'build options.verifyReproducible',
+  );
   if (typeof rawVerifyReproducible !== 'boolean') {
     throw new Error(
       `Invalid verifyReproducible "${formatUntrustedValue(rawVerifyReproducible)}" (expected boolean).`,
     );
   }
-  const rawJson: unknown = options.json;
+  const rawJson: unknown = safeReadProp(rawOpts, 'json', 'build options.json');
   if (rawJson !== undefined && typeof rawJson !== 'boolean') {
     throw new Error(`Invalid json "${formatUntrustedValue(rawJson)}" (expected boolean).`);
   }
-  const rawHelp: unknown = options.help;
+  const rawHelp: unknown = safeReadProp(rawOpts, 'help', 'build options.help');
   if (rawHelp !== undefined && typeof rawHelp !== 'boolean') {
     throw new Error(`Invalid help "${formatUntrustedValue(rawHelp)}" (expected boolean).`);
   }

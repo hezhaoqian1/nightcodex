@@ -4374,6 +4374,39 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
         smoke: null,
       });
       expect(extremeNotes).not.toContain('Infinity');
+
+      // Commit 24c P1 #3: renderReleaseNotesMarkdown & bundleReleaseArtifacts guard throwing getters (zero raw TypeError)
+      const throwingNotesInput = Object.defineProperty({}, 'packageName', {
+        enumerable: true,
+        get() {
+          throw new TypeError('bundle-notes-pkg-boom');
+        },
+      });
+      expect(() => {
+        try {
+          renderReleaseNotesMarkdown(throwingNotesInput as unknown as Parameters<typeof renderReleaseNotesMarkdown>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release notes/i);
+
+      const throwingBundleOpts = Object.defineProperty({}, 'force', {
+        enumerable: true,
+        get() {
+          throw new TypeError('bundle-opts-force-boom');
+        },
+      });
+      expect(() => {
+        try {
+          bundleReleaseArtifacts(throwingBundleOpts as unknown as Parameters<typeof bundleReleaseArtifacts>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid bundle options/i);
     } finally {
       fs.rmSync(tmpNested, { recursive: true, force: true });
     }
