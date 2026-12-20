@@ -1794,8 +1794,9 @@ export function auditPlaytestDocSyntax(
   //     screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
-    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|p99|p95|bMax|openWallMs|firstRafMs|wall)=\d|\b\d+\s*LT\b|>\s*50(?:ms)?=\d|\d+\.\d+ms\s*\/\s*\d+\.\d+ms)/;
+    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|p99|p95|bMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:ms`?\s*)?LT\b|>\s*50(?:ms)?=\d|\d+\.\d+ms\s*\/\s*\d+\.\d+ms)/;
   const shotsTriggerRe = /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)/g;
+  const explicitShotsRe = /^`?shots=ON`?$/;
   const docLines = docText.split(/\r?\n/);
   let inCodeFence = false;
   for (let lineIdx = 0; lineIdx < docLines.length; lineIdx += 1) {
@@ -1807,57 +1808,64 @@ export function auditPlaytestDocSyntax(
     if (inCodeFence || /^\s*#/.test(line)) {
       continue;
     }
-    // [R65-6] Audit prose clauses (`；`/`。`/`;`) so `VIS_CAPTURE_EXIT` / `截屏采拍` / `截屏通宵`
-    // and metrics placed before `shots=ON` cannot slip past caliber-isolation enforcement.
+    // [R65-6][R66-4] Audit prose clauses (`；`/`。`/`;`) across ALL shots=ON triggers
+    // (`shots=ON`, `VIS_(CAPTURE_)EXIT`, `截屏采拍`/`截屏通宵`) with per-group tag consumption
+    // so mixed-trigger runs & `ms LT`/`LT=0` metrics cannot share a single tag or slip past Rule 6.
     const clauses = line.split(/[；。;]/);
     for (let cIdx = 0; cIdx < clauses.length; cIdx += 1) {
       const clause = clauses[cIdx]!;
-      const shotsExplicitMatches = Array.from(clause.matchAll(/`?shots=ON`?/g));
-      if (shotsExplicitMatches.length >= 2) {
-        let usedTagEnd = 0;
-        for (let mIdx = 0; mIdx < shotsExplicitMatches.length; mIdx += 1) {
-          const m = shotsExplicitMatches[mIdx]!;
-          const start = m.index ?? 0;
-          const end = start + m[0].length;
-          const prevEnd =
-            mIdx > 0
-              ? (shotsExplicitMatches[mIdx - 1]!.index ?? 0) +
-                shotsExplicitMatches[mIdx - 1]![0].length
-              : 0;
-          const nextStart =
-            mIdx + 1 < shotsExplicitMatches.length
-              ? (shotsExplicitMatches[mIdx + 1]!.index ?? clause.length)
-              : clause.length;
-          const beforeStart = Math.max(prevEnd, usedTagEnd, start - 96);
-          const beforeSub = beforeStart < start ? clause.slice(beforeStart, start) : '';
-          const afterEnd = Math.min(nextStart, end + 260);
-          const afterSub = clause.slice(end, afterEnd);
-          if (shotsPerfMetricRe.test(beforeSub) || shotsPerfMetricRe.test(afterSub)) {
-            const beforeTagIdx = beforeSub.indexOf(SHOTS_CALIBER_TAG);
-            const afterTagIdx = afterSub.indexOf(SHOTS_CALIBER_TAG);
-            if (beforeTagIdx >= 0) {
-              usedTagEnd = Math.max(usedTagEnd, beforeStart + beforeTagIdx + SHOTS_CALIBER_TAG.length);
-            } else if (afterTagIdx >= 0) {
-              usedTagEnd = Math.max(usedTagEnd, end + afterTagIdx + SHOTS_CALIBER_TAG.length);
-            } else {
-              const snippet = (beforeSub + m[0] + afterSub).trim().slice(0, 120);
-              errors.push(
-                `line ${lineIdx + 1}: shots=ON performance clause missing "${SHOTS_CALIBER_TAG}": ${snippet}`,
-              );
-            }
+      const triggerMatches = Array.from(clause.matchAll(shotsTriggerRe));
+      if (triggerMatches.length === 0) {
+        continue;
+      }
+      const groups: Array<{ start: number; end: number; lastText: string }> = [];
+      for (const m of triggerMatches) {
+        const mStart = m.index ?? 0;
+        const mEnd = mStart + m[0].length;
+        const prev = groups.length > 0 ? groups[groups.length - 1]! : null;
+        if (prev !== null) {
+          const between = clause.slice(prev.end, mStart);
+          const bothExplicitShots =
+            explicitShotsRe.test(prev.lastText) && explicitShotsRe.test(m[0]);
+          if (!bothExplicitShots && !shotsPerfMetricRe.test(between)) {
+            prev.end = mEnd;
+            prev.lastText = m[0];
+            continue;
           }
         }
-        continue;
+        groups.push({ start: mStart, end: mEnd, lastText: m[0] });
       }
-      shotsTriggerRe.lastIndex = 0;
-      if (!shotsTriggerRe.test(clause)) {
-        continue;
-      }
-      if (shotsPerfMetricRe.test(clause) && !clause.includes(SHOTS_CALIBER_TAG)) {
-        const snippet = clause.trim().slice(0, 120);
-        errors.push(
-          `line ${lineIdx + 1}: shots=ON performance clause missing "${SHOTS_CALIBER_TAG}": ${snippet}`,
-        );
+      let usedTagEnd = 0;
+      for (let gIdx = 0; gIdx < groups.length; gIdx += 1) {
+        const g = groups[gIdx]!;
+        const prevEnd = gIdx > 0 ? groups[gIdx - 1]!.end : 0;
+        const nextStart = gIdx + 1 < groups.length ? groups[gIdx + 1]!.start : clause.length;
+        const beforeStart = Math.max(prevEnd, usedTagEnd, g.start - 96);
+        const beforeSub = beforeStart < g.start ? clause.slice(beforeStart, g.start) : '';
+        const groupText = clause.slice(g.start, g.end);
+        const afterEnd = Math.min(nextStart, g.end + 260);
+        const afterSub = clause.slice(g.end, afterEnd);
+        if (
+          shotsPerfMetricRe.test(beforeSub) ||
+          shotsPerfMetricRe.test(groupText) ||
+          shotsPerfMetricRe.test(afterSub)
+        ) {
+          const beforeTagIdx = beforeSub.indexOf(SHOTS_CALIBER_TAG);
+          const groupTagIdx = groupText.indexOf(SHOTS_CALIBER_TAG);
+          const afterTagIdx = afterSub.indexOf(SHOTS_CALIBER_TAG);
+          if (beforeTagIdx >= 0) {
+            usedTagEnd = Math.max(usedTagEnd, beforeStart + beforeTagIdx + SHOTS_CALIBER_TAG.length);
+          } else if (groupTagIdx >= 0) {
+            usedTagEnd = Math.max(usedTagEnd, g.start + groupTagIdx + SHOTS_CALIBER_TAG.length);
+          } else if (afterTagIdx >= 0) {
+            usedTagEnd = Math.max(usedTagEnd, g.end + afterTagIdx + SHOTS_CALIBER_TAG.length);
+          } else {
+            const snippet = (beforeSub + groupText + afterSub).trim().slice(0, 120);
+            errors.push(
+              `line ${lineIdx + 1}: shots=ON performance clause missing "${SHOTS_CALIBER_TAG}": ${snippet}`,
+            );
+          }
+        }
       }
     }
   }
