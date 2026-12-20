@@ -47,14 +47,19 @@ export function resolveEffectiveMeasuredHz(fp: {
   readonly medianMs?: number;
   readonly effectiveHz?: number;
 }): number {
-  const reportedHz =
-    typeof fp.effectiveHz === 'number' && Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0
-      ? Math.max(1, Math.round(fp.effectiveHz))
-      : 0;
+  const hasExplicitEffectiveHz = fp.effectiveHz !== undefined;
+  const effectiveHzValid =
+    typeof fp.effectiveHz === 'number' && Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0;
+  const reportedHz = effectiveHzValid ? Math.max(1, Math.round(fp.effectiveHz!)) : 0;
   if (fp.medianMs !== undefined) {
     const hzFromMedian = effectiveHzFromMedianMs(fp.medianMs);
     if (hzFromMedian <= 0) {
       return 0;
+    }
+    if (hasExplicitEffectiveHz && !effectiveHzValid) {
+      // [R60-5] Preserve low-Hz (<50Hz) degradation signal from medianMs (e.g. 41.7ms -> 24Hz),
+      // but NEVER fabricate canonical >=50Hz (60Hz) when effectiveHz is explicitly 0/NaN/negative.
+      return hzFromMedian < CANONICAL_MIN_60HZ ? hzFromMedian : 0;
     }
     return reportedHz > 0 ? Math.min(hzFromMedian, reportedHz) : hzFromMedian;
   }

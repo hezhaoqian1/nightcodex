@@ -749,20 +749,39 @@ export function shouldCaptureCourtyardHearthKindledShot(
   ) {
     return false;
   }
-  if (
-    state.floor !== 1 ||
-    state.floorThemeMode !== true ||
-    state.floorTheme?.ruleId !== 'standard_lantern'
-  ) {
+  if (state.floor !== 1 || state.floorThemeMode !== true) {
+    return false;
+  }
+  // [R60-1] Single-read snapshot of `state.floorTheme` & bounded `hasOwnProperty` scan;
+  // matches `src/ui/liveAdapter.ts:12838` requiring `turnsRemaining > 0` for active kindled state.
+  const floorTheme = state.floorTheme;
+  if (floorTheme == null || floorTheme.ruleId !== 'standard_lantern') {
     return false;
   }
   if (kindledHearthThisStep) {
     return true;
   }
-  return (
-    Array.isArray(state.floorTheme.courtyardHearths) &&
-    state.floorTheme.courtyardHearths.some((h) => h != null && h.state === 'kindled')
-  );
+  const hearths = floorTheme.courtyardHearths;
+  if (!Array.isArray(hearths)) {
+    return false;
+  }
+  const maxScan = Math.min(hearths.length, 16);
+  for (let i = 0; i < maxScan; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(hearths, i)) {
+      continue;
+    }
+    const h = hearths[i];
+    if (
+      h != null &&
+      h.state === 'kindled' &&
+      typeof h.turnsRemaining === 'number' &&
+      Number.isFinite(h.turnsRemaining) &&
+      h.turnsRemaining > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -2807,13 +2826,31 @@ export function validateBattleEntries(
     let runRawEntries = 0;
     let runLowHzFiltered = 0;
 
-    const rawRunMedianMs = run.framePacing?.medianMs;
+    const runFramePacing = run.framePacing;
+    const rawRunMedianMs = runFramePacing?.medianMs;
     const hasRunMedian =
-      typeof rawRunMedianMs === 'number' && Number.isFinite(rawRunMedianMs) && rawRunMedianMs > 0;
+      typeof rawRunMedianMs === 'number' && effectiveHzFromMedianMs(rawRunMedianMs) > 0;
+    if (rawRunMedianMs !== undefined && !hasRunMedian) {
+      errors.push(
+        `${run.runLabel}: invalid/unmeasured run framePacing medianMs=${String(rawRunMedianMs)}ms`,
+      );
+    }
+    const rawRunEffectiveHz = runFramePacing?.effectiveHz;
+    if (
+      rawRunEffectiveHz !== undefined &&
+      (!Number.isFinite(rawRunEffectiveHz) || rawRunEffectiveHz <= 0)
+    ) {
+      errors.push(
+        `${run.runLabel}: invalid run framePacing effectiveHz=${String(rawRunEffectiveHz)}`,
+      );
+    }
     const runMedianMs = hasRunMedian ? rawRunMedianMs : 0;
     const runEffectiveHz =
-      hasRunMedian && run.framePacing !== undefined
-        ? resolveEffectiveMeasuredHz(run.framePacing)
+      hasRunMedian && runFramePacing !== undefined
+        ? resolveEffectiveMeasuredHz({
+            medianMs: rawRunMedianMs,
+            ...(rawRunEffectiveHz !== undefined ? { effectiveHz: rawRunEffectiveHz } : {}),
+          })
         : 0;
     if (runEffectiveHz > 0) {
       runHzSamples.push(runEffectiveHz);

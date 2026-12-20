@@ -792,4 +792,227 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
     );
     expect(surviveAfter.party.members[1]?.hp).toBe(1);
   });
+
+  it('Wave R141 on_enter passive parity: voluntary/forced switchForecast 入场 summary and affordability match real step(switch_active) execution', () => {
+    const readStatusStacks = (unit: CreatureInstance, statusId: string): number =>
+      unit.statuses
+        .filter((st) => st.id === statusId)
+        .reduce((sum, st) => sum + st.stacks, 0);
+    const readShieldAbsorbed = (after: RunState, targetUid: string): number =>
+      after.lastEvents.reduce((sum, ev) => {
+        if (
+          (ev.type === 'attack_resolved' || ev.type === 'status_damage') &&
+          ev.targetUid === targetUid
+        ) {
+          return sum + ev.blockedByShield;
+        }
+        return sum;
+      }, 0);
+
+    const onEnterCases: ReadonlyArray<{
+      readonly speciesId: string;
+      readonly expectedSummary: string;
+      readonly checkEffect: (before: RunState, after: RunState) => void;
+    }> = [
+      {
+        speciesId: 'seal_edict',
+        expectedSummary: '入场「敕令镇殿」(获盾/+2印/降敌意8)',
+        checkEffect: (before, after) => {
+          const beforeBench = before.party.members[1]!;
+          const afterBench = after.party.members[1]!;
+          const beforeEnemy = before.battle!.enemies[0]!;
+          const afterEnemy = after.battle!.enemies[0]!;
+          expect(afterBench.shield + readShieldAbsorbed(after, beforeBench.uid)).toBeGreaterThan(
+            beforeBench.shield,
+          );
+          expect(readStatusStacks(afterEnemy, 'seal')).toBeGreaterThan(
+            readStatusStacks(beforeEnemy, 'seal'),
+          );
+        },
+      },
+      {
+        speciesId: 'echo_chime',
+        expectedSummary: '入场「石磬沉响」(群伤/+1鸣)',
+        checkEffect: (before, after) => {
+          const beforeBench = before.party.members[1]!;
+          const beforeEnemy = before.battle!.enemies[0]!;
+          const afterEnemy = after.battle!.enemies[0]!;
+          expect(readStatusStacks(afterEnemy, 'echo')).toBeGreaterThan(
+            readStatusStacks(beforeEnemy, 'echo'),
+          );
+          expect(
+            after.lastEvents.some(
+              (ev) => ev.type === 'attack_resolved' && ev.actorUid === beforeBench.uid,
+            ),
+          ).toBe(true);
+        },
+      },
+      {
+        speciesId: 'ember_billow',
+        expectedSummary: '入场「沧澜炙涛」(群伤/获盾/+1烬)',
+        checkEffect: (before, after) => {
+          const beforeBench = before.party.members[1]!;
+          const afterBench = after.party.members[1]!;
+          expect(afterBench.shield + readShieldAbsorbed(after, beforeBench.uid)).toBeGreaterThan(
+            beforeBench.shield,
+          );
+          expect(readStatusStacks(afterBench, 'ember')).toBeGreaterThan(
+            readStatusStacks(beforeBench, 'ember'),
+          );
+          expect(
+            after.lastEvents.some(
+              (ev) => ev.type === 'attack_resolved' && ev.actorUid === beforeBench.uid,
+            ),
+          ).toBe(true);
+        },
+      },
+    ];
+
+    for (const tc of onEnterCases) {
+      const run = createRun(14101, {
+        maxFloors: 5,
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: tc.speciesId },
+          { speciesId: 'corrode_moss' },
+        ],
+        content: CONTENT_PACK,
+      });
+      const battle = walkIntoNearestEncounter(run);
+      expect(battle, `expected battle for ${tc.speciesId}`).not.toBeNull();
+      if (battle === null) continue;
+
+      // Keep enemies tanky so on_enter damage does not end battle before verifying passive delta
+      const tankyBattle: RunState = {
+        ...battle,
+        battle: {
+          ...battle.battle!,
+          enemies: battle.battle!.enemies.map((e) => ({ ...e, hp: 200, maxHp: 200 })),
+        },
+      };
+
+      // (a) Voluntary switch: tooltip surfaces exact on_enter summary, incoming/net damage parity holds,
+      //     AND real step executes the on_enter passive
+      const parityRes = assertSwitchForecastParity(tankyBattle, `r141:${tc.speciesId}`, CONTENT_PACK);
+      expect(parityRes.checkedCount).toBeGreaterThanOrEqual(2);
+      const voluntaryHashBefore = stateHash(tankyBattle);
+      const voluntaryVm = projectRunStateToViewModel(tankyBattle, { content: CONTENT_PACK });
+      expect(stateHash(tankyBattle)).toBe(voluntaryHashBefore);
+      const voluntaryForecast = voluntaryVm.party[1]?.switchForecast;
+      expect(voluntaryForecast?.isForcedSwitch).toBe(false);
+      expect(voluntaryForecast?.tooltip).toContain(tc.expectedSummary);
+      const voluntaryAfter = step(
+        tankyBattle,
+        { type: 'switch_active', memberIndex: 1 },
+        CONTENT_PACK,
+      );
+      expect(voluntaryAfter.party.activeIndex).toBe(1);
+      tc.checkEffect(tankyBattle, voluntaryAfter);
+
+      // (b) Forced switch (active HP=0): forecast reports 0 incoming / non-lethal + on_enter summary,
+      //     AND real step switches in with zero enemy attacks while executing on_enter passive!
+      const forcedBattle: RunState = {
+        ...tankyBattle,
+        party: {
+          ...tankyBattle.party,
+          activeIndex: 0,
+          members: tankyBattle.party.members.map((m, idx) => (idx === 0 ? { ...m, hp: 0 } : m)),
+        },
+      };
+      const forcedHashBefore = stateHash(forcedBattle);
+      const forcedVm = projectRunStateToViewModel(forcedBattle, { content: CONTENT_PACK });
+      expect(stateHash(forcedBattle)).toBe(forcedHashBefore);
+      const forcedForecast = forcedVm.party[1]?.switchForecast;
+      expect(forcedForecast?.isForcedSwitch).toBe(true);
+      expect(forcedForecast?.estimatedNetDamage).toBe(0);
+      expect(forcedForecast?.lethalRisk).toBe(false);
+      expect(forcedForecast?.tooltip).toContain(tc.expectedSummary);
+      const forcedAfter = step(
+        forcedBattle,
+        { type: 'switch_active', memberIndex: 1 },
+        CONTENT_PACK,
+      );
+      expect(forcedAfter.party.activeIndex).toBe(1);
+      expect(
+        forcedAfter.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.targetUid === forcedBattle.party.members[1]!.uid,
+        ),
+      ).toBe(false);
+      tc.checkEffect(forcedBattle, forcedAfter);
+    }
+
+    // (c) Unaffordable charge-gated on_enter passive: omitted in forecast AND skipped by real step()
+    const chargeGatedPassive: SkillDef = {
+      id: 'reg_r141_charge_enter',
+      name: '雷纹入阵',
+      description: '消耗2充能对敌造成伤害',
+      element: 'metal',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 80,
+      basePower: 14,
+      cost: { type: 'charge', amount: 2 },
+      effects: [{ kind: 'damage', power: 14 }],
+    };
+    const gatedPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, chargeGatedPassive],
+    };
+    const baseBattle = walkIntoNearestEncounter(
+      createRun(42, { maxFloors: 5, starterParty: ROSTERS[0]!, content: gatedPack }),
+    );
+    expect(baseBattle).not.toBeNull();
+    const foe = makeUnit(baseBattle!.battle!.enemies[0]!, {
+      uid: 'r141_foe',
+      hp: 200,
+      maxHp: 200,
+      spd: 5,
+    });
+    const benchTemplate = makeUnit(baseBattle!.party.members[1]!, {
+      uid: 'r141_gated_bench',
+      hp: 100,
+      maxHp: 100,
+      charge: 1,
+      maxCharge: 4,
+      skillIds: ['uni_stone_step', chargeGatedPassive.id],
+    });
+    const unmetState = buildControlledBattle(baseBattle!, {
+      activeIndex: 0,
+      content: gatedPack,
+      members: [
+        makeUnit(baseBattle!.party.members[0]!, { uid: 'r141_active', hp: 0, maxHp: 100 }),
+        benchTemplate,
+        makeUnit(baseBattle!.party.members[2]!, { uid: 'r141_b2', hp: 100, maxHp: 100 }),
+      ],
+      enemies: [foe],
+    });
+    const unmetVm = projectRunStateToViewModel(unmetState, { content: gatedPack });
+    expect(unmetVm.party[1]?.switchForecast?.tooltip).not.toContain('入场「雷纹入阵」');
+    const unmetAfter = step(unmetState, { type: 'switch_active', memberIndex: 1 }, gatedPack);
+    expect(
+      unmetAfter.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === 'r141_gated_bench',
+      ),
+    ).toBe(false);
+
+    const metState = buildControlledBattle(baseBattle!, {
+      activeIndex: 0,
+      content: gatedPack,
+      members: [
+        unmetState.party.members[0]!,
+        { ...benchTemplate, charge: 2 },
+        unmetState.party.members[2]!,
+      ],
+      enemies: [foe],
+    });
+    const metVm = projectRunStateToViewModel(metState, { content: gatedPack });
+    expect(metVm.party[1]?.switchForecast?.tooltip).toContain('入场「雷纹入阵」');
+    const metAfter = step(metState, { type: 'switch_active', memberIndex: 1 }, gatedPack);
+    expect(
+      metAfter.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === 'r141_gated_bench',
+      ),
+    ).toBe(true);
+  });
 });
