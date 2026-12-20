@@ -7968,7 +7968,7 @@ export function igniteSteleBrazier(
     if (!posSnap.ok) {
       return failClosed();
     }
-    if (matchedIdx !== -1 || posSnap.point === null) {
+    if (posSnap.point === null) {
       continue;
     }
     const bPos = posSnap.point;
@@ -7984,13 +7984,26 @@ export function igniteSteleBrazier(
       continue;
     }
 
+    // Validate all target properties strictly <= 1x for every 'unlit' candidate
+    // at targetPos (whether before or after matchedIdx, and before skipping
+    // malformed id/radii) so throwing getters fail closed independent of order
+    // while non-target-pos siblings still skip reading non-pos properties.
     const idRead = tryReadProp(b, 'id');
     const lightRead = tryReadProp(b, 'lightRadius');
     const alertRead = tryReadProp(b, 'alertRadius');
-    if (!idRead.ok || !lightRead.ok || !alertRead.ok) {
+    const roomIdRead = tryReadProp(b, 'roomId');
+    const turnsRead = tryReadProp(b, 'turnsRemaining');
+    if (
+      !idRead.ok ||
+      !lightRead.ok ||
+      !alertRead.ok ||
+      !roomIdRead.ok ||
+      !turnsRead.ok
+    ) {
       return failClosed();
     }
     if (
+      matchedIdx !== -1 ||
       typeof idRead.value !== 'string' ||
       typeof lightRead.value !== 'number' ||
       !Number.isFinite(lightRead.value) ||
@@ -8000,12 +8013,6 @@ export function igniteSteleBrazier(
       alertRead.value < 0
     ) {
       continue;
-    }
-
-    const roomIdRead = tryReadProp(b, 'roomId');
-    const turnsRead = tryReadProp(b, 'turnsRemaining');
-    if (!roomIdRead.ok || !turnsRead.ok) {
-      return failClosed();
     }
 
     const clonedBrazier = cloneObjectSafe<SteleBrazierNode>(b, {
@@ -9577,7 +9584,7 @@ export function kindleCourtyardHearth(
     if (!posSnap.ok) {
       return failClosed();
     }
-    if (matchedIdx !== -1 || posSnap.point === null) {
+    if (posSnap.point === null) {
       continue;
     }
     const hPos = posSnap.point;
@@ -9593,28 +9600,35 @@ export function kindleCourtyardHearth(
       continue;
     }
 
+    // Validate all target properties strictly <= 1x for every 'dim' candidate
+    // at targetPos (whether before or after matchedIdx, and before skipping
+    // malformed id/radii) so throwing getters fail closed independent of order
+    // while non-target-pos siblings still skip reading non-pos properties.
     const idRead = tryReadProp(h, 'id');
-    if (!idRead.ok) {
-      return failClosed();
-    }
-    if (typeof idRead.value !== 'string' || idRead.value.length === 0) {
-      continue;
-    }
     const kindledRadiusRead = tryReadProp(h, 'kindledRadius');
     const emberRadiusRead = tryReadProp(h, 'emberRadius');
-    if (!kindledRadiusRead.ok || !emberRadiusRead.ok) {
+    const roomIdRead = tryReadProp(h, 'roomId');
+    const turnsRead = tryReadProp(h, 'turnsRemaining');
+    if (
+      !idRead.ok ||
+      !kindledRadiusRead.ok ||
+      !emberRadiusRead.ok ||
+      !roomIdRead.ok ||
+      !turnsRead.ok
+    ) {
       return failClosed();
+    }
+    if (
+      matchedIdx !== -1 ||
+      typeof idRead.value !== 'string' ||
+      idRead.value.length === 0
+    ) {
+      continue;
     }
     const effKindled = readPositiveSafeRadius(kindledRadiusRead.value);
     const effEmber = readPositiveSafeRadius(emberRadiusRead.value);
     if (effEmber < 1 || effKindled <= effEmber) {
       continue;
-    }
-
-    const roomIdRead = tryReadProp(h, 'roomId');
-    const turnsRead = tryReadProp(h, 'turnsRemaining');
-    if (!roomIdRead.ok || !turnsRead.ok) {
-      return failClosed();
     }
 
     const clonedHearth = cloneObjectSafe<CourtyardHearthNode>(h, {

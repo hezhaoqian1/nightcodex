@@ -1760,13 +1760,34 @@ export function mountCodexModal(
   }
 
   function readGridHasMoreBelow(): boolean {
-    const maxScroll = gridPane.scrollHeight - gridPane.clientHeight;
-    return (
-      Number.isFinite(maxScroll) &&
-      maxScroll > 4 &&
-      Number.isFinite(gridPane.scrollTop) &&
-      gridPane.scrollTop < maxScroll - 4
-    );
+    const scrollHeight = gridPane.scrollHeight;
+    const clientHeight = gridPane.clientHeight;
+    const scrollTop = gridPane.scrollTop;
+    const maxScroll = scrollHeight - clientHeight;
+    if (
+      !Number.isFinite(maxScroll) ||
+      maxScroll <= 4 ||
+      !Number.isFinite(scrollTop) ||
+      scrollTop >= maxScroll - 4
+    ) {
+      return false;
+    }
+    // R69-B8V R2 ([R146-2][P1] + [R147-3][P2]): .nc-codex-grid-pane reserves 46px permanent padding-bottom for the 42px bottom fade cue.
+    // When remaining scroll sits within that 46px reserve, verify real card content (gridRect.bottom) actually extends >4px below paneRect.bottom
+    // (0 layout reads when maxScroll - scrollTop > 46; headless 0-height stubs fall back cleanly).
+    if (maxScroll - scrollTop <= 46) {
+      const paneRect = readBoundingRectSafe(gridPane);
+      const gridRect = readBoundingRectSafe(gridContainer);
+      if (
+        paneRect !== null &&
+        gridRect !== null &&
+        paneRect.height > 0 &&
+        gridRect.height > 0
+      ) {
+        return gridRect.bottom - paneRect.bottom > 4;
+      }
+    }
+    return true;
   }
 
   let lastSkillCardEl: HTMLElement | null = null;
