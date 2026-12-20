@@ -752,6 +752,37 @@ describe('[R163-6] src/render/vfx.ts — BattleVfxDirector.draw throwing optiona
       }
     }
   });
+
+  it('[R3] propagates throwing fillText/strokeText method calls while unwinding save/restore balance cleanly', () => {
+    for (const throwOn of ['strokeText', 'fillText'] as const) {
+      const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      dir.trigger(
+        makeEvent({
+          id: `ev_r163_r3_${throwOn}`,
+          kind: 'heal',
+          sourceId: 'ally_1',
+          targetId: 'ally_1',
+          value: 30,
+          effectiveness: 'neutral',
+          label: '+30',
+        }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'water' },
+      );
+      const mock = createInstrumentedVfxCtx({
+        [throwOn]: {
+          value: () => {
+            throw new Error(`injected ${throwOn} call failure`);
+          },
+        },
+      });
+      expect(() => dir.draw(mock.ctx, 1280, 720, 'overlay')).toThrow(
+        `injected ${throwOn} call failure`,
+      );
+      const bal = mock.getSaveBalance();
+      expect(bal.saves).toBeGreaterThan(0);
+      expect(bal.restores).toBe(bal.saves);
+    }
+  });
 });
 
 describe('[R163-6] src/render/vfx.ts — getCameraOffsetInto & getUnitTransformInto fail-closed out guards', () => {

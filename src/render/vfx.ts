@@ -725,9 +725,20 @@ interface FloatingCallout {
   cachedMinorAccentColor?: string;
 }
 
+type CanvasSetTransform6Fn = (
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  e: number,
+  f: number,
+) => void;
+
+type CanvasNoArgVoidFn = () => void;
+
 interface CalloutDrawBatch {
   useTransformReset: boolean;
-  setTransform: ((a: number, b: number, c: number, d: number, e: number, f: number) => void) | null;
+  setTransform: CanvasSetTransform6Fn | null;
   baseA: number; baseB: number; baseC: number;
   baseD: number; baseE: number; baseF: number;
   baseAlpha: number;
@@ -1272,6 +1283,37 @@ function readQuadraticCurveToSafe(
   }
 }
 
+function traceSwapStrandSafe(
+  ctx: CanvasRenderingContext2D,
+  quad: CanvasRenderingContext2D['quadraticCurveTo'] | null,
+  sx: number,
+  sy: number,
+  cx: number,
+  ctrlY: number,
+  ex: number,
+  ey: number,
+  b1x: number,
+  seg1Y: number,
+  b2x: number,
+  seg2Y: number,
+): CanvasRenderingContext2D['quadraticCurveTo'] | null {
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  if (quad !== null) {
+    try {
+      quad.call(ctx, cx, ctrlY, ex, ey);
+      return quad;
+    } catch {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+    }
+  }
+  ctx.lineTo(b1x, seg1Y);
+  ctx.lineTo(b2x, seg2Y);
+  ctx.lineTo(ex, ey);
+  return null;
+}
+
 function setFontSafe(ctx: CanvasRenderingContext2D, font: string): boolean {
   try {
     ctx.font = font;
@@ -1625,30 +1667,38 @@ function drawOutlinedText(
   ctx.strokeStyle = PALETTE.inkDeep;
   ctx.lineWidth = safeStrokeWidth;
   const hasMaxWidth = maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0;
+  let strokeTextFn: CanvasRenderingContext2D['strokeText'] | null = null;
   try {
-    const strokeText = ctx.strokeText;
-    if (typeof strokeText === 'function') {
-      if (hasMaxWidth) {
-        strokeText.call(ctx, safeText, x, y, maxWidth);
-      } else {
-        strokeText.call(ctx, safeText, x, y);
-      }
+    const fn = ctx.strokeText;
+    if (typeof fn === 'function') {
+      strokeTextFn = fn;
     }
   } catch {
-    // Degrade cleanly on throwing/restricted Canvas2D strokeText getters or calls.
+    // Degrade cleanly on throwing/restricted Canvas2D strokeText getters.
+  }
+  if (strokeTextFn !== null) {
+    if (hasMaxWidth) {
+      strokeTextFn.call(ctx, safeText, x, y, maxWidth);
+    } else {
+      strokeTextFn.call(ctx, safeText, x, y);
+    }
   }
   ctx.fillStyle = fillColor;
+  let fillTextFn: CanvasRenderingContext2D['fillText'] | null = null;
   try {
-    const fillText = ctx.fillText;
-    if (typeof fillText === 'function') {
-      if (hasMaxWidth) {
-        fillText.call(ctx, safeText, x, y, maxWidth);
-      } else {
-        fillText.call(ctx, safeText, x, y);
-      }
+    const fn = ctx.fillText;
+    if (typeof fn === 'function') {
+      fillTextFn = fn;
     }
   } catch {
-    // Degrade cleanly on throwing/restricted Canvas2D fillText getters or calls.
+    // Degrade cleanly on throwing/restricted Canvas2D fillText getters.
+  }
+  if (fillTextFn !== null) {
+    if (hasMaxWidth) {
+      fillTextFn.call(ctx, safeText, x, y, maxWidth);
+    } else {
+      fillTextFn.call(ctx, safeText, x, y);
+    }
   }
 }
 
@@ -6632,9 +6682,7 @@ export class BattleVfxDirector {
           }
           const batch = this.calloutDrawBatch;
           let useTransformReset = false;
-          let setTransformFn:
-            | ((a: number, b: number, c: number, d: number, e: number, f: number) => void)
-            | null = null;
+          let setTransformFn: CanvasSetTransform6Fn | null = null;
           try {
             const getTransform = ctx.getTransform;
             const setTransform = ctx.setTransform;
@@ -6647,14 +6695,7 @@ export class BattleVfxDirector {
               ) {
                 batch.baseA = m.a; batch.baseB = m.b; batch.baseC = m.c;
                 batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
-                setTransformFn = setTransform as (
-                  a: number,
-                  b: number,
-                  c: number,
-                  d: number,
-                  e: number,
-                  f: number,
-                ) => void;
+                setTransformFn = setTransform as CanvasSetTransform6Fn;
                 useTransformReset = true;
               }
             }
@@ -16309,26 +16350,9 @@ export class BattleVfxDirector {
     const b2x = ex + (cx - ex) * 0.55;
     const b2y = ey + (cy - ey) * 0.72;
     const widthFade = 1 - t * 0.35;
-    const traceSwapStrand = (ctrlY: number, seg1Y: number, seg2Y: number): void => {
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      if (quad !== null) {
-        try {
-          quad.call(ctx, cx, ctrlY, ex, ey);
-          return;
-        } catch {
-          quad = null;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-        }
-      }
-      ctx.lineTo(b1x, seg1Y);
-      ctx.lineTo(b2x, seg2Y);
-      ctx.lineTo(ex, ey);
-    };
 
     // 1. Subtle dark-ink backing strand for contrast against indigo stage
-    traceSwapStrand(cy, b1y, b2y);
+    quad = traceSwapStrandSafe(ctx, quad, sx, sy, cx, cy, ex, ey, b1x, b1y, b2x, b2y);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.58);
     ctx.lineWidth = Math.max(2.1, 4.8 * widthFade);
     ctx.stroke();
@@ -16337,7 +16361,7 @@ export class BattleVfxDirector {
     const outerCy = Math.max(68, cy - 4);
     const outerB1y = Math.max(68, b1y - 4);
     const outerB2y = Math.max(68, b2y - 4);
-    traceSwapStrand(outerCy, outerB1y, outerB2y);
+    quad = traceSwapStrandSafe(ctx, quad, sx, sy, cx, outerCy, ex, ey, b1x, outerB1y, b2x, outerB2y);
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.86);
     ctx.lineWidth = Math.max(1.5, 2.7 * widthFade);
     ctx.stroke();
@@ -16346,7 +16370,7 @@ export class BattleVfxDirector {
     const innerCy = Math.min(378, cy + 3);
     const innerB1y = Math.min(378, b1y + 3);
     const innerB2y = Math.min(378, b2y + 3);
-    traceSwapStrand(innerCy, innerB1y, innerB2y);
+    quad = traceSwapStrandSafe(ctx, quad, sx, sy, cx, innerCy, ex, ey, b1x, innerB1y, b2x, innerB2y);
     ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.96);
     ctx.lineWidth = Math.max(1.3, 2.2 * widthFade);
     ctx.stroke();
@@ -17106,7 +17130,7 @@ export class BattleVfxDirector {
         ) {
           beginPath.call(ctx);
           rect.call(ctx, bandLeft, bandTop, bandWidth, bandHeight);
-          (clip as () => void).call(ctx);
+          (clip as CanvasNoArgVoidFn).call(ctx);
         }
       } catch {
         // Degrade cleanly on throwing/restricted Canvas2D rect/clip getters or calls.
@@ -17181,13 +17205,17 @@ export class BattleVfxDirector {
       );
 
       ctx.fillStyle = PALETTE.textOnAmber;
+      let badgeFillText: CanvasRenderingContext2D['fillText'] | null = null;
       try {
-        const fillText = ctx.fillText;
-        if (typeof fillText === 'function') {
-          fillText.call(ctx, badgeText, cx, badgeY + 0.5);
+        const fn = ctx.fillText;
+        if (typeof fn === 'function') {
+          badgeFillText = fn;
         }
       } catch {
-        // Degrade cleanly on throwing/restricted Canvas2D fillText getters or calls.
+        // Degrade cleanly on throwing/restricted Canvas2D fillText getters.
+      }
+      if (badgeFillText !== null) {
+        badgeFillText.call(ctx, badgeText, cx, badgeY + 0.5);
       }
 
       // 32px serif boss title (`event.label`)
