@@ -1,0 +1,1150 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import {
+  loadRunSave,
+  saveRunState,
+  type StorageLike,
+} from '../src/save/storage';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import * as exploreSceneHelpers from '../src/scenes/exploreSceneHelpers';
+import {
+  createRun,
+  stateHash,
+  step,
+  type DungeonFloor,
+  type FloorThemeRuntimeState,
+  type Input,
+  type Point,
+  type RunState,
+  type SimEvent,
+} from '../src/sim/index';
+import type { UiViewModel } from '../src/ui/viewModel';
+
+interface ExploreSceneR164Access {
+  runState: RunState | null;
+  currentVm: UiViewModel | null;
+  exploreEmptyInteractWhisper: string | null;
+  codexModal: { isOpen(): boolean; close(): void } | null;
+  create(): void;
+  dispose(): void;
+  dispatch(input: Input, isRepeat?: boolean, glideCarryoverSec?: number): void;
+  onKeyDown(ev: KeyboardEvent): void;
+  refreshViewModel(): void;
+  toggleCodex(): void;
+  launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+  openBaseCampFromSettlement(): void;
+  rehydrateStateForRecreate(): void;
+  clearTransientFloorAndBattleRefs(): void;
+}
+
+const SLANG_RE =
+  /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
+const ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
+
+function assertCleanConciseWhisper(line: string, label: string): void {
+  expect(line.length, `${label}: non-empty`).toBeGreaterThan(0);
+  expect(line.includes('\u2605'), `${label}: no star glyph`).toBe(false);
+  expect(findForbiddenTerm(line), `${label}: forbidden term`).toBeNull();
+  expect(line, `${label}: no modern slang`).not.toMatch(SLANG_RE);
+  expect(line, `${label}: no English stat abbrev`).not.toMatch(ENG_STAT_RE);
+  expect(line, `${label}: no undefined`).not.toContain('undefined');
+  expect(line, `${label}: no NaN`).not.toContain('NaN');
+  const body = line.replace(/^#\d+\s+/, '');
+  expect(body.length, `${label}: body <= 28 chars for 1-line whisper bar`).toBeLessThanOrEqual(28);
+}
+
+class FakeEl {
+  public readonly tagName: string;
+  public _className = '';
+  public hidden = false;
+  public disabled = false;
+  public title = '';
+  public type = '';
+  public value = '';
+  public tabIndex = -1;
+  public style: Record<string, string> = {};
+  public dataset: Record<string, string> = {};
+  public children: FakeEl[] = [];
+  public parentNode: FakeEl | null = null;
+  private _text = '';
+  private readonly attrs = new Map<string, string>();
+  private readonly listeners = new Map<string, Array<(ev?: unknown) => void>>();
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  get className(): string {
+    return this._className;
+  }
+
+  set className(val: string) {
+    this._className = val;
+  }
+
+  get isConnected(): boolean {
+    let cur: FakeEl | null = this;
+    while (cur !== null) {
+      if (cur.tagName === 'BODY' || cur.tagName === 'HOST') {
+        return true;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  get textContent(): string {
+    if (this.children.length === 0) {
+      return this._text;
+    }
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }
+
+  set textContent(val: string) {
+    this._text = val;
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children = [];
+  }
+
+  get classList() {
+    return {
+      add: (...cls: string[]) => {
+        const set = new Set(this._className.split(/\s+/).filter(Boolean));
+        for (const c of cls) set.add(c);
+        this._className = [...set].join(' ');
+      },
+      remove: (...cls: string[]) => {
+        const drop = new Set(cls);
+        this._className = this._className
+          .split(/\s+/)
+          .filter((c) => c.length > 0 && !drop.has(c))
+          .join(' ');
+      },
+      toggle: (cls: string, force?: boolean) => {
+        const set = new Set(this._className.split(/\s+/).filter(Boolean));
+        const want = force ?? !set.has(cls);
+        if (want) set.add(cls);
+        else set.delete(cls);
+        this._className = [...set].join(' ');
+        return want;
+      },
+      contains: (cls: string) => this._className.split(/\s+/).includes(cls),
+    };
+  }
+
+  appendChild(child: FakeEl): FakeEl {
+    if (child.parentNode !== null) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  append(...nodes: Array<FakeEl | string>): void {
+    for (const node of nodes) {
+      if (typeof node === 'string') {
+        this._text += node;
+      } else {
+        this.appendChild(node);
+      }
+    }
+  }
+
+  removeChild(child: FakeEl): FakeEl {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  replaceChildren(...nodes: FakeEl[]): void {
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+
+  contains(target: unknown): boolean {
+    if (target === this) return true;
+    for (const c of this.children) {
+      if (c.contains(target)) return true;
+    }
+    return false;
+  }
+
+  findByClass(token: string): FakeEl | null {
+    if (this.classList.contains(token)) return this;
+    for (const c of this.children) {
+      const hit = c.findByClass(token);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+
+  setAttribute(k: string, v: string): void {
+    this.attrs.set(k, String(v));
+  }
+
+  getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null;
+  }
+
+  removeAttribute(k: string): void {
+    this.attrs.delete(k);
+  }
+
+  addEventListener(type: string, fn: (ev?: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (ev?: unknown) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+
+  focus(): void {
+    if (typeof document !== 'undefined') {
+      (document as unknown as { activeElement: unknown }).activeElement = this;
+    }
+  }
+
+  getBoundingClientRect() {
+    return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+
+  getContext(): null {
+    return null;
+  }
+}
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+}
+
+interface EnvHandle {
+  readonly host: FakeEl;
+  readonly storage: StorageLike;
+  readonly winObj: Record<string, unknown>;
+  readonly getWindowListenerCount: () => number;
+  readonly restore: () => void;
+}
+
+function installBrowserEnv(search: string, storage: StorageLike = createMemoryStorage()): EnvHandle {
+  const prevWin = (globalThis as { window?: unknown }).window;
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+
+  const body = new FakeEl('body');
+  const host = new FakeEl('host');
+  body.appendChild(host);
+
+  const winListeners = new Map<string, Array<(ev?: unknown) => void>>();
+  const docObj = {
+    body,
+    documentElement: body,
+    activeElement: body as unknown,
+    createElement: (tag: string) => new FakeEl(tag),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const winObj: Record<string, unknown> = {
+    location: { search },
+    localStorage: storage,
+    document: docObj,
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    matchMedia: () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+    }),
+    addEventListener: (type: string, fn: (ev?: unknown) => void) => {
+      const list = winListeners.get(type) ?? [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener: (type: string, fn: (ev?: unknown) => void) => {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  };
+
+  Object.defineProperty(globalThis, 'window', { value: winObj, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: docObj, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
+
+  return {
+    host,
+    storage,
+    winObj,
+    getWindowListenerCount: () => {
+      let total = 0;
+      for (const list of winListeners.values()) total += list.length;
+      return total;
+    },
+    restore: () => {
+      if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+      else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true, writable: true });
+      if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true, writable: true });
+      if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+      else Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true, writable: true });
+    },
+  };
+}
+
+function makeKeyEvent(code: string, key = ''): KeyboardEvent {
+  return {
+    code,
+    key,
+    repeat: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    target: null,
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+    stopImmediatePropagation: vi.fn(),
+  } as unknown as KeyboardEvent;
+}
+
+function buildControlledExploreRun(
+  seed: number,
+  options?: {
+    readonly playerPos?: Point;
+    readonly stairsUnlocked?: boolean;
+    readonly isBossFloor?: boolean;
+    readonly dungeonPatch?: Partial<DungeonFloor>;
+    readonly floorTheme?: FloorThemeRuntimeState;
+    readonly statePatch?: Partial<RunState>;
+  },
+): RunState {
+  const base = createRun(seed, {
+    starterParty: [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'ember_candle' },
+    ],
+    maxFloors: 5,
+    content: CONTENT_PACK,
+    shrineChoiceMode: true,
+    sanctuaryMode: true,
+    vaultMode: true,
+    trapMode: true,
+    floorThemeMode: true,
+    dedupeFloorEncounters: true,
+    battleRewardMode: true,
+    relicSynergyMode: true,
+    eliteTrialMode: true,
+    altarMode: true,
+    secretRoomMode: true,
+  });
+
+  const width = 11;
+  const height = 7;
+  const tiles = new Array<DungeonFloor['tiles'][number]>(width * height).fill('wall');
+  const explored = new Array<boolean>(width * height).fill(false);
+  const visible = new Array<boolean>(width * height).fill(false);
+  for (let x = 1; x <= 9; x += 1) {
+    const idx = 3 * width + x;
+    tiles[idx] = x === 9 ? 'stairs_down' : 'floor';
+    explored[idx] = true;
+    visible[idx] = true;
+  }
+
+  const dungeon: DungeonFloor = {
+    ...base.dungeon,
+    width,
+    height,
+    tiles,
+    explored,
+    visible,
+    isBossFloor: options?.isBossFloor ?? false,
+    stairsUnlocked: options?.stairsUnlocked ?? true,
+    playerPos: options?.playerPos ?? { x: 4, y: 3 },
+    stairsPos: { x: 9, y: 3 },
+    encounters: [],
+    shrines: [],
+    sanctuaries: [],
+    vaults: [],
+    altars: [],
+    eliteTrials: [],
+    traps: [],
+    secretRooms: [],
+    ...(options?.dungeonPatch ?? {}),
+  };
+
+  return {
+    ...base,
+    dungeon,
+    ...(options?.floorTheme !== undefined ? { floorTheme: options.floorTheme } : {}),
+    ...(options?.statePatch ?? {}),
+  };
+}
+
+let activeEnv: EnvHandle | null = null;
+let activeScene: ExploreSceneR164Access | null = null;
+
+afterEach(() => {
+  try {
+    activeScene?.dispose();
+  } catch {
+    // Cleanup best-effort
+  }
+  activeScene = null;
+  activeEnv?.restore();
+  activeEnv = null;
+});
+
+describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper UX', () => {
+  it('reproduces live seeds 20270217 & 20270221: pressing [E]/[Enter]/self-click on empty explore tile shows concise stairs-unlocked whisper, updates .nc-whisper-bar, preserves stateHash & save, and clears on move/lifecycle', () => {
+    for (const seed of [20270217, 20270221] as const) {
+      const storage = createMemoryStorage();
+      activeEnv = installBrowserEnv(`?new=1&seed=${seed}`, storage);
+      const winKeysBefore = Object.keys(activeEnv.winObj).sort();
+
+      const scene = new ExploreScene({
+        uiContainer: activeEnv.host as unknown as HTMLElement,
+      }) as unknown as ExploreSceneR164Access;
+      activeScene = scene;
+      scene.create();
+
+      const bootState = scene.runState!;
+      expect(bootState.seed).toBe(seed);
+      expect(bootState.phase).toBe('explore');
+      expect(bootState.dungeon.stairsUnlocked).toBe(true);
+
+      // Verify stateHash parity against canonical sim step on empty start tile
+      const expectedAfterInteract = step(bootState, { type: 'interact' }, CONTENT_PACK);
+      expect(expectedAfterInteract.lastEvents).toEqual([
+        {
+          type: 'interacted',
+          floor: bootState.floor,
+          pos: bootState.dungeon.playerPos,
+        },
+      ]);
+
+      // Press [E] on empty tile -> immediate concise whisper in VM and .nc-whisper-bar!
+      scene.onKeyDown(makeKeyEvent('KeyE', 'e'));
+      expect(stateHash(scene.runState!)).toBe(stateHash(expectedAfterInteract));
+
+      const whisperBar = activeEnv.host.findByClass('nc-whisper-bar')!;
+      expect(whisperBar).not.toBeNull();
+      expect(whisperBar.hidden).toBe(false);
+
+      const line1 = scene.currentVm?.latestEventLine ?? '';
+      assertCleanConciseWhisper(line1, `seed=${seed} empty [E]`);
+      expect(line1).toContain('此处无可交互地标');
+      expect(line1).toContain('石阶');
+      expect(whisperBar.textContent).toBe(line1);
+
+      // Press [Enter] again -> tick increments and whisper responds cleanly
+      scene.onKeyDown(makeKeyEvent('Enter', 'Enter'));
+      const line2 = scene.currentVm?.latestEventLine ?? '';
+      assertCleanConciseWhisper(line2, `seed=${seed} empty [Enter]`);
+      expect(line2).toContain('此处无可交互地标 · 循小地图石阶可前往下层');
+      expect(line2).not.toBe(line1);
+      expect(whisperBar.textContent).toBe(line2);
+
+      // NumpadEnter -> { type: 'interact' } -> also emits crisp whisper
+      scene.onKeyDown(makeKeyEvent('NumpadEnter', 'Enter'));
+      const line3 = scene.currentVm?.latestEventLine ?? '';
+      assertCleanConciseWhisper(line3, `seed=${seed} NumpadEnter`);
+      expect(line3).toContain('此处无可交互地标 · 循小地图石阶可前往下层');
+      expect(line3).not.toBe(line2);
+      expect(whisperBar.textContent).toBe(line3);
+
+      // Pure-UI Codex modal hides & restores whisper bar cleanly
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(true);
+      expect(whisperBar.hidden).toBe(true);
+      scene.codexModal!.close();
+      expect(whisperBar.hidden).toBe(false);
+      expect(whisperBar.textContent).toBe(line3);
+
+      // Save & load round-trip strictly valid with exact stateHash parity
+      const saveRes = saveRunState(scene.runState!, storage);
+      expect(saveRes.ok).toBe(true);
+      const loadRes = loadRunSave(storage);
+      expect(loadRes.status).toBe('ok');
+      if (loadRes.status === 'ok') {
+        expect(stateHash(loadRes.data.state)).toBe(stateHash(scene.runState!));
+      }
+
+      // Subsequent move clears the transient empty-interact whisper
+      const beforePos = scene.runState!.dungeon.playerPos;
+      for (const dir of ['right', 'left', 'down', 'up'] as const) {
+        scene.dispatch({ type: 'move', dir });
+        if (
+          scene.runState!.dungeon.playerPos.x !== beforePos.x ||
+          scene.runState!.dungeon.playerPos.y !== beforePos.y
+        ) {
+          break;
+        }
+      }
+      expect(scene.exploreEmptyInteractWhisper).toBeNull();
+      expect(scene.currentVm?.latestEventLine ?? '').not.toContain('此处无可交互地标');
+
+      // Dispose clears listeners and leaks zero window keys
+      scene.dispose();
+      activeScene = null;
+      expect(scene.exploreEmptyInteractWhisper).toBeNull();
+      expect(activeEnv.getWindowListenerCount()).toBe(0);
+      expect(Object.keys(activeEnv.winObj).sort()).toEqual(winKeysBefore);
+      activeEnv.restore();
+      activeEnv = null;
+    }
+  });
+
+  it('distinguishes empty tile vs ALL 8 spent/resolved POI types under both stairsUnlocked=true and stairsUnlocked=false, and stays silent on locked stairs / pending offers / non-explore phases', () => {
+    const storage = createMemoryStorage();
+    activeEnv = installBrowserEnv('?new=1&seed=16401', storage);
+
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR164Access;
+    activeScene = scene;
+    scene.create();
+
+    const pos: Point = { x: 4, y: 3 };
+
+    // 1. Empty tile with stairsUnlocked=false -> directs player to landmarks or stairs
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: pos,
+      stairsUnlocked: false,
+      isBossFloor: true,
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    const emptyLockedLine = scene.currentVm?.latestEventLine ?? '';
+    assertCleanConciseWhisper(emptyLockedLine, 'empty tile stairs locked');
+    expect(emptyLockedLine).toContain('此处无可交互地标，请移至古坛、宝库或石阶处按 [E]');
+
+    // 2. All 8 spent/resolved POI kinds with stairsUnlocked=true AND stairsUnlocked=false
+    const spentCases: ReadonlyArray<{
+      readonly label: string;
+      readonly dungeonPatch?: Partial<DungeonFloor>;
+      readonly floorTheme?: FloorThemeRuntimeState;
+    }> = [
+      {
+        label: 'claimed shrine',
+        dungeonPatch: { shrines: [{ id: 'sh_1', pos, claimed: true }] },
+      },
+      {
+        label: 'used sanctuary',
+        dungeonPatch: { sanctuaries: [{ id: 'sanc_1', pos, used: true }] },
+      },
+      {
+        label: 'opened vault',
+        dungeonPatch: { vaults: [{ id: 'vault_1', pos, opened: true, alertRadius: 4 }] },
+      },
+      {
+        label: 'used altar',
+        dungeonPatch: {
+          altars: [{ id: 'alt_1', pos, kind: 'vitality_pact', used: true, hpCostPct: 20 }],
+        },
+      },
+      {
+        label: 'resolved elite trial',
+        dungeonPatch: {
+          eliteTrials: [
+            {
+              id: 'et_1',
+              pos,
+              kind: 'ember_crucible',
+              rewardKind: 'rare_relic',
+              resolved: true,
+            },
+          ],
+        },
+      },
+      {
+        label: 'revealed & claimed secret room',
+        dungeonPatch: {
+          secretRooms: [
+            {
+              id: 'sr_1',
+              crackedWallPos: { x: 4, y: 2 },
+              pos,
+              chamberTiles: [pos],
+              kind: 'relic_cache',
+              revealed: true,
+              claimed: true,
+            },
+          ],
+        },
+      },
+      {
+        label: 'kindled 1F courtyard hearth',
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 3,
+          courtyardHearths: [
+            {
+              id: 'hearth_1',
+              pos,
+              roomId: 0,
+              state: 'kindled',
+              turnsRemaining: 5,
+              kindledRadius: 5,
+              emberRadius: 3,
+            },
+          ],
+        },
+      },
+      {
+        label: 'embers 1F courtyard hearth',
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 8,
+          courtyardHearths: [
+            {
+              id: 'hearth_2',
+              pos,
+              roomId: 0,
+              state: 'embers',
+              turnsRemaining: 0,
+              kindledRadius: 5,
+              emberRadius: 3,
+            },
+          ],
+        },
+      },
+      {
+        label: 'lit 2F stele brazier',
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: 4,
+          steleBraziers: [
+            {
+              id: 'brazier_1',
+              pos,
+              roomId: 0,
+              state: 'lit',
+              turnsRemaining: 6,
+              lightRadius: 4,
+              alertRadius: 4,
+            },
+          ],
+        },
+      },
+      {
+        label: 'spent 2F stele brazier',
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: 12,
+          steleBraziers: [
+            {
+              id: 'brazier_2',
+              pos,
+              roomId: 0,
+              state: 'spent',
+              turnsRemaining: 0,
+              lightRadius: 4,
+              alertRadius: 4,
+            },
+          ],
+        },
+      },
+    ];
+
+    for (const tc of spentCases) {
+      // stairsUnlocked = true -> spent POI + stairs hint
+      scene.runState = buildControlledExploreRun(16401, {
+        playerPos: pos,
+        stairsUnlocked: true,
+        ...(tc.dungeonPatch !== undefined ? { dungeonPatch: tc.dungeonPatch } : {}),
+        ...(tc.floorTheme !== undefined ? { floorTheme: tc.floorTheme } : {}),
+      });
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'interact' });
+      const unlockedLine = scene.currentVm?.latestEventLine ?? '';
+      assertCleanConciseWhisper(unlockedLine, `${tc.label} (stairsUnlocked=true)`);
+      expect(unlockedLine, `${tc.label} unlocked`).toContain('此处古迹已启闭 · 循小地图石阶可下潜');
+
+      // stairsUnlocked = false -> spent POI concise hint
+      scene.runState = buildControlledExploreRun(16401, {
+        playerPos: pos,
+        stairsUnlocked: false,
+        isBossFloor: true,
+        ...(tc.dungeonPatch !== undefined ? { dungeonPatch: tc.dungeonPatch } : {}),
+        ...(tc.floorTheme !== undefined ? { floorTheme: tc.floorTheme } : {}),
+      });
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'interact' });
+      const lockedLine = scene.currentVm?.latestEventLine ?? '';
+      assertCleanConciseWhisper(lockedLine, `${tc.label} (stairsUnlocked=false)`);
+      expect(lockedLine, `${tc.label} locked`).toContain('此处古迹已启闭，无须再探');
+    }
+
+    // 3. Unrevealed secret room at playerPos MUST NOT leak as a spent landmark!
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: pos,
+      stairsUnlocked: true,
+      dungeonPatch: {
+        secretRooms: [
+          {
+            id: 'sr_hidden',
+            crackedWallPos: { x: 4, y: 2 },
+            pos,
+            chamberTiles: [pos],
+            kind: 'relic_cache',
+            revealed: false,
+            claimed: true,
+          },
+        ],
+      },
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.currentVm?.latestEventLine ?? '').toContain('此处无可交互地标');
+    expect(scene.currentVm?.latestEventLine ?? '').not.toContain('此处古迹已启闭');
+
+    // 4. Disabled mode flags MUST NOT misclassify leftover POI nodes as spent
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: pos,
+      stairsUnlocked: false,
+      dungeonPatch: {
+        vaults: [{ id: 'v_off', pos, opened: true, alertRadius: 4 }],
+        altars: [{ id: 'a_off', pos, kind: 'vitality_pact', used: true, hpCostPct: 20 }],
+        sanctuaries: [{ id: 's_off', pos, used: true }],
+        eliteTrials: [
+          { id: 't_off', pos, kind: 'echo_duel', rewardKind: 'rare_relic', resolved: true },
+        ],
+      },
+      statePatch: {
+        vaultMode: false,
+        altarMode: false,
+        sanctuaryMode: false,
+        eliteTrialMode: false,
+      },
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.currentVm?.latestEventLine ?? '').toContain('此处无可交互地标');
+
+    // 5. Boss-locked stairs -> preserves boss_locks_stairs whisper, exploreEmptyInteractWhisper stays null
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: { x: 9, y: 3 },
+      stairsUnlocked: false,
+      isBossFloor: true,
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+    expect(scene.currentVm?.latestEventLine ?? '').toContain('镇守尚未解除');
+
+    // 6. Pending explore offer (e.g. pendingVaultId) -> preserves pending choice whisper, stays null
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: pos,
+      stairsUnlocked: true,
+      dungeonPatch: { vaults: [{ id: 'v_pending', pos, opened: false, alertRadius: 4 }] },
+      statePatch: { pendingVaultId: 'v_pending' },
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+    expect(scene.currentVm?.latestEventLine ?? '').not.toContain('此处无可交互地标');
+    expect(scene.currentVm?.latestEventLine ?? '').not.toContain('此处古迹已启闭');
+
+    // 7. Battle phase / floor descent / baseCamp / restart / recreate / clearTransientFloorAndBattleRefs clear whisper
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: { x: 8, y: 3 },
+      stairsUnlocked: true,
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.exploreEmptyInteractWhisper).not.toBeNull();
+
+    // Entering battle clears whisper and battle-phase interact stays silent
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: { x: 4, y: 3 },
+      dungeonPatch: {
+        encounters: [
+          {
+            id: 'enc_b',
+            speciesId: 'corrode_moss',
+            pos: { x: 5, y: 3 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 0,
+            resolved: false,
+          },
+        ],
+      },
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.exploreEmptyInteractWhisper).not.toBeNull();
+    scene.dispatch({ type: 'move', dir: 'right' });
+    expect(scene.runState!.phase).toBe('battle');
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+    expect(scene.runState!.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'interact', reason: 'not_in_explore_phase' },
+    ]);
+    expect(scene.currentVm?.latestEventLine ?? '').not.toContain('此处无可交互地标');
+    expect(scene.currentVm?.latestEventLine ?? '').not.toContain('此处古迹已启闭');
+
+    // Descent clears whisper
+    scene.runState = buildControlledExploreRun(16401, {
+      playerPos: { x: 8, y: 3 },
+      stairsUnlocked: true,
+    });
+    scene.refreshViewModel();
+    scene.dispatch({ type: 'interact' });
+    expect(scene.exploreEmptyInteractWhisper).not.toBeNull();
+    scene.dispatch({ type: 'move', dir: 'right' });
+    scene.dispatch({ type: 'interact' }); // stairs -> descend to 2F
+    expect(scene.runState!.floor).toBe(2);
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+
+    // launchHubRun, openBaseCamp, rehydrateStateForRecreate, clearTransientFloorAndBattleRefs all clear it
+    scene.exploreEmptyInteractWhisper = 'stale';
+    scene.clearTransientFloorAndBattleRefs();
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+
+    scene.exploreEmptyInteractWhisper = 'stale';
+    scene.rehydrateStateForRecreate();
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+
+    scene.exploreEmptyInteractWhisper = 'stale';
+    scene.openBaseCampFromSettlement();
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+
+    scene.exploreEmptyInteractWhisper = 'stale';
+    scene.launchHubRun({ ensureMeta: false, seedOverride: 16402 });
+    expect(scene.exploreEmptyInteractWhisper).toBeNull();
+  });
+
+  it('hardens pure empty-interact whisper helpers against null, revoked Proxies, throwing getters, and 5M sparse arrays (<50ms)', () => {
+    const resolveFn = (
+      exploreSceneHelpers as unknown as {
+        resolveExploreEmptyInteractWhisper?: (
+          prevState: RunState | null | undefined,
+          nextState: RunState | null | undefined,
+        ) => string | null;
+        hasSpentExploreLandmarkAtPos?: (
+          state: RunState | null | undefined,
+          px: number,
+          py: number,
+        ) => boolean;
+        formatExploreEmptyInteractWhisper?: (options: {
+          readonly tick?: unknown;
+          readonly spentPoi: boolean;
+          readonly stairsUnlocked: boolean;
+        }) => string;
+      }
+    ).resolveExploreEmptyInteractWhisper;
+    const spentFn = (
+      exploreSceneHelpers as unknown as {
+        hasSpentExploreLandmarkAtPos?: (
+          state: RunState | null | undefined,
+          px: number,
+          py: number,
+        ) => boolean;
+      }
+    ).hasSpentExploreLandmarkAtPos;
+    const formatFn = (
+      exploreSceneHelpers as unknown as {
+        formatExploreEmptyInteractWhisper?: (options: {
+          readonly tick?: unknown;
+          readonly spentPoi: boolean;
+          readonly stairsUnlocked: boolean;
+        }) => string;
+      }
+    ).formatExploreEmptyInteractWhisper;
+
+    expect(typeof resolveFn).toBe('function');
+    expect(typeof spentFn).toBe('function');
+    expect(typeof formatFn).toBe('function');
+
+    // 1. Format checks & malformed ticks
+    for (const variant of [
+      { tick: 12, spentPoi: false, stairsUnlocked: true },
+      { tick: 12, spentPoi: false, stairsUnlocked: false },
+      { tick: 12, spentPoi: true, stairsUnlocked: true },
+      { tick: 12, spentPoi: true, stairsUnlocked: false },
+      { tick: 0, spentPoi: false, stairsUnlocked: true },
+      { tick: Number.NaN, spentPoi: true, stairsUnlocked: false },
+      { tick: Number.POSITIVE_INFINITY, spentPoi: false, stairsUnlocked: false },
+      { tick: -7, spentPoi: true, stairsUnlocked: true },
+    ]) {
+      const formatted = formatFn!(variant);
+      assertCleanConciseWhisper(formatted, JSON.stringify(variant));
+    }
+    expect(formatFn!({ tick: 0, spentPoi: true, stairsUnlocked: false })).toBe(
+      '此处古迹已启闭，无须再探',
+    );
+    expect(formatFn!({ tick: 9, spentPoi: true, stairsUnlocked: true })).toBe(
+      '#9 此处古迹已启闭 · 循小地图石阶可下潜',
+    );
+
+    const base = buildControlledExploreRun(16403);
+    const interactedNext: RunState = {
+      ...base,
+      tick: 5,
+      lastEvents: [{ type: 'interacted', floor: 1, pos: base.dungeon.playerPos }],
+    };
+
+    // 2. Revoked Proxies fail closed cleanly
+    const revPrev = Proxy.revocable(base, {});
+    const revNext = Proxy.revocable(interactedNext, {});
+    const revDungeon = Proxy.revocable(interactedNext.dungeon, {});
+    const revPos = Proxy.revocable(interactedNext.dungeon.playerPos, {});
+    const revList = Proxy.revocable([], {});
+    const revTheme = Proxy.revocable(
+      { ruleId: 'standard_lantern', turn: 1, courtyardHearths: [] },
+      {},
+    );
+    revPrev.revoke();
+    revNext.revoke();
+    revDungeon.revoke();
+    revPos.revoke();
+    revList.revoke();
+    revTheme.revoke();
+
+    expect(resolveFn!(null, interactedNext)).toBeNull();
+    expect(resolveFn!(base, null)).toBeNull();
+    expect(resolveFn!(revPrev.proxy, interactedNext)).toBeNull();
+    expect(resolveFn!(base, revNext.proxy)).toBeNull();
+    expect(
+      resolveFn!(base, {
+        ...interactedNext,
+        dungeon: revDungeon.proxy,
+      }),
+    ).toBeNull();
+    expect(
+      resolveFn!(base, {
+        ...interactedNext,
+        dungeon: { ...interactedNext.dungeon, playerPos: revPos.proxy },
+      }),
+    ).toBeNull();
+    expect(
+      resolveFn!(base, {
+        ...interactedNext,
+        lastEvents: revList.proxy as unknown as readonly SimEvent[],
+      }),
+    ).toBeNull();
+
+    // Hostile throwing getters inside dungeon / POI arrays / floorTheme fail closed without throwing
+    const hostileDungeon = {
+      ...interactedNext.dungeon,
+      shrines: revList.proxy,
+      vaults: revList.proxy,
+      sanctuaries: revList.proxy,
+      altars: revList.proxy,
+      eliteTrials: revList.proxy,
+      secretRooms: revList.proxy,
+    };
+    Object.defineProperty(hostileDungeon, 'stairsUnlocked', {
+      enumerable: true,
+      get() {
+        throw new Error('boom stairsUnlocked');
+      },
+    });
+    const hostileResult = resolveFn!(base, {
+      ...interactedNext,
+      dungeon: hostileDungeon as unknown as DungeonFloor,
+      floorTheme: revTheme.proxy as unknown as FloorThemeRuntimeState,
+    });
+    expect(hostileResult).toBe('#5 此处无可交互地标，请移至古坛、宝库或石阶处按 [E]');
+
+    expect(spentFn!(null, 4, 3)).toBe(false);
+    expect(spentFn!(revNext.proxy, 4, 3)).toBe(false);
+    expect(spentFn!(base, Number.NaN, 3)).toBe(false);
+    expect(
+      spentFn!(
+        {
+          ...interactedNext,
+          dungeon: {
+            ...interactedNext.dungeon,
+            shrines: [
+              Object.defineProperty({}, 'pos', {
+                enumerable: true,
+                get() {
+                  throw new Error('boom shrine pos');
+                },
+              }) as unknown as DungeonFloor['shrines'][number],
+            ],
+          },
+        },
+        4,
+        3,
+      ),
+    ).toBe(false);
+
+    // 3. Throwing event type getter or co-emitted suppressing event fails closed to null
+    const throwingTypeEv = Object.defineProperty({}, 'type', {
+      enumerable: true,
+      get() {
+        throw new Error('boom ev type');
+      },
+    });
+    expect(
+      resolveFn!(base, {
+        ...interactedNext,
+        lastEvents: [
+          { type: 'interacted', floor: 1, pos: base.dungeon.playerPos },
+          throwingTypeEv as unknown as SimEvent,
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveFn!(base, {
+        ...interactedNext,
+        lastEvents: [
+          { type: 'interacted', floor: 1, pos: base.dungeon.playerPos },
+          { type: 'action_ignored', inputType: 'interact', reason: 'boss_locks_stairs' },
+        ],
+      }),
+    ).toBeNull();
+
+    // 4. 5,000,000-element sparse arrays complete in < 50ms
+    const sparseEvents = new Array<SimEvent>(5_000_000);
+    sparseEvents[0] = { type: 'interacted', floor: 1, pos: base.dungeon.playerPos };
+    const sparseShrines = new Array<DungeonFloor['shrines'][number]>(5_000_000);
+    const sparseHearths = new Array<
+      NonNullable<FloorThemeRuntimeState['courtyardHearths']>[number]
+    >(5_000_000);
+    const t0 = performance.now();
+    const sparseRes = resolveFn!(base, {
+      ...interactedNext,
+      lastEvents: sparseEvents,
+      dungeon: {
+        ...interactedNext.dungeon,
+        shrines: sparseShrines,
+      },
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 2,
+        courtyardHearths: sparseHearths,
+      },
+    });
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(sparseRes).toBe('#5 此处无可交互地标 · 循小地图石阶可前往下层');
+  });
+
+  it('preserves protected ExploreScene anchors, zero forbidden terms, zero star glyphs, and zero deep ../sim/* imports', () => {
+    const sceneSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+      'utf8',
+    );
+    const helpersSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/exploreSceneHelpers.ts'),
+      'utf8',
+    );
+    const testSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'tests/r164-play-empty-interact-whisper-ux.test.ts'),
+      'utf8',
+    );
+
+    const lines = sceneSrc.split(/\r?\n/);
+    const maxFloorsLine = lines.findIndex((l) => l.includes('const DEFAULT_MAX_FLOORS = 5;')) + 1;
+    expect(maxFloorsLine).toBeGreaterThanOrEqual(1261);
+    expect(maxFloorsLine).toBeLessThanOrEqual(1421);
+
+    expect(sceneSrc).toContain('\ninterface PositionedBattleUnit');
+
+    const dispatchIdx = sceneSrc.indexOf('private dispatch(');
+    const boundClearIdx = sceneSrc.indexOf('this.boundOutroUnitIds.clear();', dispatchIdx);
+    expect(dispatchIdx).toBeGreaterThan(-1);
+    expect(boundClearIdx - dispatchIdx).toBeLessThanOrEqual(470);
+
+    const flushIdx = sceneSrc.indexOf('this.flushDeferredBattleTurnAction();');
+    const shrineOpenIdx = sceneSrc.indexOf(
+      "typeof this.shrineOfferModal?.isOpen === 'function'",
+      flushIdx,
+    );
+    expect(flushIdx).toBeGreaterThan(-1);
+    expect(shrineOpenIdx - flushIdx).toBeLessThanOrEqual(700);
+
+    const restartDescendIdx = sceneSrc.indexOf("if (input.type === 'restart' || descended)");
+    const railClearIdx = sceneSrc.indexOf('this.railSpriteCache.clear();', restartDescendIdx);
+    expect(restartDescendIdx).toBeGreaterThan(-1);
+    expect(railClearIdx - restartDescendIdx).toBeLessThanOrEqual(1400);
+
+    for (const [label, src] of [
+      ['ExploreScene.ts', sceneSrc],
+      ['exploreSceneHelpers.ts', helpersSrc],
+      ['r164-play-empty-interact-whisper-ux.test.ts', testSrc],
+    ] as const) {
+      expect(src.includes('\u2605'), `${label} must not contain star glyph`).toBe(false);
+      expect(src, `${label} must not deep-import ../sim/*`).not.toMatch(
+        /from\s+['"]\.\.\/sim\/(?!index['"])/,
+      );
+      expect(findForbiddenTerm(src), `${label} must pass findForbiddenTerm`).toBeNull();
+    }
+  });
+});

@@ -7889,3 +7889,302 @@ export function formatSuppressedEliteTrialWalkWhisper(tick: unknown): string {
       : '';
   return `${prefix}已暂离精锐试炼坛 · 按 [E] 或点击脚下古坛可重开`;
 }
+
+const MAX_EMPTY_INTERACT_NODES_SCAN = 256;
+const MAX_EMPTY_INTERACT_EVENTS_SCAN = 64;
+
+const EXPLORE_INTERACT_SUPPRESSING_EVENTS: ReadonlySet<string> = new Set([
+  'action_ignored',
+  'shrine_claimed',
+  'sanctuary_entered',
+  'vault_entered',
+  'altar_entered',
+  'elite_trial_entered',
+  'secret_room_revealed',
+  'secret_room_claimed',
+  'stele_brazier_ignited',
+  'courtyard_hearth_kindled',
+  'floor_descended',
+  'encounter_triggered',
+  'trap_triggered',
+  'corrode_tide_surge',
+  'phase_changed',
+  'run_started',
+  'run_restarted',
+]);
+
+function hasBareExploreInteractEvent(rawEvents: unknown): boolean {
+  const events = readSafeBoundedArray(rawEvents);
+  if (events === null) {
+    return false;
+  }
+  const scanCount = getSafeBoundedScanCount(events, MAX_EMPTY_INTERACT_EVENTS_SCAN);
+  let hasInteracted = false;
+  for (let i = 0; i < scanCount; i += 1) {
+    const ev = readOwnArrayElementSafe(events, i);
+    if (!isSafeNonArrayObject(ev)) {
+      continue;
+    }
+    const evType = readSafeSceneProp(ev, 'type');
+    if (evType === SCENE_PROP_READ_FAILED) {
+      return false;
+    }
+    if (typeof evType !== 'string' || evType.length === 0) {
+      continue;
+    }
+    if (EXPLORE_INTERACT_SUPPRESSING_EVENTS.has(evType)) {
+      return false;
+    }
+    if (evType === 'interacted') {
+      hasInteracted = true;
+    }
+  }
+  return hasInteracted;
+}
+
+function hasAnyPendingExploreOfferForInteract(state: RunState): boolean {
+  const pendingShrine = readSafeSceneProp(state, 'pendingShrineOffer');
+  if (pendingShrine === SCENE_PROP_READ_FAILED || pendingShrine != null) {
+    return true;
+  }
+  const rewardMode = readSafeSceneProp(state, 'battleRewardMode');
+  if (rewardMode === SCENE_PROP_READ_FAILED) {
+    return true;
+  }
+  if (rewardMode === true) {
+    const pendingReward = readSafeSceneProp(state, 'pendingBattleReward');
+    if (pendingReward === SCENE_PROP_READ_FAILED || pendingReward != null) {
+      return true;
+    }
+  }
+  return (
+    hasPendingModeStringOrFailed(state, 'sanctuaryMode', 'pendingSanctuaryId') ||
+    hasPendingModeStringOrFailed(state, 'vaultMode', 'pendingVaultId') ||
+    hasPendingModeStringOrFailed(state, 'altarMode', 'pendingAltarId') ||
+    hasPendingModeStringOrFailed(state, 'eliteTrialMode', 'pendingEliteTrialId')
+  );
+}
+
+function hasMatchingPoiAtPos(
+  rawList: unknown,
+  px: number,
+  py: number,
+  predicate: (node: Record<string, unknown>) => boolean,
+): boolean {
+  const list = readSafeBoundedArray(rawList);
+  if (list === null) {
+    return false;
+  }
+  const scanCount = getSafeBoundedScanCount(list, MAX_EMPTY_INTERACT_NODES_SCAN);
+  for (let i = 0; i < scanCount; i += 1) {
+    const item = readOwnArrayElementSafe(list, i);
+    if (!isSafeNonArrayObject(item)) {
+      continue;
+    }
+    const pos = readSafePointCoords(readSafeSceneProp(item, 'pos'));
+    if (pos === null || pos.x !== px || pos.y !== py) {
+      continue;
+    }
+    if (predicate(item)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `(px, py)` holds an already-spent/resolved explore landmark
+ * (claimed shrine, used sanctuary/altar, opened vault, resolved elite trial, revealed
+ * & claimed secret room, kindled/embers 1F courtyard hearth, or lit/spent 2F stele brazier).
+ * Fails closed (`false`) on null/malformed/revoked-Proxy inputs and bounds every array scan.
+ */
+export function hasSpentExploreLandmarkAtPos(
+  state: RunState | null | undefined,
+  px: number,
+  py: number,
+): boolean {
+  if (!isSafeNonArrayObject(state) || !Number.isInteger(px) || !Number.isInteger(py)) {
+    return false;
+  }
+  const dungeon = readSafeSceneProp(state, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return false;
+  }
+  if (
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'shrines'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'claimed') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'sanctuaryMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'sanctuaries'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'used') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'vaultMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'vaults'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'opened') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'altarMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'altars'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'used') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'eliteTrialMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'eliteTrials'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'resolved') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'secretRoomMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'secretRooms'),
+      px,
+      py,
+      (n) =>
+        readSafeSceneProp(n, 'revealed') === true &&
+        readSafeSceneProp(n, 'claimed') === true,
+    )
+  ) {
+    return true;
+  }
+  if (readSafeSceneProp(state, 'floorThemeMode') === true) {
+    const floorTheme = readSafeSceneProp(state, 'floorTheme');
+    if (isSafeNonArrayObject(floorTheme)) {
+      const ruleId = readSafeSceneProp(floorTheme, 'ruleId');
+      if (
+        ruleId === 'standard_lantern' &&
+        hasMatchingPoiAtPos(
+          readSafeSceneProp(floorTheme, 'courtyardHearths'),
+          px,
+          py,
+          (n) => {
+            const st = readSafeSceneProp(n, 'state');
+            return st === 'kindled' || st === 'embers';
+          },
+        )
+      ) {
+        return true;
+      }
+      if (
+        ruleId === 'stele_mist' &&
+        hasMatchingPoiAtPos(
+          readSafeSceneProp(floorTheme, 'steleBraziers'),
+          px,
+          py,
+          (n) => {
+            const st = readSafeSceneProp(n, 'state');
+            return st === 'lit' || st === 'spent';
+          },
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Formats a concise 1-line explore whisper when pressing `[E]` / `[Enter]` on an empty
+ * explore tile or already-spent landmark.
+ */
+export function formatExploreEmptyInteractWhisper(options: {
+  readonly tick?: unknown;
+  readonly spentPoi: boolean;
+  readonly stairsUnlocked: boolean;
+}): string {
+  const rawTick = options.tick;
+  const prefix =
+    typeof rawTick === 'number' && Number.isFinite(rawTick) && Math.trunc(rawTick) > 0
+      ? `#${Math.trunc(rawTick)} `
+      : '';
+  if (options.spentPoi) {
+    return options.stairsUnlocked
+      ? `${prefix}此处古迹已启闭 · 循小地图石阶可下潜`
+      : `${prefix}此处古迹已启闭，无须再探`;
+  }
+  return options.stairsUnlocked
+    ? `${prefix}此处无可交互地标 · 循小地图石阶可前往下层`
+    : `${prefix}此处无可交互地标，请移至古坛、宝库或石阶处按 [E]`;
+}
+
+/**
+ * Resolves a concise transient whisper when `{ type: 'interact' }` in `explore` phase
+ * emits a bare `'interacted'` event on an empty tile or already-spent POI.
+ * Returns `null` for non-explore phases, pending offers, stairs tiles, real POI activations,
+ * `action_ignored` steps, or malformed/revoked-Proxy inputs.
+ */
+export function resolveExploreEmptyInteractWhisper(
+  prevState: RunState | null | undefined,
+  nextState: RunState | null | undefined,
+): string | null {
+  if (!isSafeNonArrayObject(prevState) || !isSafeNonArrayObject(nextState)) {
+    return null;
+  }
+  if (
+    readSafeSceneProp(prevState, 'phase') !== 'explore' ||
+    readSafeSceneProp(nextState, 'phase') !== 'explore'
+  ) {
+    return null;
+  }
+  const prevBattle = readSafeSceneProp(prevState, 'battle');
+  const nextBattle = readSafeSceneProp(nextState, 'battle');
+  if (
+    (prevBattle !== null && prevBattle !== undefined) ||
+    (nextBattle !== null && nextBattle !== undefined)
+  ) {
+    return null;
+  }
+  if (hasAnyPendingExploreOfferForInteract(nextState)) {
+    return null;
+  }
+  if (!hasBareExploreInteractEvent(readSafeSceneProp(nextState, 'lastEvents'))) {
+    return null;
+  }
+  const dungeon = readSafeSceneProp(nextState, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return null;
+  }
+  const playerPos = readSafePointCoords(readSafeSceneProp(dungeon, 'playerPos'));
+  if (playerPos === null) {
+    return null;
+  }
+  const stairsPos = readSafePointCoords(readSafeSceneProp(dungeon, 'stairsPos'));
+  if (stairsPos !== null && stairsPos.x === playerPos.x && stairsPos.y === playerPos.y) {
+    return null;
+  }
+  const stairsUnlocked = readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
+  const spentPoi = hasSpentExploreLandmarkAtPos(nextState, playerPos.x, playerPos.y);
+  const tick = readSafeSceneProp(nextState, 'tick');
+  return formatExploreEmptyInteractWhisper({ tick, spentPoi, stairsUnlocked });
+}
