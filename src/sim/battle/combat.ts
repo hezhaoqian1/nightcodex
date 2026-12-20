@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses, compactRelicListSafe, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, markSimOwnedPlainRef, readSafeArrayMeta, readSafeOwnElement, resolveSafeFloorForCloneFallback, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
+  clearBattleStatuses, compactRelicListSafe, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, isIntactSimOwnedArrayShell, isIntactSimOwnedDataShell, markSimOwnedPlainRef, readSafeArrayMeta, readSafeOwnElement, resolveSafeFloorForCloneFallback, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -1570,18 +1570,18 @@ function isUnsafeBattleKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
-function initBrokenEnemyUids(raw: readonly string[] | undefined): Set<string> {
-  const out = new Set<string>();
-  if (!Array.isArray(raw)) {
-    return out;
-  }
-  for (const uid of raw) {
-    if (typeof uid === 'string' && uid.length > 0 && uid === uid.trim() && !isUnsafeBattleKey(uid)) {
-      out.add(uid);
-    }
+function initSafeBattleKeySet(raw: unknown, trimReq: boolean): Set<string> {
+  const out = new Set<string>(), meta = readSafeArrayMeta(raw, MAX_SAFE_BROKEN_UIDS_SCAN);
+  if (meta.kind !== 'array') return out;
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(raw as readonly unknown[], i);
+    if (!slot.ok || !slot.present || typeof slot.value !== 'string') continue;
+    const k = slot.value;
+    if (k.length > 0 && !isUnsafeBattleKey(k) && (!trimReq || k === k.trim())) out.add(k);
   }
   return out;
 }
+function initBrokenEnemyUids(raw: readonly string[] | undefined): Set<string> { return initSafeBattleKeySet(raw, true); }
 
 export function serializeBrokenEnemyUids(
   uids: ReadonlySet<string>,
@@ -1599,24 +1599,24 @@ export function serializeBrokenEnemyUids(
     return undefined;
   }
   sorted.sort(compareCodeUnits);
-  return sorted;
+  return markSimOwnedPlainRef(sorted);
 }
 
 function initEnemyAdvantageHitsByUid(
   raw: Readonly<Record<string, number>> | undefined,
 ): Map<string, number> {
   const out = new Map<string, number>();
-  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return out;
-  }
-  for (const key of Object.keys(raw)) {
-    if (key.length === 0 || key !== key.trim() || isUnsafeBattleKey(key)) {
-      continue;
-    }
-    const count = raw[key];
-    if (typeof count === 'number' && Number.isFinite(count) && count >= 1) {
-      out.set(key, Math.floor(count));
-    }
+  if (raw == null || typeof raw !== 'object') return out;
+  let keys: string[];
+  try { if (Array.isArray(raw)) return out; keys = Object.keys(raw); } catch { return out; }
+  const lim = keys.length > MAX_SAFE_BROKEN_UIDS_SCAN ? MAX_SAFE_BROKEN_UIDS_SCAN : keys.length;
+  for (let i = 0; i < lim; i += 1) {
+    const key = keys[i]!;
+    if (key.length === 0 || key !== key.trim() || isUnsafeBattleKey(key)) continue;
+    try {
+      const c = (raw as Record<string, unknown>)[key];
+      if (typeof c === 'number' && Number.isFinite(c) && c >= 1) out.set(key, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(c)));
+    } catch { continue; }
   }
   return out;
 }
@@ -1651,7 +1651,7 @@ export function serializeEnemyAdvantageHitsByUid(
       out[key] = val;
     }
   }
-  return out;
+  return markSimOwnedPlainRef(out);
 }
 
 function evaluateBondCondition(
@@ -1666,7 +1666,7 @@ function evaluateBondCondition(
   if (condition === null || condition.kind === 'none') return true;
   if (condition.kind === 'shield_broken') {
     const meta = readSafeArrayMeta(brokenEnemyUids, MAX_SAFE_BROKEN_UIDS_SCAN);
-    if (meta.kind === 'array') {
+    if (meta.kind === 'throwing') return false; if (meta.kind === 'array') {
       if (targetEnemy === null) return false;
       let targetUid: unknown;
       try { targetUid = targetEnemy.uid; } catch { return false; }
@@ -1694,7 +1694,7 @@ function evaluateBondCondition(
       try {
         if (!Array.isArray(enemyAdvantageHitsByUid)) {
           const uid = targetEnemy.uid;
-          const rawPer = HAS_OWN_COMBAT.call(enemyAdvantageHitsByUid, uid) ? enemyAdvantageHitsByUid[uid] : 0;
+          const rawPer = !isUnsafeBattleKey(uid) && HAS_OWN_COMBAT.call(enemyAdvantageHitsByUid, uid) ? enemyAdvantageHitsByUid[uid] : 0;
           return Math.max(0, Math.floor(finiteOrZero(rawPer))) >= required;
         }
       } catch { return false; }
@@ -1990,7 +1990,7 @@ function resolveSpeedOrderedBattleTurn(
   battle: BattleState,
   playerAction: PlayerTurnAction,
   nextTick: number,
-  content?: ContentPack,
+  content?: ContentPack, preOnceKeys?: Set<string>,
 ): RunState {
   const compactedTurn = compactSparseParty(state.party.members, state.party.activeIndex, playerAction.kind === 'switch_active' ? playerAction.toIndex : playerAction.kind === 'attempt_pact' && playerAction.replaceSlotIndex !== undefined && playerAction.replaceSlotIndex >= 0 ? playerAction.replaceSlotIndex : undefined, true);
   let partyMembers: readonly CreatureInstance[] = compactedTurn.members, activeIndex = compactedTurn.activeIndex;
@@ -2011,11 +2011,11 @@ function resolveSpeedOrderedBattleTurn(
 
   const newlyAppliedCooldowns = new Map<string, number>();
   const onHitTriggeredUids = new Set<string>();
-  const triggeredOnceKeys = new Set<string>(Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []);
-  const preserveLegacyShieldFallback = enemyShieldBroken && battle.brokenEnemyUids === undefined;
-  const preserveLegacyAdvantageFallback = enemyAdvantageHits > 0 && battle.enemyAdvantageHitsByUid === undefined;
-  const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
-  const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid); const hostilityReliefByUid = initHostilityReliefByUid(battle.hostilityReliefByUid);
+  const triggeredOnceKeys = preOnceKeys ?? initSafeBattleKeySet(battle.triggeredOnceKeys, false);
+  const rawBrokenUids = battle.brokenEnemyUids; const preserveLegacyShieldFallback = enemyShieldBroken && rawBrokenUids === undefined;
+  const rawAdvHitsByUid = battle.enemyAdvantageHitsByUid; const preserveLegacyAdvantageFallback = enemyAdvantageHits > 0 && rawAdvHitsByUid === undefined;
+  const brokenEnemyUids = initBrokenEnemyUids(rawBrokenUids);
+  const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(rawAdvHitsByUid); const hostilityReliefByUid = initHostilityReliefByUid(battle.hostilityReliefByUid);
   const events: SimEvent[] = [];
   const relicProfile = computeRelicCombatProfile(state.relics, partyMembers === state.party.members ? state.party : { ...state.party, members: partyMembers, activeIndex }, content, state.relicSynergyMode);
   const cadenceTargetRow = resolveEnemyTargetRow(safeTurn);
@@ -3808,7 +3808,7 @@ function resolveSpeedOrderedBattleTurn(
     ...battleBase
   } = battle;
   void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevHostilityReliefByUid; void _prevBossState;
-  const serializedOnceKeys = serializeTriggeredOnceKeys(pruneTriggeredOnceKeysToParticipants(triggeredOnceKeys, nextParty.members, enemies));
+  const rawSerializedOnce = serializeTriggeredOnceKeys(pruneTriggeredOnceKeysToParticipants(triggeredOnceKeys, nextParty.members, enemies)); const serializedOnceKeys = rawSerializedOnce !== undefined ? markSimOwnedPlainRef(rawSerializedOnce as string[]) : undefined;
   const serializedBrokenEnemyUids = preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids);
   const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid); const serializedHostilityReliefByUid = serializeHostilityReliefByUid(hostilityReliefByUid, enemies);
   const nextBattle: BattleState = {
@@ -3925,12 +3925,12 @@ export function handleUseSkill(
     }
   }
 
-  const useAttackerMod = resolveAttackerRelicModifiers(
+  const useOnceKeys = initSafeBattleKeySet(battle.triggeredOnceKeys, false); const useAttackerMod = resolveAttackerRelicModifiers(
     state.relics,
     actor,
     skillSpec.element,
     content,
-    new Set<string>(Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []), state.relicSynergyMode,
+    useOnceKeys, state.relicSynergyMode,
   );
   const hpCost = computeSkillHpCost(actor, skillSpec.cost, useAttackerMod.selfHpCostDeltaBp);
   if (hpCost > 0 && actor.hp <= hpCost) {
@@ -3942,7 +3942,7 @@ export function handleUseSkill(
     battle,
     { kind: 'use_skill', skillSpec, targetIdx },
     nextTick,
-    content,
+    content, useOnceKeys,
   );
 }
 
@@ -4064,13 +4064,12 @@ export function handleBattleSwitch(
     let activeIndex = compactedSwitch.activeIndex;
     const fromIndex = Number.isInteger(compactedSwitch.targetIndex) && compactedSwitch.targetIndex >= 0 && compactedSwitch.targetIndex < partyMembers.length ? compactedSwitch.targetIndex : (Number.isInteger(rawFromIndex) && rawFromIndex >= 0 && rawFromIndex < state.party.members.length ? Math.min(rawFromIndex, Math.max(0, partyMembers.length - 1)) : -1);
     const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length && activeIndex >= 0 && activeIndex < partyMembers.length && fromIndex !== activeIndex ? [{ type: 'active_switched', fromIndex, toIndex: activeIndex }] : [];
-    const switchTriggeredOnceKeys = new Set<string>(Array.isArray(state.battle.triggeredOnceKeys) ? state.battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []);
-    let enemyShieldBroken = state.battle.enemyShieldBroken === true; const preserveLegacySwitchShieldFallback = enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
-    const safeSwitchTurn = Number.isFinite(state.battle.turn) ? Math.max(1, Math.floor(state.battle.turn)) : 1; const safeSwitchMaxPacts = Number.isFinite(state.battle.maxPactAttempts) ? Math.max(0, Math.floor(state.battle.maxPactAttempts)) : 0; const safeSwitchPactAttempts = Number.isFinite(state.battle.pactAttempts) ? Math.max(0, Math.floor(state.battle.pactAttempts)) : safeSwitchMaxPacts; const safeSwitchEnrage = Number.isFinite(state.battle.enemyEnrageStacks) ? Math.max(0, Math.floor(state.battle.enemyEnrageStacks)) : 0; let enemyAdvantageHits = Number.isFinite(state.battle.enemyAdvantageHits) ? Math.max(0, Math.floor(state.battle.enemyAdvantageHits)) : 0; const preserveLegacySwitchAdvantageFallback = enemyAdvantageHits > 0 && state.battle.enemyAdvantageHitsByUid === undefined;
-    const switchBrokenEnemyUids = initBrokenEnemyUids(state.battle.brokenEnemyUids);
-    const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
-      state.battle.enemyAdvantageHitsByUid,
-    ); const switchHostilityReliefByUid = initHostilityReliefByUid(state.battle.hostilityReliefByUid);
+    const switchTriggeredOnceKeys = initSafeBattleKeySet(state.battle.triggeredOnceKeys, false);
+    const rawSwitchBroken = state.battle.brokenEnemyUids; const rawSwitchAdv = state.battle.enemyAdvantageHitsByUid;
+    let enemyShieldBroken = state.battle.enemyShieldBroken === true; const preserveLegacySwitchShieldFallback = enemyShieldBroken && rawSwitchBroken === undefined;
+    const safeSwitchTurn = Number.isFinite(state.battle.turn) ? Math.max(1, Math.floor(state.battle.turn)) : 1; const safeSwitchMaxPacts = Number.isFinite(state.battle.maxPactAttempts) ? Math.max(0, Math.floor(state.battle.maxPactAttempts)) : 0; const safeSwitchPactAttempts = Number.isFinite(state.battle.pactAttempts) ? Math.max(0, Math.floor(state.battle.pactAttempts)) : safeSwitchMaxPacts; const safeSwitchEnrage = Number.isFinite(state.battle.enemyEnrageStacks) ? Math.max(0, Math.floor(state.battle.enemyEnrageStacks)) : 0; let enemyAdvantageHits = Number.isFinite(state.battle.enemyAdvantageHits) ? Math.max(0, Math.floor(state.battle.enemyAdvantageHits)) : 0; const preserveLegacySwitchAdvantageFallback = enemyAdvantageHits > 0 && rawSwitchAdv === undefined;
+    const switchBrokenEnemyUids = initBrokenEnemyUids(rawSwitchBroken);
+    const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(rawSwitchAdv); const switchHostilityReliefByUid = initHostilityReliefByUid(state.battle.hostilityReliefByUid);
     let rawSwitchEnemies: unknown;
     try {
       rawSwitchEnemies = state.battle.enemies;
@@ -4305,7 +4304,7 @@ export function handleBattleSwitch(
     void _prevSwitchBrokenEnemyUids;
     void _prevSwitchAdvantageHitsByUid; void _prevSwitchHostilityReliefByUid;
     void _prevSwitchBossState;
-    const serializedSwitchOnceKeys = serializeTriggeredOnceKeys(switchTriggeredOnceKeys);
+    const rawSwitchOnce = serializeTriggeredOnceKeys(switchTriggeredOnceKeys); const serializedSwitchOnceKeys = rawSwitchOnce !== undefined ? markSimOwnedPlainRef(rawSwitchOnce as string[]) : undefined;
     const serializedSwitchBrokenUids = preserveLegacySwitchShieldFallback
       ? undefined
       : serializeBrokenEnemyUids(switchBrokenEnemyUids);
@@ -5060,7 +5059,9 @@ function cloneBattleWithOverrides(
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-      cloned[key] = overrides[key];
+      if (overrides[key] !== undefined) {
+        cloned[key] = overrides[key];
+      }
       continue;
     }
     try {
@@ -5072,7 +5073,7 @@ function cloneBattleWithOverrides(
   const overrideKeys = Object.keys(overrides);
   for (let i = 0; i < overrideKeys.length; i += 1) {
     const key = overrideKeys[i];
-    if (key !== undefined && !isUnsafeAffixKey(key) && !Object.prototype.hasOwnProperty.call(cloned, key)) {
+    if (key !== undefined && !isUnsafeAffixKey(key) && !Object.prototype.hasOwnProperty.call(cloned, key) && overrides[key] !== undefined) {
       cloned[key] = overrides[key];
     }
   }
@@ -7063,6 +7064,58 @@ function sanitizeNewlyPactedSpeciesIds(raw: unknown): readonly string[] {
   return cleaned;
 }
 
+function sanitizeBattleTrackProp(
+  b: BattleState,
+  prop: 'triggeredOnceKeys' | 'brokenEnemyUids' | 'enemyAdvantageHitsByUid',
+  ov: Record<string, unknown>,
+): boolean {
+  const emptyVal = prop === 'triggeredOnceKeys' ? undefined : prop === 'brokenEnemyUids' ? [] : {};
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(b, prop);
+    if (desc === undefined && !(prop in b)) return false;
+  } catch {
+    ov[prop] = emptyVal;
+    return true;
+  }
+  const isAcc = desc === undefined || 'get' in desc || 'set' in desc;
+  let raw: unknown;
+  try { raw = isAcc ? b[prop] : desc!.value; } catch {
+    ov[prop] = emptyVal;
+    return true;
+  }
+  if (raw === undefined) {
+    if (!isAcc && desc!.enumerable === true) return false;
+    ov[prop] = undefined;
+    return true;
+  }
+  const cleanProp = !isAcc && desc!.enumerable === true;
+  if (prop === 'enemyAdvantageHitsByUid') {
+    const m = initEnemyAdvantageHitsByUid(raw as Readonly<Record<string, number>>);
+    if (cleanProp && isIntactSimOwnedDataShell(raw)) {
+      const ks = Object.keys(raw as object);
+      if (ks.length === m.size && ks.every((k) => Object.is((raw as Record<string, unknown>)[k], m.get(k)))) return false;
+    }
+    const o: Record<string, number> = {};
+    m.forEach((v, k) => { o[k] = v; });
+    ov[prop] = markSimOwnedPlainRef(o);
+    return true;
+  }
+  const s = initSafeBattleKeySet(raw, prop === 'brokenEnemyUids');
+  if (cleanProp && isIntactSimOwnedArrayShell(raw, s.size)) {
+    const arr = raw as readonly unknown[];
+    let ok = true;
+    for (let i = 0; i < s.size; i += 1) {
+      const sl = readSafeOwnElement(arr, i, true);
+      if (!sl.ok || !sl.present || !sl.isDataProp || typeof sl.value !== 'string' || !s.has(sl.value)) { ok = false; break; }
+    }
+    if (ok) return false;
+  }
+  const out = [...s];
+  ov[prop] = prop === 'triggeredOnceKeys' && out.length === 0 ? undefined : markSimOwnedPlainRef(out);
+  return true;
+}
+
 function sanitizeBattleActionEntryState(state: RunState): RunState {
   if (state == null || typeof state !== 'object') {
     return state;
@@ -7187,6 +7240,11 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
       : 0;
     const enemyShieldBroken = b.enemyShieldBroken === true;
     const safeCooldownCheck = sanitizeBattleCooldownsIfDirty(b);
+    const trackOv: Record<string, unknown> = {};
+    const trackDirty =
+      (sanitizeBattleTrackProp(b, 'triggeredOnceKeys', trackOv) ? 1 : 0) |
+      (sanitizeBattleTrackProp(b, 'brokenEnemyUids', trackOv) ? 2 : 0) |
+      (sanitizeBattleTrackProp(b, 'enemyAdvantageHitsByUid', trackOv) ? 4 : 0);
     if (
       !Object.is(turn, b.turn) ||
       !Object.is(maxPactAttempts, b.maxPactAttempts) ||
@@ -7194,7 +7252,8 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
       !Object.is(enemyEnrageStacks, b.enemyEnrageStacks) ||
       !Object.is(enemyAdvantageHits, b.enemyAdvantageHits) ||
       enemyShieldBroken !== b.enemyShieldBroken ||
-      safeCooldownCheck.changed
+      safeCooldownCheck.changed ||
+      trackDirty !== 0
     ) {
       nextBattle = cloneBattleWithOverrides(b, {
         turn,
@@ -7204,6 +7263,7 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
         enemyAdvantageHits,
         enemyShieldBroken,
         skillCooldowns: safeCooldownCheck.cooldowns,
+        ...trackOv,
       });
     }
   }

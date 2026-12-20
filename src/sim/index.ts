@@ -33,7 +33,7 @@ import {
 } from './battle/combat';
 import {
   compactRelicListSafe, compactSparseParty,
-  hasLivingPartyMemberSafe, isIntactSimOwnedDataShell, isIntactSimOwnedPlainObjectShell, isSimOwnedPlainRef, markSimOwnedPlainRef, resolveSafeFloorForCloneFallback,
+  hasLivingPartyMemberSafe, isIntactSimOwnedDataShell, isIntactSimOwnedPlainObjectShell, isSimOwnedPlainRef, markSimOwnedPlainRef, readSafeArrayMeta, readSafeOwnElement, resolveSafeFloorForCloneFallback,
   sanitizeBattleEnemiesState,
   sanitizeNonNullCreaturesInPlace,
 } from './battle/statuses';
@@ -381,50 +381,26 @@ function applyBp(base: number, bp: number, minValue = 1): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+function computeCarriedCodexBonusBp(
+  carried: CarriedCodexSnapshot,
+  contentSpeciesCount?: number,
+): number {
+  if (!carried.valid || carried.totalSpeciesCount <= 0) {
+    return 0;
+  }
+  const effectiveTotal = Math.max(
+    carried.totalSpeciesCount,
+    contentSpeciesCount !== undefined && contentSpeciesCount > 0 ? contentSpeciesCount : 0,
+    carried.pactedSpeciesCount,
+  );
+  return Math.min(1000, Math.floor((carried.pactedSpeciesCount * 1000) / effectiveTotal));
+}
+
 function resolveCarriedCodexBonusBp(
   codex: CodexSnapshot | undefined,
   contentSpeciesCount?: number,
 ): number {
-  if (codex === undefined || codex === null || typeof codex !== 'object') {
-    return 0;
-  }
-  const rawEntries: unknown = codex.entries;
-  if (rawEntries === null || typeof rawEntries !== 'object' || Array.isArray(rawEntries)) {
-    return 0;
-  }
-  const rawTotal = codex.totalSpeciesCount;
-  const carriedTotal =
-    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
-      ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
-      : 0;
-  if (carriedTotal <= 0) {
-    return 0;
-  }
-  const entriesObj = rawEntries as Record<string, unknown>;
-  let pactedSpeciesCount = 0;
-  for (const key of Object.keys(entriesObj)) {
-    if (key.length === 0 || isUnsafeCodexKey(key)) {
-      continue;
-    }
-    const entry = Object.prototype.hasOwnProperty.call(entriesObj, key)
-      ? entriesObj[key]
-      : undefined;
-    if (
-      entry !== undefined &&
-      entry !== null &&
-      typeof entry === 'object' &&
-      !Array.isArray(entry) &&
-      safeNonNegCodexInt((entry as CodexEntry).pactedCount) > 0
-    ) {
-      pactedSpeciesCount += 1;
-    }
-  }
-  const effectiveTotal = Math.max(
-    carriedTotal,
-    contentSpeciesCount !== undefined && contentSpeciesCount > 0 ? contentSpeciesCount : 0,
-    pactedSpeciesCount,
-  );
-  return Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / effectiveTotal));
+  return computeCarriedCodexBonusBp(snapshotSafeCarriedCodex(codex), contentSpeciesCount);
 }
 
 function createInitialStats(): RunStats {
@@ -445,19 +421,8 @@ function createInitialStats(): RunStats {
 }
 
 function sanitizeAffixes(affixes: readonly string[] | undefined): readonly string[] {
-  if (affixes === undefined) {
-    return [];
-  }
   const result: string[] = [];
-  for (const raw of affixes) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !result.includes(trimmed)) {
-      result.push(trimmed);
-    }
-  }
+  appendSafeAffixes(affixes, new Set<string>(), result);
   return result;
 }
 
@@ -477,7 +442,9 @@ function createStarterCreature(
 ): CreatureInstance {
   const speciesId = spec.speciesId.trim();
   const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
-  const affixes = sanitizeAffixes(spec.affixes);
+  let rawAffixes: unknown;
+  try { rawAffixes = spec.affixes; } catch { rawAffixes = undefined; }
+  const affixes = sanitizeAffixes(rawAffixes as readonly string[] | undefined);
 
   const speciesDef: SpeciesDef | undefined = content?.species.find((s) => s.id === speciesId);
   let maxHpBp = 0;
@@ -489,8 +456,11 @@ function createStarterCreature(
   let spdFlat = 0;
 
   if (content !== undefined && affixes.length > 0) {
+    const affixById =
+      affixes.length > 8 ? new Map(content.affixes.map((a) => [a.id, a])) : undefined;
     for (const affixId of affixes) {
-      const affixDef: AffixDef | undefined = content.affixes.find((a) => a.id === affixId);
+      const affixDef: AffixDef | undefined =
+        affixById !== undefined ? affixById.get(affixId) : content.affixes.find((a) => a.id === affixId);
       const statMod = affixDef?.statMod;
       if (statMod !== undefined) {
         maxHpBp += safeFiniteInt(statMod.maxHpBp, MIN_STAT_BP, MAX_STAT_BP);
@@ -4078,29 +4048,39 @@ function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
+const MAX_SAFE_AFFIX_SCAN = 1024;
+const MAX_SAFE_CODEX_ENTRIES = 1024;
+
+interface CarriedCodexSnapshot {
+  readonly valid: boolean;
+  readonly entries: Record<string, CodexEntry>;
+  readonly pactedSpeciesCount: number;
+  readonly totalSpeciesCount: number;
+}
+
+function appendSafeAffixes(raw: unknown, seen: Set<string>, out: string[]): void {
+  const meta = readSafeArrayMeta(raw, MAX_SAFE_AFFIX_SCAN);
+  if (meta.kind !== 'array') return;
+  const arr = raw as readonly unknown[];
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(arr, i);
+    if (!slot.ok || !slot.present || typeof slot.value !== 'string') continue;
+    const trimmed = slot.value.trim();
+    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+}
+
 function mergeAffixList(
   existing: readonly string[],
   added: readonly string[],
 ): readonly string[] {
   const merged: string[] = [];
-  for (const raw of existing) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !merged.includes(trimmed)) {
-      merged.push(trimmed);
-    }
-  }
-  for (const raw of added) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !merged.includes(trimmed)) {
-      merged.push(trimmed);
-    }
-  }
+  const seen = new Set<string>();
+  appendSafeAffixes(existing, seen, merged);
+  appendSafeAffixes(added, seen, merged);
   merged.sort(compareCodeUnits);
   return merged;
 }
@@ -4109,45 +4089,67 @@ function isUnsafeCodexKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
-function safeNonNegCodexInt(value: number): number {
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+function safeNonNegCodexInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))
+    : 0;
 }
 
-function cloneCodexWithStarters(
-  codex: CodexSnapshot | undefined,
+function snapshotSafeCarriedCodex(codex: unknown): CarriedCodexSnapshot {
+  const entries: Record<string, CodexEntry> = {};
+  const rProp = (o: unknown, k: string): unknown => {
+    try { return (o as Record<string, unknown>)[k]; } catch { return undefined; }
+  };
+  let rawEntries: unknown;
+  try {
+    if (codex == null || typeof codex !== 'object' || Array.isArray(codex)) {
+      return { valid: false, entries, pactedSpeciesCount: 0, totalSpeciesCount: 0 };
+    }
+    rawEntries = (codex as CodexSnapshot).entries;
+  } catch {
+    return { valid: false, entries, pactedSpeciesCount: 0, totalSpeciesCount: 0 };
+  }
+  const rawTotal = rProp(codex, 'totalSpeciesCount');
+  const totalSpeciesCount =
+    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
+      ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
+      : 0;
+  let pactedSpeciesCount = 0;
+  if (rawEntries != null && typeof rawEntries === 'object') {
+    let keys: string[];
+    try { keys = Array.isArray(rawEntries) ? [] : Object.keys(rawEntries); } catch { keys = []; }
+    const scanLen = keys.length > MAX_SAFE_CODEX_ENTRIES ? MAX_SAFE_CODEX_ENTRIES : keys.length;
+    for (let i = 0; i < scanLen; i += 1) {
+      const key = keys[i]!;
+      if (key.length === 0 || isUnsafeCodexKey(key)) continue;
+      let entry: unknown;
+      try {
+        entry = Object.prototype.hasOwnProperty.call(rawEntries, key) ? (rawEntries as Record<string, unknown>)[key] : undefined;
+        if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      } catch { continue; }
+      const pactedCount = safeNonNegCodexInt(rProp(entry, 'pactedCount'));
+      if (pactedCount > 0) pactedSpeciesCount += 1;
+      const rawSpeciesId = rProp(entry, 'speciesId');
+      entries[key] = {
+        speciesId:
+          typeof rawSpeciesId === 'string' && rawSpeciesId.length > 0 && !isUnsafeCodexKey(rawSpeciesId)
+            ? rawSpeciesId
+            : key,
+        seenCount: Math.max(pactedCount, safeNonNegCodexInt(rProp(entry, 'seenCount'))),
+        pactedCount,
+        discoveredAffixes: mergeAffixList([], rProp(entry, 'discoveredAffixes') as readonly string[]),
+      };
+    }
+  }
+  return { valid: true, entries, pactedSpeciesCount, totalSpeciesCount };
+}
+
+function buildCodexWithStarters(
+  carried: CarriedCodexSnapshot,
   starters: readonly { readonly speciesId: string; readonly affixes: readonly string[] }[],
   contentSpeciesCount?: number,
 ): CodexSnapshot {
-  const clonedEntries: Record<string, CodexEntry> = {};
-
-  if (codex !== undefined && codex !== null && typeof codex === 'object') {
-    const rawEntries: unknown = codex.entries;
-    if (rawEntries !== null && typeof rawEntries === 'object' && !Array.isArray(rawEntries)) {
-      const entriesObj = rawEntries as Record<string, unknown>;
-      for (const key of Object.keys(entriesObj)) {
-        if (key.length === 0 || isUnsafeCodexKey(key)) {
-          continue;
-        }
-        const entry = Object.prototype.hasOwnProperty.call(entriesObj, key)
-          ? entriesObj[key]
-          : undefined;
-        if (entry !== undefined && entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
-          const typed = entry as CodexEntry;
-          const pactedCount = safeNonNegCodexInt(typed.pactedCount);
-          const rawSeenCount = safeNonNegCodexInt(typed.seenCount);
-          clonedEntries[key] = {
-            speciesId: typeof typed.speciesId === 'string' && typed.speciesId.length > 0 ? typed.speciesId : key,
-            seenCount: Math.max(pactedCount, rawSeenCount),
-            pactedCount,
-            discoveredAffixes: Array.isArray(typed.discoveredAffixes)
-              ? mergeAffixList([], typed.discoveredAffixes)
-              : [],
-          };
-        }
-      }
-    }
-  }
-
+  const clonedEntries: Record<string, CodexEntry> = { ...carried.entries };
   for (const starter of starters) {
     if (isUnsafeCodexKey(starter.speciesId)) {
       continue;
@@ -4175,18 +4177,19 @@ function cloneCodexWithStarters(
 
   const hasContentCount = contentSpeciesCount !== undefined && contentSpeciesCount > 0;
   const fallbackTotal = hasContentCount ? contentSpeciesCount : DEFAULT_TOTAL_SPECIES;
-  const rawTotal =
-    codex !== undefined && codex !== null && typeof codex === 'object'
-      ? codex.totalSpeciesCount
-      : fallbackTotal;
-  const carriedTotal =
-    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
-      ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
-      : 0;
+  const carriedTotal = carried.valid ? carried.totalSpeciesCount : fallbackTotal;
   const totalSpeciesCount =
     carriedTotal > 0 ? Math.max(carriedTotal, hasContentCount ? contentSpeciesCount : 0) : 0;
 
   return computeCodexSummary(clonedEntries, totalSpeciesCount);
+}
+
+function cloneCodexWithStarters(
+  codex: CodexSnapshot | undefined,
+  starters: readonly { readonly speciesId: string; readonly affixes: readonly string[] }[],
+  contentSpeciesCount?: number,
+): CodexSnapshot {
+  return buildCodexWithStarters(snapshotSafeCarriedCodex(codex), starters, contentSpeciesCount);
 }
 
 function recordSpeciesSeen(codex: CodexSnapshot, speciesId: string): CodexSnapshot {
@@ -6289,7 +6292,9 @@ function enterBattle(
   const postEnterPactBonusBp =
     computeRelicCombatProfile(state.relics, nextParty, content, state.relicSynergyMode)
       .pactBonusBp + eliteTrialPactBonusBp;
-  const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
+  const rawEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
+  const serializedEnterOnceKeys =
+    rawEnterOnceKeys !== undefined ? markSimOwnedPlainRef(rawEnterOnceKeys as string[]) : undefined;
   const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
   const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
   const serializedEnterHostilityRelief = serializeHostilityReliefByUid(
@@ -6724,8 +6729,11 @@ export function createRun(seed: number, loadout: Loadout): RunState {
         ? difficulty.maxFloors
         : DEFAULT_MAX_FLOORS;
 
-  const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
-    loadout.codex,
+  let rawCodex: unknown;
+  try { rawCodex = loadout.codex; } catch { rawCodex = undefined; }
+  const carriedCodex = snapshotSafeCarriedCodex(rawCodex);
+  const carriedCodexBonusBp = computeCarriedCodexBonusBp(
+    carriedCodex,
     loadout.content?.species.length,
   );
   const cursor = createRngCursor(createRngState(normalizedSeed));
@@ -6734,15 +6742,26 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     const spec = loadout.starterParty[i];
     if (spec !== undefined) {
       const uidSeed = cursor.nextUint32();
-      const effectiveSpec: StarterCreatureSpec =
-        loadout.rollStarterAffixes === true && spec.affixes === undefined
-          ? {
-              ...spec,
-              affixes: rollDeterministicAffixes(loadout.content, () => cursor.nextUint32()),
-            }
-          : spec;
+      let rawSpecAffixes: unknown;
+      let specAffixesReadable = true;
+      try {
+        rawSpecAffixes = spec.affixes;
+      } catch {
+        rawSpecAffixes = undefined;
+        specAffixesReadable = false;
+      }
+      const resolvedAffixes: readonly string[] =
+        loadout.rollStarterAffixes === true && specAffixesReadable && rawSpecAffixes === undefined
+          ? rollDeterministicAffixes(loadout.content, () => cursor.nextUint32())
+          : sanitizeAffixes(rawSpecAffixes as readonly string[] | undefined);
       members.push(
-        createStarterCreature(effectiveSpec, uidSeed, i, loadout.content, carriedCodexBonusBp),
+        createStarterCreature(
+          { speciesId: spec.speciesId, affixes: resolvedAffixes },
+          uidSeed,
+          i,
+          loadout.content,
+          carriedCodexBonusBp,
+        ),
       );
     }
   }
@@ -6804,7 +6823,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     dungeon,
     party,
     relics: startingRelics,
-    codex: cloneCodexWithStarters(loadout.codex, members, loadout.content?.species.length),
+    codex: buildCodexWithStarters(carriedCodex, members, loadout.content?.species.length),
     battle: null,
     stats: createInitialStats(),
     lastEvents: [
