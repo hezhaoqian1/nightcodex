@@ -3760,11 +3760,11 @@ function resolveSpeedOrderedBattleTurn(
         bossPacted: bossPacted || bossState.bossPacted === true,
         standardHealAmount: sumHealEventsSince(events, recEvIdx),
         events, content, dungeon: resolvedDungeon,
-        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true, relicSynergyMode: state.relicSynergyMode === true,
+        floorThemeMode: state.floorThemeMode === true, floorTheme: readSafeStateFloorTheme(state), battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true, relicSynergyMode: state.relicSynergyMode === true,
       });
       recoveredParty = bossWin.party; nextRelics = bossWin.relics;
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
-    } else if (battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
+    } else if (battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: readSafeStateFloorTheme(state), battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
     return {
       ...state,
@@ -4252,7 +4252,7 @@ export function handleBattleSwitch(
           content,
           dungeon: resolvedDungeon,
           floorThemeMode: state.floorThemeMode === true,
-          floorTheme: state.floorTheme,
+          floorTheme: readSafeStateFloorTheme(state),
           battleRewardMode: state.battleRewardMode === true,
           altarMode: state.altarMode === true,
           relicSynergyMode: state.relicSynergyMode === true,
@@ -4262,7 +4262,7 @@ export function handleBattleSwitch(
         rngState = bossWin.rngState;
         floorHostility = bossWin.floorHostility;
         resolvedDungeon = bossWin.dungeon;
-      } else if (state.battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle: state.battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
+      } else if (state.battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle: state.battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: readSafeStateFloorTheme(state), battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
       events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
       return {
         ...state,
@@ -4839,48 +4839,171 @@ function healLivingPartyByBp(
   };
 }
 
+const MAX_SAFE_RELICS_SCAN = 256;
+const MAX_SAFE_PATROL_LANTERNS_FOR_VISION_RESIZE = 64;
+
+function readSafeStateFloorTheme(state: RunState): FloorThemeRuntimeState | undefined {
+  try {
+    const raw = state.floorTheme;
+    return raw != null && typeof raw === 'object' ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readSafePatrolLanternsForVisionResize(
+  floorTheme: FloorThemeRuntimeState | undefined,
+): NonNullable<FloorThemeRuntimeState['patrolLanterns']> | undefined {
+  if (floorTheme == null || typeof floorTheme !== 'object') {
+    return undefined;
+  }
+  let ruleId: unknown;
+  try {
+    ruleId = floorTheme.ruleId;
+  } catch {
+    return undefined;
+  }
+  if (ruleId !== 'patrol_lantern') {
+    return undefined;
+  }
+  let rawLanterns: unknown;
+  try {
+    rawLanterns = floorTheme.patrolLanterns;
+  } catch {
+    return undefined;
+  }
+  if (rawLanterns == null || typeof rawLanterns !== 'object') {
+    return undefined;
+  }
+  let len: unknown;
+  try {
+    if (!Array.isArray(rawLanterns)) {
+      return undefined;
+    }
+    len = (rawLanterns as readonly unknown[]).length;
+  } catch {
+    return undefined;
+  }
+  if (
+    typeof len !== 'number' ||
+    !Number.isInteger(len) ||
+    len < 0 ||
+    len > MAX_SAFE_PATROL_LANTERNS_FOR_VISION_RESIZE
+  ) {
+    return undefined;
+  }
+  const snapshot: NonNullable<FloorThemeRuntimeState['patrolLanterns']>[number][] = [];
+  for (let i = 0; i < len; i += 1) {
+    let hasSlot = false;
+    try {
+      hasSlot = Object.prototype.hasOwnProperty.call(rawLanterns, i);
+    } catch {
+      return undefined;
+    }
+    if (!hasSlot) {
+      continue;
+    }
+    let item: unknown;
+    try {
+      item = (rawLanterns as readonly unknown[])[i];
+    } catch {
+      return undefined;
+    }
+    if (item != null && typeof item === 'object') {
+      snapshot.push(item as NonNullable<FloorThemeRuntimeState['patrolLanterns']>[number]);
+    }
+  }
+  return snapshot;
+}
+
 function compactRelicList(
   relics: readonly RelicInstance[] | null | undefined,
 ): readonly RelicInstance[] {
-  if (!Array.isArray(relics)) {
+  if (relics == null || typeof relics !== 'object') {
     return [];
   }
-  let needsCompact = false;
-  const probeSeen = new Set<string>();
-  for (let i = 0; i < relics.length; i += 1) {
-    if (!(i in relics)) {
-      needsCompact = true;
-      break;
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(relics)) {
+      return [];
     }
-    const entry = relics[i];
-    if (
-      entry == null ||
-      typeof entry !== 'object' ||
-      Array.isArray(entry) ||
-      typeof entry.id !== 'string'
-    ) {
-      needsCompact = true;
-      break;
+    rawLen = relics.length;
+  } catch {
+    return [];
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen < 0) {
+    return [];
+  }
+  const truncated = rawLen > MAX_SAFE_RELICS_SCAN;
+  const scanLen = truncated ? MAX_SAFE_RELICS_SCAN : rawLen;
+  let needsCompact = truncated;
+  if (!needsCompact) {
+    const probeSeen = new Set<string>();
+    for (let i = 0; i < scanLen; i += 1) {
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+      } catch {
+        needsCompact = true;
+        break;
+      }
+      if (!hasOwn) {
+        needsCompact = true;
+        break;
+      }
+      let entry: unknown;
+      try {
+        entry = relics[i];
+      } catch {
+        needsCompact = true;
+        break;
+      }
+      let isArrEntry = false;
+      let rawId: unknown;
+      try {
+        if (entry == null || typeof entry !== 'object') {
+          needsCompact = true;
+          break;
+        }
+        isArrEntry = Array.isArray(entry);
+        rawId = (entry as RelicInstance).id;
+      } catch {
+        needsCompact = true;
+        break;
+      }
+      if (isArrEntry || typeof rawId !== 'string') {
+        needsCompact = true;
+        break;
+      }
+      const trimmed = rawId.trim();
+      if (
+        trimmed.length === 0 ||
+        isUnsafeAffixKey(trimmed) ||
+        rawId !== trimmed ||
+        probeSeen.has(trimmed)
+      ) {
+        needsCompact = true;
+        break;
+      }
+      probeSeen.add(trimmed);
     }
-    const trimmed = entry.id.trim();
-    if (
-      trimmed.length === 0 ||
-      isUnsafeAffixKey(trimmed) ||
-      entry.id !== trimmed ||
-      probeSeen.has(trimmed)
-    ) {
-      needsCompact = true;
-      break;
-    }
-    probeSeen.add(trimmed);
   }
   if (!needsCompact) {
     return relics;
   }
   const compacted: RelicInstance[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < relics.length; i += 1) {
-    if (i in relics) {
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+    } catch {
+      break;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    try {
       const entry = relics[i];
       if (
         entry != null &&
@@ -4894,6 +5017,8 @@ function compactRelicList(
           compacted.push(entry.id === trimmed ? entry : { ...entry, id: trimmed });
         }
       }
+    } catch {
+      continue;
     }
   }
   return compacted;
@@ -5076,11 +5201,12 @@ export function resolveBossVictoryRewards(
               );
           if (desiredVisionRadius !== dungeon.visionRadius) {
             const resizedDungeon = { ...dungeon, visionRadius: desiredVisionRadius };
+            const safePatrolLanterns = params.floorThemeMode
+              ? readSafePatrolLanternsForVisionResize(params.floorTheme)
+              : undefined;
             dungeon =
-              params.floorThemeMode &&
-              params.floorTheme?.ruleId === 'patrol_lantern' &&
-              params.floorTheme.patrolLanterns !== undefined
-                ? applyPatrolLanternVisibility(resizedDungeon, params.floorTheme.patrolLanterns)
+              safePatrolLanterns !== undefined
+                ? applyPatrolLanternVisibility(resizedDungeon, safePatrolLanterns)
                 : updateFloorVisibility(resizedDungeon);
           }
         }
@@ -5476,11 +5602,12 @@ export function resolveEliteTrialVictoryRewards(
           );
       if (desiredVisionRadius !== dungeon.visionRadius) {
         const resizedDungeon = { ...dungeon, visionRadius: desiredVisionRadius };
+        const safePatrolLanterns = params.floorThemeMode
+          ? readSafePatrolLanternsForVisionResize(params.floorTheme)
+          : undefined;
         dungeon =
-          params.floorThemeMode &&
-          params.floorTheme?.ruleId === 'patrol_lantern' &&
-          params.floorTheme.patrolLanterns !== undefined
-            ? applyPatrolLanternVisibility(resizedDungeon, params.floorTheme.patrolLanterns)
+          safePatrolLanterns !== undefined
+            ? applyPatrolLanternVisibility(resizedDungeon, safePatrolLanterns)
             : updateFloorVisibility(resizedDungeon);
       }
     }

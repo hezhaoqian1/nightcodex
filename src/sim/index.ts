@@ -33,8 +33,6 @@ import {
 } from './battle/combat';
 import {
   compactSparseParty,
-  hasMalformedNonNullCreature,
-  hasMalformedPartyMember,
   sanitizeBattleEnemiesState,
   sanitizeNonNullCreaturesInPlace,
 } from './battle/statuses';
@@ -630,34 +628,80 @@ function isBoundedRestartInt(value: unknown, min: number, max: number): value is
   );
 }
 
+const MAX_SAFE_PARTY_SCAN = 64;
+const MAX_SAFE_RELICS_SCAN = 256;
+
+function isBoundedStringArray(value: unknown, maxLen: number): value is readonly string[] {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  let len: unknown;
+  try {
+    if (!Array.isArray(value)) {
+      return false;
+    }
+    len = (value as readonly unknown[]).length;
+  } catch {
+    return false;
+  }
+  if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > maxLen) {
+    return false;
+  }
+  const arr = value as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(arr, i);
+    } catch {
+      return false;
+    }
+    if (!hasOwn) {
+      return false;
+    }
+    try {
+      if (typeof arr[i] !== 'string') {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isValidRestartMember(member: unknown): member is CreatureInstance {
   if (member == null || typeof member !== 'object') {
     return false;
   }
-  const c = member as Partial<CreatureInstance>;
-  if (typeof c.speciesId !== 'string') {
+  try {
+    if (Array.isArray(member)) {
+      return false;
+    }
+    const c = member as Partial<CreatureInstance>;
+    if (typeof c.speciesId !== 'string') {
+      return false;
+    }
+    const trimmedId = c.speciesId.trim();
+    if (trimmedId.length === 0 || trimmedId !== c.speciesId || isUnsafeCodexKey(trimmedId)) {
+      return false;
+    }
+    return (
+      isBoundedRestartInt(c.maxHp, 1, MAX_RESTART_UNIT_STAT) &&
+      isBoundedRestartInt(c.atk, 1, MAX_RESTART_UNIT_STAT) &&
+      isBoundedRestartInt(c.def, 0, MAX_RESTART_UNIT_STAT) &&
+      isBoundedRestartInt(c.spd, 1, MAX_RESTART_UNIT_STAT) &&
+      isBoundedRestartInt(c.level, 1, MAX_RESTART_UNIT_STAT) &&
+      isBoundedRestartInt(c.hostility, 0, MAX_RESTART_UNIT_STAT) &&
+      typeof c.element === 'string' &&
+      VALID_RESTART_ELEMENTS.has(c.element) &&
+      typeof c.clan === 'string' &&
+      VALID_RESTART_CLANS.has(c.clan) &&
+      isBoundedStringArray(c.skillIds, MAX_SAFE_PARTY_SCAN) &&
+      isBoundedStringArray(c.affixes, MAX_SAFE_PARTY_SCAN)
+    );
+  } catch {
     return false;
   }
-  const trimmedId = c.speciesId.trim();
-  if (trimmedId.length === 0 || trimmedId !== c.speciesId || isUnsafeCodexKey(trimmedId)) {
-    return false;
-  }
-  return (
-    isBoundedRestartInt(c.maxHp, 1, MAX_RESTART_UNIT_STAT) &&
-    isBoundedRestartInt(c.atk, 1, MAX_RESTART_UNIT_STAT) &&
-    isBoundedRestartInt(c.def, 0, MAX_RESTART_UNIT_STAT) &&
-    isBoundedRestartInt(c.spd, 1, MAX_RESTART_UNIT_STAT) &&
-    isBoundedRestartInt(c.level, 1, MAX_RESTART_UNIT_STAT) &&
-    isBoundedRestartInt(c.hostility, 0, MAX_RESTART_UNIT_STAT) &&
-    typeof c.element === 'string' &&
-    VALID_RESTART_ELEMENTS.has(c.element) &&
-    typeof c.clan === 'string' &&
-    VALID_RESTART_CLANS.has(c.clan) &&
-    Array.isArray(c.skillIds) &&
-    c.skillIds.every((id) => typeof id === 'string') &&
-    Array.isArray(c.affixes) &&
-    c.affixes.every((id) => typeof id === 'string')
-  );
 }
 
 function isRebuiltFromBaseOnRestart(member: CreatureInstance, content?: ContentPack): boolean {
@@ -932,40 +976,86 @@ function pickDeterministicRelicsFromBucket(
 function compactRelicList(
   relics: readonly RelicInstance[] | null | undefined,
 ): readonly RelicInstance[] {
-  if (!Array.isArray(relics)) {
+  if (relics == null || typeof relics !== 'object') {
     return [];
   }
-  let needsCompact = false;
-  const probeSeen = new Set<string>();
-  for (let i = 0; i < relics.length; i += 1) {
-    if (!(i in relics)) {
-      needsCompact = true;
-      break;
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(relics)) {
+      return [];
     }
-    const entry = relics[i];
-    if (
-      entry == null ||
-      typeof entry !== 'object' ||
-      Array.isArray(entry) ||
-      typeof entry.id !== 'string'
-    ) {
-      needsCompact = true;
-      break;
+    rawLen = relics.length;
+  } catch {
+    return [];
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen < 0) {
+    return [];
+  }
+  const truncated = rawLen > MAX_SAFE_RELICS_SCAN;
+  const scanLen = truncated ? MAX_SAFE_RELICS_SCAN : rawLen;
+  let needsCompact = truncated;
+  if (!needsCompact) {
+    const probeSeen = new Set<string>();
+    for (let i = 0; i < scanLen; i += 1) {
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+      } catch {
+        needsCompact = true;
+        break;
+      }
+      if (!hasOwn) {
+        needsCompact = true;
+        break;
+      }
+      let entry: unknown;
+      try {
+        entry = relics[i];
+      } catch {
+        needsCompact = true;
+        break;
+      }
+      let isArrEntry = false;
+      let rawId: unknown;
+      try {
+        if (entry == null || typeof entry !== 'object') {
+          needsCompact = true;
+          break;
+        }
+        isArrEntry = Array.isArray(entry);
+        rawId = (entry as RelicInstance).id;
+      } catch {
+        needsCompact = true;
+        break;
+      }
+      if (isArrEntry || typeof rawId !== 'string') {
+        needsCompact = true;
+        break;
+      }
+      const trimmed = rawId.trim();
+      if (trimmed.length === 0 || rawId !== trimmed || probeSeen.has(trimmed)) {
+        needsCompact = true;
+        break;
+      }
+      probeSeen.add(trimmed);
     }
-    const trimmed = entry.id.trim();
-    if (trimmed.length === 0 || entry.id !== trimmed || probeSeen.has(trimmed)) {
-      needsCompact = true;
-      break;
-    }
-    probeSeen.add(trimmed);
   }
   if (!needsCompact) {
     return relics;
   }
   const compacted: RelicInstance[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < relics.length; i += 1) {
-    if (i in relics) {
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+    } catch {
+      break;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    try {
       const entry = relics[i];
       if (
         entry != null &&
@@ -979,6 +1069,8 @@ function compactRelicList(
           compacted.push(entry.id === trimmed ? entry : { ...entry, id: trimmed });
         }
       }
+    } catch {
+      continue;
     }
   }
   return compacted;
@@ -4717,9 +4809,22 @@ function sanitizeStartingRelicIds(
   rawIds: readonly string[] | undefined,
   content?: ContentPack,
 ): readonly string[] {
-  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+  if (rawIds == null || typeof rawIds !== 'object') {
     return [];
   }
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(rawIds)) {
+      return [];
+    }
+    rawLen = rawIds.length;
+  } catch {
+    return [];
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return [];
+  }
+  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
   const validIds =
     content !== undefined && Array.isArray(content.relics)
       ? new Set<string>(
@@ -4729,7 +4834,22 @@ function sanitizeStartingRelicIds(
         )
       : undefined;
   const result: string[] = [];
-  for (const raw of rawIds) {
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(rawIds, i);
+    } catch {
+      break;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let raw: unknown;
+    try {
+      raw = rawIds[i];
+    } catch {
+      continue;
+    }
     if (typeof raw !== 'string') {
       continue;
     }
@@ -5813,11 +5933,56 @@ function dedupeFloorEncountersOnFloor(
 }
 
 function hasLivingPartyMember(party: PartyState): boolean {
-  return (
-    party != null &&
-    Array.isArray(party.members) &&
-    party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)
-  );
+  if (party == null || typeof party !== 'object') {
+    return false;
+  }
+  let members: unknown;
+  try {
+    members = party.members;
+  } catch {
+    return false;
+  }
+  if (members == null || typeof members !== 'object') {
+    return false;
+  }
+  let len: unknown;
+  try {
+    if (!Array.isArray(members)) {
+      return false;
+    }
+    len = (members as readonly unknown[]).length;
+  } catch {
+    return false;
+  }
+  if (typeof len !== 'number' || !Number.isInteger(len) || len <= 0) {
+    return false;
+  }
+  const scanLen = len > MAX_SAFE_PARTY_SCAN ? MAX_SAFE_PARTY_SCAN : len;
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(members, i);
+    } catch {
+      return false;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    try {
+      const member = (members as readonly unknown[])[i] as CreatureInstance | null | undefined;
+      if (
+        member != null &&
+        typeof member === 'object' &&
+        Number.isFinite(member.hp) &&
+        member.hp > 0
+      ) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }
 
 function transitionExploreToPartyDefeated(
@@ -6929,14 +7094,24 @@ export function createRun(seed: number, loadout: Loadout): RunState {
 }
 
 function sanitizeExplorePartyState(state: RunState): RunState {
-  if (!hasMalformedNonNullCreature(state.party?.members)) {
+  let rawMembers: readonly CreatureInstance[] | undefined;
+  try {
+    rawMembers = state.party?.members;
+  } catch {
+    return state;
+  }
+  if (rawMembers === undefined) {
+    return state;
+  }
+  const sanitizedMembers = sanitizeNonNullCreaturesInPlace(rawMembers);
+  if (sanitizedMembers === rawMembers) {
     return state;
   }
   return {
     ...state,
     party: {
       ...state.party,
-      members: sanitizeNonNullCreaturesInPlace(state.party.members),
+      members: sanitizedMembers,
     },
   };
 }
@@ -7274,16 +7449,25 @@ function reconcileBattlePactFactorsForHostility(
 
 function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): RunState {
   let next = state;
-  if (hasMalformedNonNullCreature(next.party?.members)) {
-    next = {
-      ...next,
-      party: {
-        ...next.party,
-        members: sanitizeNonNullCreaturesInPlace(next.party.members),
-      },
-    };
+  let rawMembers: readonly CreatureInstance[] | undefined;
+  try {
+    rawMembers = next.party?.members;
+  } catch {
+    rawMembers = undefined;
   }
-  if (isValidBattleObject(next.battle) && hasMalformedPartyMember(next.battle.enemies)) {
+  if (rawMembers !== undefined) {
+    const sanitizedMembers = sanitizeNonNullCreaturesInPlace(rawMembers);
+    if (sanitizedMembers !== rawMembers) {
+      next = {
+        ...next,
+        party: {
+          ...next.party,
+          members: sanitizedMembers,
+        },
+      };
+    }
+  }
+  if (isValidBattleObject(next.battle)) {
     next = sanitizeBattleEnemiesState(next).state;
   }
   const sanitizedHostility = sanitizeFloorHostility(next.floorHostility);
@@ -8602,18 +8786,102 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         content?.species.length,
       );
       const difficulty = resolveDifficultyProfile(state.difficultyId, content);
-      const startingRelicIds = sanitizeStartingRelicIds(state.startingRelicIds, content);
+      let rawStartingRelicIds: readonly string[] | undefined;
+      try {
+        rawStartingRelicIds = state.startingRelicIds;
+      } catch {
+        rawStartingRelicIds = undefined;
+      }
+      const startingRelicIds = sanitizeStartingRelicIds(rawStartingRelicIds, content);
       const startingRelics = createStartingRelicInstances(startingRelicIds);
       const startingRelicIdSet = new Set<string>(startingRelicIds);
-      const sourceRelics = Array.isArray(state.relics) ? state.relics : [];
-      const nonStartingActiveRelicIds = sourceRelics
-        .filter((r): r is RelicInstance => r != null && r.active === true && typeof r.id === 'string')
-        .map((r) => r.id.trim())
-        .filter((id) => id.length > 0 && !startingRelicIdSet.has(id));
+      const nonStartingActiveRelicIds: string[] = [];
+      const priorActiveRelicIds = new Set<string>();
+      let rawRestartRelics: unknown;
+      try {
+        rawRestartRelics = state.relics;
+      } catch {
+        rawRestartRelics = undefined;
+      }
+      if (rawRestartRelics != null && typeof rawRestartRelics === 'object') {
+        let relicsLen: unknown;
+        try {
+          if (Array.isArray(rawRestartRelics)) {
+            relicsLen = (rawRestartRelics as readonly unknown[]).length;
+          }
+        } catch {
+          relicsLen = -1;
+        }
+        if (typeof relicsLen === 'number' && Number.isInteger(relicsLen) && relicsLen > 0) {
+          const scanLen = relicsLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : relicsLen;
+          const arr = rawRestartRelics as readonly unknown[];
+          for (let i = 0; i < scanLen; i += 1) {
+            let hasOwn = false;
+            try {
+              hasOwn = Object.prototype.hasOwnProperty.call(arr, i);
+            } catch {
+              break;
+            }
+            if (!hasOwn) {
+              continue;
+            }
+            try {
+              const r = arr[i] as RelicInstance | null | undefined;
+              if (r != null && typeof r === 'object' && r.active === true && typeof r.id === 'string') {
+                const trimmed = r.id.trim();
+                priorActiveRelicIds.add(trimmed);
+                if (trimmed.length > 0 && !startingRelicIdSet.has(trimmed)) {
+                  nonStartingActiveRelicIds.push(trimmed);
+                }
+              }
+            } catch {
+              continue;
+            }
+          }
+        }
+      }
 
-      const sourceMembers = Array.isArray(state.party?.members)
-        ? state.party.members.filter(isValidRestartMember).slice(0, 3)
-        : [];
+      const sourceMembers: CreatureInstance[] = [];
+      let rawRestartMembers: unknown;
+      try {
+        rawRestartMembers = state.party?.members;
+      } catch {
+        rawRestartMembers = undefined;
+      }
+      if (rawRestartMembers != null && typeof rawRestartMembers === 'object') {
+        let membersLen: unknown;
+        try {
+          if (Array.isArray(rawRestartMembers)) {
+            membersLen = (rawRestartMembers as readonly unknown[]).length;
+          }
+        } catch {
+          membersLen = -1;
+        }
+        if (typeof membersLen === 'number' && Number.isInteger(membersLen) && membersLen > 0) {
+          const scanLen = membersLen > MAX_SAFE_PARTY_SCAN ? MAX_SAFE_PARTY_SCAN : membersLen;
+          const arr = rawRestartMembers as readonly unknown[];
+          for (let i = 0; i < scanLen && sourceMembers.length < 3; i += 1) {
+            let hasOwn = false;
+            try {
+              hasOwn = Object.prototype.hasOwnProperty.call(arr, i);
+            } catch {
+              break;
+            }
+            if (!hasOwn) {
+              continue;
+            }
+            let candidate: unknown;
+            try {
+              candidate = arr[i];
+            } catch {
+              continue;
+            }
+            if (isValidRestartMember(candidate)) {
+              sourceMembers.push(candidate);
+            }
+          }
+        }
+      }
       const rebuiltFromBaseFlags: boolean[] = [];
       const members: CreatureInstance[] =
         sourceMembers.length > 0
@@ -8653,11 +8921,6 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               ];
             })();
 
-      const priorActiveRelicIds = new Set<string>(
-        sourceRelics
-          .filter((r): r is RelicInstance => r != null && r.active === true && typeof r.id === 'string')
-          .map((r) => r.id.trim()),
-      );
       const scaledMembers =
         startingRelicIds.length > 0
           ? members.map((member, idx) => {
