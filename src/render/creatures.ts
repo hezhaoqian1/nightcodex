@@ -6457,7 +6457,13 @@ export function prewarmCreatureRenderer(
       continue;
     }
     const rawId = safeCreatureProp<unknown>(rawSpec, 'speciesId', '');
-    const safeId = typeof rawId === 'string' ? rawId : '';
+    // R69-B9J ([R164-5]): Truncate oversized speciesId <= 128 before storing in validSpecs/seen Set to prevent 800MB key amplification
+    const safeId =
+      typeof rawId === 'string'
+        ? rawId.length <= MAX_SPECIES_CACHE_KEY_LEN
+          ? rawId
+          : rawId.slice(0, MAX_SPECIES_CACHE_KEY_LEN)
+        : '';
     const safeClan = resolveSafeClan(safeCreatureProp<CreatureRenderSpec['clan']>(rawSpec, 'clan', 'corrode'));
     const safeElement = resolveSafeElement(safeCreatureProp<CreatureRenderSpec['element']>(rawSpec, 'element', 'metal'));
     const safeBoss = Boolean(safeCreatureProp<unknown>(rawSpec, 'isBoss', false));

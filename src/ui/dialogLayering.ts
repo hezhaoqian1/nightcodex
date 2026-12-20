@@ -353,10 +353,14 @@ function safeQueryDialogs(root: unknown): ArrayLike<unknown> | null {
   }
 }
 
+const MAX_DIALOG_COLLECTION_SCAN = 1024;
+
 function safeCollectionLength(collection: ArrayLike<unknown>): number {
   try {
     const len = collection.length;
-    return typeof len === 'number' && Number.isFinite(len) && len > 0 ? len : 0;
+    return typeof len === 'number' && Number.isFinite(len) && len > 0
+      ? Math.min(Math.floor(len), MAX_DIALOG_COLLECTION_SCAN)
+      : 0;
   } catch {
     return 0;
   }

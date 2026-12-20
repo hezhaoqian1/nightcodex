@@ -3852,6 +3852,14 @@
   font-weight: 700;
 }
 
+/* R69-B9K (@mon-core [R163-Play-2]): Neutral jade EOT badge when shield absorbs 100% of end-of-turn DoT (netHpDamage === 0; text 9.05:1 / min13 8.34:1, border 6.47:1 / min13 5.16:1) */
+.nc-eot-badge--shielded {
+  border-color: var(--nc-ally-teal);
+  background: rgba(16, 38, 44, 0.96);
+  color: var(--nc-jade-bright);
+  font-weight: 600;
+}
+
 /* ---------- Bottom-Right Relic Bar ---------- */
 
 .nc-relic-panel {
@@ -7573,6 +7581,14 @@
   color: #FFD8D0;
 }
 
+/* R69-B9K (16781 R147 #2 / 07-shrine Ugliest #1): Mute parenthetical mechanical clamp numerals inside .nc-shrine-effect-note so primary numbers pop cleanly (WCAG AA >=5.0:1) */
+.nc-shrine-card .nc-shrine-effect-note .nc-shrine-num {
+  background: transparent;
+  padding: 0;
+  font-weight: 600;
+  color: var(--nc-text-secondary);
+}
+
 .nc-shrine-card-cta {
   margin-top: auto;
   width: 100%;
@@ -10270,7 +10286,7 @@
   padding: 8px 12px;
   border-radius: var(--nc-radius);
   background: rgba(226, 164, 79, 0.12);
-  border: 1px solid var(--nc-amber-muted);
+  border: 1px solid var(--nc-amber-primary);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-sm);
   font-weight: 500;
@@ -10769,6 +10785,32 @@
     border: 0;
   }
 
+  /* R69-B9K (16781 R147 #3): Collapse ember +N% suffix to sr-only on crowded >=4-badge 720p battle slots (+26px horizontal breathing room, preserves full textContent & tooltip) */
+  .nc-hud--battle .nc-slot-status-row--crowded .nc-ember-pct-ext {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* R69-B9L (16781 R149 #1): Collapse 2nd char of 易伤N to sr-only on crowded >=4-badge 720p battle slots (visual 易N, verbatim textContent=易伤N) */
+  .nc-hud--battle .nc-slot-status-row--crowded .nc-vuln-label-ext {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .nc-coach-strip--explore {
     top: calc(var(--nc-topbar-h) + 4px);
     padding: 4px 10px;
@@ -10834,6 +10876,11 @@
   /* R69-B9I (16781 R146 05b 720p): Push .nc-target-pop-statuses +5px below .nc-target-pop-boss so "当前状态" clears 127px fold cleanly (0.0px peek sliver) while keeping Boss section +4.7px above fold */
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) > .nc-target-pop-boss:not([hidden]) + .nc-target-pop-statuses {
     margin-top: 5px;
+  }
+
+  /* R69-B9K (16781 R147 #1): Push 720p non-Boss preview Tab 2/3 statuses +7px (122.9->129.9px > 128px fold, 0.0px half-line clip) while preserving r69-b8f visible --preview hint */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden]) > .nc-target-pop-switch-hint--preview:not([hidden])) > .nc-target-pop-boss[hidden] + .nc-target-pop-statuses {
+    margin-top: 7px;
   }
 
   /* R69-B9G ([R161-2] & 16781 R144 Top #1): Multi-foe non-Boss [T] popover (04b, scrollH=128px) steps to 130px (clientH=128 === scrollH=128, 0px clip, still <=132px FOE_BACK_SLOTS[0] clearance) */
@@ -13649,6 +13696,13 @@
   }
 }
 
+/* R69-B9K (16781 R147 #4): Push 1080p desktop Codex 兽谱纪要 h4 cleanly below 1001px clipBottom (980.8->1002.8px, 0px ghost heading) while preserving r69-b8l 10px & r69-b7c resting pad order */
+@media (min-width: 1440px) and (min-height: 920px) {
+  .nc-codex-modal .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore {
+    margin-top: 32px;
+  }
+}
+
 /* QHD / Ultrawide (2560x1440 / 2560x1080): gently frame HUD around centered 16:9 stage */
 @media (min-width: 2160px) {
   :root {
@@ -13832,7 +13886,7 @@
 .nc-settlement-beast-pill--sealed {
   background: var(--nc-ink-deep);
   border-style: dashed;
-  border-color: var(--nc-amber-muted);
+  border-color: var(--nc-amber-primary);
   opacity: 1;
   transform: translateY(4px) scale(0.96);
   box-shadow: inset 0 0 0 1px rgba(50, 66, 100, 0.55);
@@ -14150,7 +14204,7 @@
   flex-shrink: 0;
   min-height: 20px;
   padding: 0 8px;
-  border-color: var(--nc-amber-muted);
+  border-color: var(--nc-amber-primary);
   background: var(--nc-ink-deep);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
@@ -14217,7 +14271,7 @@
 .nc-basecamp-harvest-card--sealed {
   background: var(--nc-ink-deep);
   border-style: dashed;
-  border-color: var(--nc-amber-muted);
+  border-color: var(--nc-amber-primary);
   opacity: 1;
   transform: translateY(4px) scale(0.96);
 }
@@ -14712,6 +14766,12 @@
 
 .nc-basecamp-loadout-detail-line--summary {
   color: var(--nc-text-primary);
+  text-wrap: pretty;
+}
+
+/* R69-B9L (16781 R149 #2): Keep signed/range numerals (-2–+3, -100%–+100%) unbroken across wraps */
+.nc-num-range {
+  white-space: nowrap;
 }
 
 .nc-basecamp-loadout-detail-line--upside {
@@ -14720,6 +14780,15 @@
 
 .nc-basecamp-loadout-detail-line--downside {
   color: var(--nc-danger-coral);
+}
+
+/* R69-B9K (16781 R147 #5): Soften idle loadout status line & verbose clamp-range notes inside BaseCamp detail box (WCAG AAA >=7.0:1 over #12192B) */
+.nc-basecamp-loadout-detail-line--hint {
+  color: var(--nc-text-secondary);
+}
+
+.nc-basecamp-detail-note {
+  color: var(--nc-text-secondary);
 }
 
 .nc-basecamp-loadout-detail--locked {
@@ -15878,9 +15947,10 @@
     justify-content: center;
   }
 
-  /* R69-B9H (16781 R145 Top #2): Raise 1080p BaseCamp loadout detail floor from 112px -> 126px so hovering 7-line 夜巡竹灯 (124.8px) produces strictly 0.0px vertical jump */
+  /* R69-B9H (16781 R145 Top #2) + R69-B9K (16781 R147 #5): Lock 1080p BaseCamp loadout detail floor at 126px with 1.24 line-height so 7-line 夜巡竹灯 leaves ~8px breathing room & 0.0px jump */
   .nc-basecamp-backdrop > .nc-basecamp-shell > .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
     min-height: 126px;
+    line-height: 1.24;
   }
 }
 
@@ -15903,6 +15973,11 @@
     padding: 3px 0;
   }
 
+  /* R69-B9J ([R164-3]): Match rigid child minimum (8 chrome + 37 diff + 66 relics + 91 detail + 4 gaps = 206px) inside 700..780px band so squad-col scrolls cleanly instead of overflow:hidden clipping .nc-basecamp-loadout-detail (preserving 167px for 681..699px e.g. 1121x681) */
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section {
+    min-height: 206px;
+  }
+
   .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
     height: 91px;
     min-height: 91px;
@@ -15915,6 +15990,11 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     scroll-padding-block: 4px;
+  }
+
+  /* R69-B9K (16781 R147 #5): Tighten 720p structured detail child line-height to 1.15 so 7-line 夜巡竹灯 has clean bottom breathing room while preserving parent 1.17 for r69-b9g */
+  .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line {
+    line-height: 1.15;
   }
 
   .nc-basecamp-shell > .nc-basecamp-harvest[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
@@ -17032,6 +17112,11 @@
   }
 
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) > .nc-target-pop-boss:not([hidden]) + .nc-target-pop-statuses {
+    margin-top: 0;
+  }
+
+  /* R69-B9K (16781 R147 #1): Reset 720p non-Boss preview Tab 2/3 statuses margin-top on <=680px compact viewports */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden]) > .nc-target-pop-switch-hint--preview:not([hidden])) > .nc-target-pop-boss[hidden] + .nc-target-pop-statuses {
     margin-top: 0;
   }
 

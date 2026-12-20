@@ -10215,7 +10215,9 @@ export class ExploreScene extends Phaser.Scene {
           (settlement.newlyBoundBeasts?.length ?? 0) > 0
             ? settlement.newlyBoundBeasts!.length
             : settlement.newlyBoundSpecies.length;
-        const starterNewlyBound = Math.max(0, effectiveNewlyBound - wildNewlyBound);
+        const rawStarterGap = Math.max(0, effectiveNewlyBound - wildNewlyBound);
+        // R69-B9J ([R164-4]): Align starterNewlyBound <= 3 clamp, resonanceStarterDetail & nextRunBonusPct with settlementOverlay & liveAdapter
+        const starterNewlyBound = rawStarterGap <= 3 ? rawStarterGap : 0;
         const isVictoryOutcome = settlement.outcome === 'victory';
         const starterPart =
           starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
@@ -10230,9 +10232,13 @@ export class ExploreScene extends Phaser.Scene {
           boundCount >= totalSpecies
             ? `已达全谱满阶共鸣 +10%（${totalSpecies}/${totalSpecies} 夜兽全录）`
             : `再结契 1 种新夜兽 → 共鸣跃升至 +${fmtTenths(nextStepTenths)}（满谱上限 +10%）`;
+        const resonanceStarterDetail =
+          starterNewlyBound > 0
+            ? `，含首发首次入谱 ${starterNewlyBound} 种`
+            : '';
         const bullet1 =
           runBonusDeltaLabel !== null
-            ? `兽谱全局共鸣提升：+${fmtTenths(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；下局开局全队气血/攻击/防御同步生效，上限 +10%）`
+            ? `兽谱全局共鸣提升：+${fmtTenths(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}${resonanceStarterDetail}；下局开局全队气血/攻击/防御同步生效，上限 +10%）`
             : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（下局开局全队气血/攻击/防御生效 · ${resonanceMilestoneLabel}）`;
         const prevBullets = settlement.carryoverBullets ?? [];
         const carryoverBullets =
@@ -10242,6 +10248,7 @@ export class ExploreScene extends Phaser.Scene {
         settlement = {
           ...settlement,
           previousCodexBoundCount: syncedPrev,
+          nextRunBonusPct: currTenths / 10,
           nextRunBonusLabel,
           runBonusDeltaLabel,
           carryoverBullets,

@@ -51,6 +51,128 @@ const MAX_SETTLEMENT_NEWLY_BOUND_BEASTS = 64;
 const MAX_SETTLEMENT_NEWLY_BOUND_SPECIES = 64;
 const MAX_SETTLEMENT_CARRYOVER_BULLETS = 32;
 const MAX_SETTLEMENT_UNLOCK_NOTICE_TITLES = 32;
+const MAX_SETTLEMENT_CODEX_SCAN = 256;
+
+// R69-B9K ([Core R162-Play-2]): Pure linear O(N) enrichment for starter unlock hints
+// ("距解锁新首发『X』还差 N 种[族系]入谱") adding current clan ratio (X/Y) & wild-vs-BaseCamp clarity.
+function enrichStarterUnlockNextHint(
+  rawHint: string,
+  safeCodex: CodexView | null,
+  richBeasts: readonly { readonly name: string }[],
+  fallbackNames: readonly string[],
+): string {
+  if (
+    !rawHint.startsWith('距解锁新首发') ||
+    rawHint.includes('/') ||
+    rawHint.includes('据点')
+  ) {
+    return rawHint;
+  }
+  const remPrefix = '还差 ';
+  const remIdx = rawHint.indexOf(remPrefix);
+  if (remIdx < 0) {
+    return rawHint;
+  }
+  const kindIdx = rawHint.indexOf(' 种', remIdx + remPrefix.length);
+  const entryIdx = kindIdx >= 0 ? rawHint.indexOf('入谱', kindIdx + 2) : -1;
+  if (kindIdx < 0 || entryIdx < 0) {
+    return rawHint;
+  }
+  const remStr = rawHint.slice(remIdx + remPrefix.length, kindIdx).trim();
+  if (remStr.length === 0 || remStr.length > 4) {
+    return rawHint;
+  }
+  let remaining = 0;
+  for (let i = 0; i < remStr.length; i += 1) {
+    const code = remStr.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return rawHint;
+    }
+    remaining = remaining * 10 + (code - 48);
+  }
+  if (remaining <= 0) {
+    return rawHint;
+  }
+
+  const clanText = rawHint.slice(kindIdx + 2, entryIdx).trim();
+  let matchedClan: ClanId | null = null;
+  if (clanText.length > 0) {
+    const clanIds: readonly ClanId[] = ['corrode', 'seal', 'echo', 'ember'];
+    for (let i = 0; i < clanIds.length; i += 1) {
+      const cid = clanIds[i]!;
+      if (CLAN_LABELS[cid].name === clanText) {
+        matchedClan = cid;
+        break;
+      }
+    }
+    if (matchedClan === null) {
+      return rawHint;
+    }
+  }
+
+  let currentBound: number | null = null;
+  if (safeCodex !== null) {
+    try {
+      const rawEntries = (safeCodex as unknown as Record<string, unknown>).entries;
+      if (isSafeArray(rawEntries)) {
+        const limit = safeBoundedLength(rawEntries, MAX_SETTLEMENT_CODEX_SCAN);
+        let count = 0;
+        let sawEntry = false;
+        for (let i = 0; i < limit; i += 1) {
+          if (!safeHasOwnIndex(rawEntries, i)) continue;
+          const item = rawEntries[i];
+          if (!isSafeRecord(item)) continue;
+          sawEntry = true;
+          const rawBound = item.boundCount;
+          if (typeof rawBound !== 'number' || !Number.isFinite(rawBound) || rawBound <= 0) {
+            continue;
+          }
+          if (matchedClan === null || item.clan === matchedClan) {
+            count += 1;
+          }
+        }
+        if (sawEntry) {
+          currentBound = count;
+        }
+      } else if (matchedClan === null) {
+        const totalBound = (safeCodex as unknown as Record<string, unknown>).boundSpeciesCount;
+        if (typeof totalBound === 'number' && Number.isFinite(totalBound) && totalBound >= 0) {
+          currentBound = Math.floor(totalBound);
+        }
+      }
+    } catch {
+      currentBound = null;
+    }
+  }
+
+  let starterName = '';
+  const openQuote = rawHint.indexOf('『');
+  const closeQuote = openQuote >= 0 ? rawHint.indexOf('』', openQuote + 1) : -1;
+  if (openQuote >= 0 && closeQuote > openQuote + 1) {
+    starterName = rawHint.slice(openQuote + 1, closeQuote).trim();
+  }
+  let justBoundWild = false;
+  if (starterName.length > 0) {
+    for (let i = 0; i < richBeasts.length; i += 1) {
+      if (richBeasts[i]!.name === starterName) {
+        justBoundWild = true;
+        break;
+      }
+    }
+    if (!justBoundWild) {
+      for (let i = 0; i < fallbackNames.length; i += 1) {
+        if (fallbackNames[i] === starterName) {
+          justBoundWild = true;
+          break;
+        }
+      }
+    }
+  }
+
+  const ratioPart = currentBound !== null ? `当前 ${currentBound}/${currentBound + remaining}；` : '';
+  const wildPart = justBoundWild ? `「${starterName}」已野外入谱，` : '';
+  return `${rawHint}（${ratioPart}${wildPart}解锁后可在据点编为初始主战）`;
+}
 
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
@@ -380,6 +502,21 @@ interface RevealItemHandle {
 
 let nextSettlementTitleId = 1;
 
+function safeSettlementHandler<K extends keyof SettlementOverlayHandlers>(
+  handlers: SettlementOverlayHandlers | undefined,
+  key: K,
+): SettlementOverlayHandlers[K] | undefined {
+  if (handlers == null || typeof handlers !== 'object') {
+    return undefined;
+  }
+  try {
+    const fn = handlers[key];
+    return typeof fn === 'function' ? fn : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function mountSettlementOverlay(
   container: HTMLElement,
   handlers?: SettlementOverlayHandlers,
@@ -394,7 +531,7 @@ export function mountSettlementOverlay(
   let pendingUnlockCount = 0;
   const revealTimers: ReturnType<typeof globalThis.setTimeout>[] = [];
   const revealItems: RevealItemHandle[] = [];
-  const hasBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
+  const hasBaseCamp = safeSettlementHandler(handlers, 'onReturnToBaseCamp') !== undefined;
 
   const backdrop = createEl('div', 'nc-settlement-backdrop');
   backdrop.hidden = true;
@@ -531,17 +668,17 @@ export function mountSettlementOverlay(
 
   const onBaseCampClick = (): void => {
     baseCampBtn.blur?.();
-    handlers?.onReturnToBaseCamp?.();
+    safeSettlementHandler(handlers, 'onReturnToBaseCamp')?.();
   };
 
   const onRestartClick = (): void => {
     restartBtn.blur?.();
-    handlers?.onRestartRun?.();
+    safeSettlementHandler(handlers, 'onRestartRun')?.();
   };
 
   const onCodexClick = (): void => {
     codexBtn.blur?.();
-    handlers?.onOpenCodex?.();
+    safeSettlementHandler(handlers, 'onOpenCodex')?.();
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
@@ -1068,7 +1205,7 @@ export function mountSettlementOverlay(
       targetBtn = active === card ? first : (focusables[activeIndex + 1] ?? null);
     }
     if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-      handlers?.onUiSound?.('focus');
+      safeSettlementHandler(handlers, 'onUiSound')?.('focus');
     }
   };
 
@@ -1113,7 +1250,7 @@ export function mountSettlementOverlay(
     removeClass(item.el, item.sealedClass);
     addClass(item.el, item.revealedClass);
     safeSetAttr(item.el, 'data-revealed', 'true');
-    handlers?.onCardReveal?.(item.index, item.speciesId);
+    safeSettlementHandler(handlers, 'onCardReveal')?.(item.index, item.speciesId);
   }
 
   function promoteUnlockBanner(): void {
@@ -1128,7 +1265,7 @@ export function mountSettlementOverlay(
     safeSetAttr(unlockBanner, 'data-ding', 'true');
     if (!unlockHighlightFiredForOpen) {
       unlockHighlightFiredForOpen = true;
-      handlers?.onUnlockHighlight?.(count);
+      safeSettlementHandler(handlers, 'onUnlockHighlight')?.(count);
     }
   }
 
@@ -1439,12 +1576,18 @@ export function mountSettlementOverlay(
       const safeNextTarget = isSafeRecord(rawNextTarget) ? rawNextTarget : null;
       const rawNextTargetHint = settlement.nextTargetHint;
       const rawNextTargetSummary = safeNextTarget !== null ? safeNextTarget.summary : undefined;
-      const hintText =
+      const baseHintText =
         typeof rawNextTargetHint === 'string'
           ? rawNextTargetHint.trim()
           : typeof rawNextTargetSummary === 'string'
             ? rawNextTargetSummary.trim()
             : '';
+      const hintText = enrichStarterUnlockNextHint(
+        baseHintText,
+        safeCodex,
+        richBeasts,
+        fallbackNames,
+      );
       const rawDefeatPostmortem = !isVictory ? settlement.defeatPostmortem : undefined;
       const postmortemText =
         typeof rawDefeatPostmortem === 'string' ? rawDefeatPostmortem.trim() : '';
@@ -1452,8 +1595,8 @@ export function mountSettlementOverlay(
       deferInitialFocus = safeOptions?.deferInitialFocus === true;
       const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
       const baseCampDisabled = isPreview || !hasBaseCamp;
-      const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
-      const codexHidden = handlers?.onOpenCodex === undefined;
+      const restartDisabled = isPreview || safeSettlementHandler(handlers, 'onRestartRun') === undefined;
+      const codexHidden = safeSettlementHandler(handlers, 'onOpenCodex') === undefined;
       const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
       const prevBoundCount = safeInt(
         settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
@@ -1518,7 +1661,7 @@ export function mountSettlementOverlay(
         }
       }
       let boundSignature =
-        `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
+        `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}${SIG_FIELD}${pactsSucc}` +
         `${SIG_GROUP}${unlockTitles.length}`;
       for (let i = 0; i < unlockTitles.length; i += 1) {
         boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
@@ -1873,7 +2016,9 @@ export function mountSettlementOverlay(
           createEl(
             'p',
             'nc-settlement-bound-empty',
-            '战斗中按 [1]/[2]/[3] 切出挂弱夜兽（如苔蚀兽）或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
+            pactsSucc > 0
+              ? `本局成功结契 ${pactsSucc} 次（均为兽谱已录夜兽，未新增未收录物种）；下局可按 [C] 查尚缺物种出没层，优先对未收录异兽按 [P] 结契以推进兽谱与共鸣。`
+              : '战斗中按 [1]/[2]/[3] 切出挂弱夜兽（如苔蚀兽）或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
           ),
         );
       }
@@ -1890,7 +2035,7 @@ export function mountSettlementOverlay(
             : newlyBoundCount > 0
               ? newlyBoundCount
               : 1;
-        const canReturnToBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
+        const canReturnToBaseCamp = safeSettlementHandler(handlers, 'onReturnToBaseCamp') !== undefined;
         unlockBanner.textContent =
           unlockTitles.length > 0
             ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''}${canReturnToBaseCamp ? ' · 返回据点即可整备出征' : ''}`
