@@ -1581,4 +1581,464 @@ describe('Wave R146-UX — Switch Forecast Bench on_hit Counter-Passive Clarity'
       }
     });
   });
+
+  describe('7. Audit R1 closures ([P1-1..4] & [P2-1..3])', () => {
+    it('[P1-1] strips control chars & unbalanced brackets, rejects redline/forbidden names, and never emits untrimmed or non-canonical statusIds', () => {
+      const bracketedNameSkill: SkillDef = {
+        id: 'test_r146_p1_1_brackets',
+        name: '反击」\n\u0000(伪造',
+        description: 'control & bracket chars',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 4,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 4 }],
+      };
+      const controlOnlySkill: SkillDef = {
+        id: 'toString',
+        name: '\u0000\u0007\n',
+        description: 'control-only name',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 4,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 4 }],
+      };
+      const redlineNameSkill: SkillDef = {
+        id: 'test_r146_p1_1_redline_name',
+        name: '掉血★HP反击',
+        description: 'redline name',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 4,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 4 }],
+      };
+      const forbiddenNameSkill: SkillDef = {
+        id: 'test_r146_p1_1_forbidden_name',
+        name: '收服反击',
+        description: 'forbidden term name',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 4,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 4 }],
+      };
+      const badStatusSkill: SkillDef = {
+        id: 'test_r146_p1_1_bad_status',
+        name: '伪状反击',
+        description: 'redline & space-padded statusId',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'apply_status',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'apply_status', statusId: 'HP', stacks: 2, target: 'target' },
+          { kind: 'apply_status', statusId: '掉血', stacks: 1, target: 'target' },
+          { kind: 'apply_status', statusId: ' seal ', stacks: 2, target: 'target' },
+        ],
+      };
+
+      const pack = makeTestPack([
+        bracketedNameSkill,
+        controlOnlySkill,
+        redlineNameSkill,
+        forbiddenNameSkill,
+        badStatusSkill,
+      ]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'ember_candle',
+        pack,
+      });
+
+      const makeWithBenchSkill = (skillId: string): RunState =>
+        withLiveIntents(
+          {
+            ...base,
+            party: {
+              ...base.party,
+              members: [
+                base.party.members[0]!,
+                { ...base.party.members[1]!, skillIds: ['ember_kindle', skillId] },
+                base.party.members[2]!,
+              ],
+            },
+          },
+          pack,
+        );
+
+      const bracketTip =
+        projectRunStateToViewModel(makeWithBenchSkill(bracketedNameSkill.id), { content: pack })
+          .party[1]?.switchForecast?.tooltip ?? '';
+      assertCleanPlayerCopy(bracketTip, 'p1-1:brackets');
+      expect(bracketTip).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(bracketTip).toContain('受击「反击伪造」(获盾)');
+
+      const ctrlTip =
+        projectRunStateToViewModel(makeWithBenchSkill(controlOnlySkill.id), { content: pack })
+          .party[1]?.switchForecast?.tooltip ?? '';
+      assertCleanPlayerCopy(ctrlTip, 'p1-1:control-only');
+      expect(ctrlTip).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(ctrlTip).toContain('受击「受击被动」(获盾)');
+
+      const redlineTip =
+        projectRunStateToViewModel(makeWithBenchSkill(redlineNameSkill.id), { content: pack })
+          .party[1]?.switchForecast?.tooltip ?? '';
+      assertCleanPlayerCopy(redlineTip, 'p1-1:redline-name');
+      expect(redlineTip).toContain('受击「test_r146_p1_1_redline_name」(获盾)');
+
+      const forbiddenTip =
+        projectRunStateToViewModel(makeWithBenchSkill(forbiddenNameSkill.id), { content: pack })
+          .party[1]?.switchForecast?.tooltip ?? '';
+      assertCleanPlayerCopy(forbiddenTip, 'p1-1:forbidden-name');
+      expect(forbiddenTip).toContain('受击「test_r146_p1_1_forbidden_name」(获盾)');
+
+      const badStatusState = makeWithBenchSkill(badStatusSkill.id);
+      const afterReal = step(badStatusState, { type: 'switch_active', memberIndex: 1 }, pack);
+      expect(getStatusStacks(afterReal.battle!.enemies[0]!, 'seal')).toBe(0);
+      const statusTip =
+        projectRunStateToViewModel(badStatusState, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(statusTip, 'p1-1:bad-status');
+      expect(statusTip).not.toContain('+2印');
+      expect(statusTip).not.toContain('HP');
+      expect(statusTip).not.toContain('掉血');
+      expect(statusTip).toContain('受击「伪状反击」');
+      expect(statusTip).not.toContain('受击「伪状反击」(');
+    });
+
+    it('[P1-2] reads shared on_hit SkillDef.cost at most once across active + multiple bench simulations', () => {
+      let costReads = 0;
+      const sharedFlipSkill = {
+        id: 'test_r146_p1_2_shared_flip',
+        name: '共享瞬变',
+        description: 'TOCTOU shared cost probe',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 5,
+        effects: [{ kind: 'shield', power: 5 }],
+        get cost() {
+          costReads += 1;
+          return costReads === 1
+            ? { type: 'charge' as const, amount: 3 }
+            : { type: 'none' as const, amount: 0 };
+        },
+      } as unknown as SkillDef;
+
+      const pack = makeTestPack([sharedFlipSkill]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'ember_candle',
+        thirdSpeciesId: 'corrode_moss',
+        enemySkillId: LIGHT_AOE_SKILL.id,
+        enemySpd: 50,
+        benchCharge: 0,
+        pack,
+      });
+
+      const s = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            activeIndex: 0,
+            members: [
+              { ...base.party.members[0]!, charge: 0, spd: 10, skillIds: ['ember_kindle', sharedFlipSkill.id] },
+              { ...base.party.members[1]!, charge: 0, spd: 10, skillIds: ['ember_kindle', sharedFlipSkill.id] },
+              { ...base.party.members[2]!, charge: 0, spd: 10, skillIds: ['ember_kindle', sharedFlipSkill.id] },
+            ],
+          },
+        },
+        pack,
+      );
+
+      const vm = projectRunStateToViewModel(s, { content: pack });
+      expect(costReads).toBe(1);
+      expect(vm.party[1]?.switchForecast?.tooltip ?? '').not.toContain('共享瞬变');
+      expect(vm.party[2]?.switchForecast?.tooltip ?? '').not.toContain('共享瞬变');
+    });
+
+    it('[P1-3] array element inside effects consumes 1/turn on_hit slot matching real step() without emitting false summary', () => {
+      const arrayEffOnHit: SkillDef = {
+        id: 'test_r146_p1_3_arr_eff',
+        name: '阵元占槽',
+        description: 'array element inside effects',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [[1] as unknown as NonNullable<SkillDef['effects']>[number]],
+      };
+      const pack = makeTestPack([arrayEffOnHit]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'ember_candle',
+        pack,
+      });
+
+      const s = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            members: [
+              base.party.members[0]!,
+              {
+                ...base.party.members[1]!,
+                skillIds: ['ember_kindle', arrayEffOnHit.id, 'ember_flare'],
+              },
+              base.party.members[2]!,
+            ],
+          },
+        },
+        pack,
+      );
+
+      const afterReal = step(s, { type: 'switch_active', memberIndex: 1 }, pack);
+      expect(getStatusStacks(afterReal.party.members[1]!, 'ember')).toBe(0);
+
+      const tip =
+        projectRunStateToViewModel(s, { content: pack }).party[1]?.switchForecast?.tooltip ?? '';
+      assertCleanPlayerCopy(tip, 'p1-3:array-eff');
+      expect(tip).not.toContain('灰龛返照');
+      expect(tip).not.toContain('阵元占槽');
+    });
+
+    it('[P1-4] suppresses bare 受击 label when standalone gain_charge on_hit passive is completely blocked by charge_lock', () => {
+      const soleChargeSkill: SkillDef = {
+        id: 'test_r146_p1_4_sole_charge',
+        name: '仅蓄能反击',
+        description: 'standalone gain_charge on_hit',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'gain_charge', amount: 1 }],
+      };
+      const pack = makeTestPack([soleChargeSkill]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'ember_candle',
+        benchCharge: 0,
+        pack,
+      });
+
+      const lockedState = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            members: [
+              base.party.members[0]!,
+              {
+                ...base.party.members[1]!,
+                charge: 0,
+                statuses: [{ id: 'charge_lock', stacks: 1, duration: 1 }],
+                skillIds: ['ember_kindle', soleChargeSkill.id],
+              },
+              base.party.members[2]!,
+            ],
+          },
+        },
+        pack,
+      );
+
+      const afterLocked = step(lockedState, { type: 'switch_active', memberIndex: 1 }, pack);
+      expect(afterLocked.party.members[1]!.charge).toBe(0);
+
+      const lockedTip =
+        projectRunStateToViewModel(lockedState, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(lockedTip, 'p1-4:locked');
+      expect(lockedTip).not.toContain('仅蓄能反击');
+
+      const unlockedState = withLiveIntents(
+        {
+          ...lockedState,
+          party: {
+            ...lockedState.party,
+            members: [
+              lockedState.party.members[0]!,
+              { ...lockedState.party.members[1]!, statuses: [] },
+              lockedState.party.members[2]!,
+            ],
+          },
+        },
+        pack,
+      );
+      const unlockedTip =
+        projectRunStateToViewModel(unlockedState, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(unlockedTip).toContain('受击「仅蓄能反击」(+1充能)');
+    });
+
+    it('[P2-1] preserves 获盾/回血/反击伤 tags when power is 0 (clamped to 1 by real effects.ts)', () => {
+      const zeroPowerOnHit: SkillDef = {
+        id: 'test_r146_p2_1_zero_power',
+        name: '零威反护',
+        description: 'power:0 clamped to 1',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'shield', power: 0 },
+          { kind: 'heal', power: 0 },
+          { kind: 'damage', power: 0 },
+        ],
+      };
+      const pack = makeTestPack([zeroPowerOnHit]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'ember_candle',
+        benchHp: 90,
+        benchMaxHp: 120,
+        pack,
+      });
+
+      const s = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            members: [
+              base.party.members[0]!,
+              { ...base.party.members[1]!, shield: 0, skillIds: ['ember_kindle', zeroPowerOnHit.id] },
+              base.party.members[2]!,
+            ],
+          },
+        },
+        pack,
+      );
+
+      const afterReal = step(s, { type: 'switch_active', memberIndex: 1 }, pack);
+      expect(afterReal.party.members[1]!.shield).toBeGreaterThanOrEqual(1);
+      expect(afterReal.battle!.enemies[0]!.hp).toBeLessThan(s.battle!.enemies[0]!.hp);
+
+      const tip =
+        projectRunStateToViewModel(s, { content: pack }).party[1]?.switchForecast?.tooltip ?? '';
+      assertCleanPlayerCopy(tip, 'p2-1:zero-power');
+      expect(tip).toContain('受击「零威反护」(反击伤/获盾/回血)');
+    });
+
+    it('[P2-2] triggers bench on_hit summary in Path 2 non-exact/stale enemyIntent fallback', () => {
+      const { state: base, pack } = buildSwitchHitBattleState({
+        benchSpeciesId: 'seal_gate',
+        benchCharge: 0,
+      });
+      const staleIntents = base.battle!.enemyIntents.map((intent, idx) =>
+        idx === 0 ? { ...intent, estimatedDamage: intent.estimatedDamage + 1 } : intent,
+      );
+      const staleState: RunState = {
+        ...base,
+        battle: {
+          ...base.battle!,
+          enemyIntents: staleIntents,
+        },
+      };
+
+      const afterReal = step(staleState, { type: 'switch_active', memberIndex: 1 }, pack);
+      expect(afterReal.party.members[1]!.charge).toBe(1);
+      expect(afterReal.party.members[1]!.shield).toBeGreaterThanOrEqual(3);
+
+      const tip =
+        projectRunStateToViewModel(staleState, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(tip, 'p2-2:path2');
+      expect(tip).toContain('受击「双阙合印」(获盾/+1充能/+1印/降敌意6)');
+    });
+
+    it('[P2-3] preserves true chronological clause order for pre-switch fast AoE (受击 before 入场) and Enemy-EOT on_hit (回末 before 受击)', () => {
+      const { state: eotBase, pack: eotPack } = buildSwitchHitBattleState({
+        benchSpeciesId: 'seal_gate',
+        enemySkillId: CALM_GUARD_SKILL.id,
+        enemyAtk: 90,
+        benchCharge: 0,
+      });
+      const eotState = withLiveIntents(
+        {
+          ...eotBase,
+          party: {
+            ...eotBase.party,
+            members: [
+              eotBase.party.members[0]!,
+              {
+                ...eotBase.party.members[1]!,
+                charge: 0,
+                skillIds: ['ember_kindle', 'seal_arch_seal', 'ember_stoke'],
+              },
+              eotBase.party.members[2]!,
+            ],
+          },
+          battle: {
+            ...eotBase.battle!,
+            enemies: eotBase.battle!.enemies.map((e, idx) =>
+              idx === 0 ? { ...e, atk: 90, skillIds: [CALM_GUARD_SKILL.id, 'corrode_seep'] } : e,
+            ),
+          },
+        },
+        eotPack,
+      );
+
+      const afterEot = step(eotState, { type: 'switch_active', memberIndex: 1 }, eotPack);
+      expect(afterEot.party.members[1]!.charge).toBe(1);
+
+      const eotTip =
+        projectRunStateToViewModel(eotState, { content: eotPack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(eotTip, 'p2-3:post-eot');
+      const idxEot = eotTip.indexOf('回末「鼓风炽铜」');
+      const idxHitAfterEot = eotTip.indexOf('受击「双阙合印」');
+      expect(idxEot).toBeGreaterThan(-1);
+      expect(idxHitAfterEot).toBeGreaterThan(-1);
+      expect(idxHitAfterEot).toBeGreaterThan(idxEot);
+
+      const { state: preBase, pack: prePack } = buildSwitchHitBattleState({
+        benchSpeciesId: 'seal_gate',
+        enemySkillId: LIGHT_AOE_SKILL.id,
+        enemySpd: 60,
+      });
+      const preState = withLiveIntents(
+        {
+          ...preBase,
+          party: {
+            ...preBase.party,
+            members: [
+              { ...preBase.party.members[0]!, spd: 10 },
+              {
+                ...preBase.party.members[1]!,
+                spd: 10,
+                skillIds: ['ember_kindle', 'seal_arch_seal', 'echo_toll'],
+              },
+              preBase.party.members[2]!,
+            ],
+          },
+        },
+        prePack,
+      );
+
+      const preTip =
+        projectRunStateToViewModel(preState, { content: prePack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(preTip, 'p2-3:pre-enter');
+      const idxHitPre = preTip.indexOf('受击「双阙合印」');
+      const idxEnter = preTip.indexOf('入场「石磬沉响」');
+      expect(idxHitPre).toBeGreaterThan(-1);
+      expect(idxEnter).toBeGreaterThan(idxHitPre);
+    });
+  });
 });
