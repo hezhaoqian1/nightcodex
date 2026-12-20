@@ -10597,6 +10597,7 @@ function simulateUnitSwitchIncoming(
           if (simEnemy.hp <= 0) break;
           triggerEnemySimPassives(simEnemy, 'on_break', bIdx, 1);
         }
+        promoteFrontIfFainted();
       }
       if (cascadeRes.deferredDamaged.length > 0) {
         const seenDamaged = new Set<number>();
@@ -10942,6 +10943,7 @@ function simulateUnitSwitchIncoming(
             addStatusToSimEnemy(targetEnemy, 'weakness', mods.breakWeaknessEnemyStacks);
           }
           if ((simMemberHp[ownerIdx] ?? 0) > 0 && mods.breakWeaknessSelfStacks > 0) {
+            detachPausedActiveStatuses(ownerIdx);
             addStatusToMap(ownerStatuses, 'weakness', mods.breakWeaknessSelfStacks);
           }
           if (depth < 2) {
@@ -11210,6 +11212,7 @@ function simulateUnitSwitchIncoming(
                 didDetonate = true;
                 recordDetonateFired?.(effIdx);
                 const rem = consumeAll ? 0 : Math.max(0, stacks - 1);
+                detachPausedActiveStatuses(ownerIdx);
                 ownerStatuses.set(statusId, rem);
                 consumedByDetonate?.push({
                   from: 'self',
@@ -11353,6 +11356,7 @@ function simulateUnitSwitchIncoming(
               const numericStacks = typeof rawStacks === 'number' ? rawStacks : Number.NaN;
               const stacks = clampIntView(numericStacks + relicBonus, 1, maxStatusStacks, 1);
               if (rawTarget === 'self') {
+                detachPausedActiveStatuses(ownerIdx);
                 addStatusToMap(ownerStatuses, statusId, stacks);
               } else if (rawTarget === 'ally_all') {
                 for (let idx = 0; idx < partyMembersScanLen; idx += 1) {
@@ -11686,6 +11690,7 @@ function simulateUnitSwitchIncoming(
         } else if (realStackCost && !deferToDetonate && costStatusId.length > 0) {
           const amt = Math.min(99, costSnap.amount);
           if (costSnap.from === 'self') {
+            detachPausedActiveStatuses(ownerIdx);
             simMemberStatuses[ownerIdx]!.set(
               costStatusId,
               Math.max(0, (simMemberStatuses[ownerIdx]!.get(costStatusId) ?? 0) - amt),
@@ -11810,6 +11815,7 @@ function simulateUnitSwitchIncoming(
           const unpaid = Math.max(0, req - detonated);
           if (unpaid > 0) {
             if (costSnap.from === 'self') {
+              detachPausedActiveStatuses(ownerIdx);
               simMemberStatuses[ownerIdx]!.set(
                 costStatusId,
                 Math.max(0, (simMemberStatuses[ownerIdx]!.get(costStatusId) ?? 0) - unpaid),
@@ -11910,6 +11916,7 @@ function simulateUnitSwitchIncoming(
           addStatusToSimEnemy(targetEnemy, 'weakness', echoMods.breakWeaknessEnemyStacks);
         }
         if ((simMemberHp[sourceIdx] ?? 0) > 0 && echoMods.breakWeaknessSelfStacks > 0) {
+          detachPausedActiveStatuses(sourceIdx);
           addStatusToMap(simMemberStatuses[sourceIdx]!, 'weakness', echoMods.breakWeaknessSelfStacks);
         }
         triggerPlayerSimPassives(sourceIdx, 'on_break', targetEnemy.slotIndex, 1);

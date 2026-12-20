@@ -3901,5 +3901,202 @@ describe('Wave R145 — Switch Forecast on_turn_end Passive Clarity & Active Pau
         expect(tip).toContain('回末「碑纹余震」');
       }
     });
+
+    it('[R3-P1-1] flushDeferredEnemyCastCascade promotes slot 2 when faster enemy on_break KOs auto-promoted slot 1 with deferredDamaged empty', () => {
+      const base = createBaseBattleState();
+      const heavySingle: SkillDef = {
+        id: 'test_r145_r3p11_heavy',
+        name: '裂甲重击',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 80,
+        cost: { type: 'none', amount: 0 },
+        description: '造成80伤害。',
+        effects: [{ kind: 'damage', power: 80 }],
+      };
+      const breakKill: SkillDef = {
+        id: 'test_r145_r3p11_break_kill',
+        name: '破壁追斩',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_break',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 120,
+        cost: { type: 'none', amount: 0 },
+        description: '破盾后追加120伤害。',
+        effects: [{ kind: 'damage', power: 120 }],
+      };
+      const packR3P11: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, heavySingle, breakKill],
+      };
+      const slot0 = makeUnit('ember_candle', 'ally_r3p11_0', 'front', {
+        hp: 5,
+        maxHp: 100,
+        shield: 5,
+        spd: 5,
+      });
+      const slot1 = makeUnit('corrode_moss', 'ally_r3p11_1', 'back', {
+        hp: 5,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+      });
+      const slot2 = makeUnit('seal_stele', 'ally_r3p11_2', 'back', {
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+        skillIds: ['seal_etch', 'seal_rebound'],
+      });
+      const fastFoe = makeUnit('seal_stele', 'foe_r3p11', 'front', {
+        hp: 200,
+        maxHp: 200,
+        spd: 50,
+        skillIds: [heavySingle.id, breakKill.id],
+      });
+      const seedTurnState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [{ ...slot0, hp: 500, maxHp: 500, shield: 0 }, slot1, slot2],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [fastFoe],
+          enemyIntents: [],
+        },
+      };
+      const liveIntents =
+        step(seedTurnState, { type: 'use_skill', skillIndex: 0 }, packR3P11).battle?.enemyIntents ??
+        [];
+      expect(liveIntents.length).toBeGreaterThan(0);
+      const state: RunState = {
+        ...base,
+        party: { ...base.party, activeIndex: 0, members: [slot0, slot1, slot2] },
+        battle: {
+          ...base.battle!,
+          enemies: [fastFoe],
+          enemyIntents: liveIntents,
+        },
+      };
+      const stepped = step(state, { type: 'switch_active', memberIndex: 2 }, packR3P11);
+      expect(stepped.party.activeIndex).toBe(2);
+      expect(stepped.party.members[2]!.shield).toBe(10);
+      expect(stepped.battle?.enemies[0]?.statuses.find((s) => s.id === 'seal')?.stacks).toBe(1);
+
+      const tip =
+        projectRunStateToViewModel(state, { content: packR3P11 }).party[2]?.switchForecast
+          ?.tooltip ?? '';
+      expect(tip).toContain('回末「碑纹余震」(获盾/+1印)');
+    });
+
+    it('[R3-P1-2] COW detachPausedActiveStatuses protects pausedActiveContext.statuses against active self-status mutations during post-snapshot enemy EOT AoE on_hit cascade', () => {
+      const base = createBaseBattleState();
+      const onHitEmber2: SkillDef = {
+        id: 'test_r145_r3p12_onhit_ember2',
+        name: '受击蓄烬',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '受击获得2层烬。',
+        effects: [{ kind: 'apply_status', statusId: 'ember', stacks: 2, target: 'self' }],
+      };
+      const need2EmberEot: SkillDef = {
+        id: 'test_r145_r3p12_need2_ember',
+        name: '二烬回末',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 15,
+        cost: { type: 'stacks', amount: 2, statusId: 'ember', from: 'self' },
+        description: '耗2烬获15盾。',
+        effects: [{ kind: 'shield', power: 15 }],
+      };
+      const enemyEotAoe: SkillDef = {
+        id: 'test_r145_r3p12_foe_eot_aoe',
+        name: '敌回末群蚀',
+        clan: 'corrode',
+        element: 'water',
+        trigger: 'on_turn_end',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 8,
+        cost: { type: 'none', amount: 0 },
+        description: '回合末对敌方全体造成8伤害。',
+        effects: [{ kind: 'damage', power: 8 }],
+      };
+      const calmAct: SkillDef = {
+        id: 'test_r145_r3p12_calm_act',
+        name: '静息蓄势',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '静息。',
+        effects: [{ kind: 'calm_hostility', delta: 1 }],
+      };
+      const packR3P12: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, onHitEmber2, need2EmberEot, enemyEotAoe, calmAct],
+      };
+      const activeUnit = makeUnit('ember_brazier', 'act_r3p12', 'front', {
+        hp: 120,
+        maxHp: 120,
+        shield: 0,
+        spd: 20,
+        statuses: [{ id: 'seal', stacks: 1, duration: -1 }],
+        skillIds: [calmAct.id, onHitEmber2.id, need2EmberEot.id],
+      });
+      const foeEot = makeUnit('corrode_abyss', 'foe_r3p12', 'front', {
+        hp: 200,
+        maxHp: 200,
+        spd: 1,
+        skillIds: [calmAct.id, enemyEotAoe.id],
+      });
+      const state: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [activeUnit, base.party.members[1]!, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [foeEot],
+          enemyIntents: [
+            {
+              actorUid: foeEot.uid,
+              skillId: calmAct.id,
+              targetSide: 'enemy',
+              estimatedDamage: 0,
+              targetRow: 'front',
+            },
+          ],
+        },
+      };
+      // Staying in real step(): player on_turn_end runs BEFORE enemy on_turn_end -> active has 0 ember -> shield stays 0
+      const stayed = step(state, { type: 'use_skill', skillIndex: 0 }, packR3P12);
+      expect(stayed.party.members[0]!.shield).toBe(0);
+
+      const tip =
+        projectRunStateToViewModel(state, { content: packR3P12 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(tip).not.toContain('离阵停回末');
+    });
   });
 });
