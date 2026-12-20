@@ -755,6 +755,210 @@ describe('[R158-Play-1] Wave R147-UX: Multi-foe entry companion whisper, fatal k
     expect(rareDetails.some((d) => d.includes('高契符印'))).toBe(false);
   });
 
+  it('7. [0bacf86a P1-1] bounds 1e7 sparse party.members (< 40ms) and fails closed on revoked party.members Proxy across gameover/settlement/ally-faint whispers', () => {
+    const sparseParty10M = new Array<RunState['party']['members'][number]>(10_000_000);
+    sparseParty10M[0] = { ...baseBattle.party.members[0]!, uid: 'ally_0', hp: 0 };
+
+    const enemy0 = { ...baseBattle.battle!.enemies[0]!, uid: 'foe_lead', speciesId: 'seal_peach' };
+
+    // Warm up
+    projectRunStateToViewModel(baseBattle, { content: CONTENT_PACK });
+
+    // 7a. Sparse 1e7 party.members on gameover settlement + encounter_triggered hijack
+    const sparseGameoverHijack: RunState = {
+      ...baseBattle,
+      phase: 'gameover',
+      tick: 970,
+      battle: null,
+      party: { ...baseBattle.party, members: sparseParty10M },
+      lastEvents: [
+        {
+          type: 'encounter_triggered',
+          encounterId: 'enc_sparse_go',
+          speciesId: 'seal_peach',
+          tier: 'common',
+          initiatedBy: 'enemy',
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'foe_lead',
+          targetUid: 'ally_0',
+          skillId: 'basic_strike',
+          damage: 45,
+          blockedByShield: 0,
+          isCrit: false,
+          relation: 'neutral',
+        },
+        { type: 'unit_fainted', uid: 'ally_0', side: 'player' },
+        { type: 'phase_changed', from: 'battle', to: 'gameover' },
+      ],
+    };
+    const tGo = performance.now();
+    const vmGo = projectRunStateToViewModel(sparseGameoverHijack, { content: CONTENT_PACK });
+    expect(performance.now() - tGo).toBeLessThan(40);
+    expect(vmGo.phase).toBe('gameover');
+    expect(vmGo.settlement).not.toBeNull();
+    expect(vmGo.latestEventLine).toContain('全队力竭');
+    expect(vmGo.latestEventLine).not.toContain('进入遭遇战');
+
+    // 7b. Sparse 1e7 party.members on boss_charge_interrupted gameover
+    const sparseBossInterruptGo: RunState = {
+      ...sparseGameoverHijack,
+      tick: 971,
+      lastEvents: [
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: 'foe_lead',
+          ultimateId: 'abyss_surge',
+          reason: 'shield_break',
+          selfDamage: 0,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'foe_lead',
+          targetUid: 'ally_0',
+          skillId: 'basic_strike',
+          damage: 30,
+          blockedByShield: 0,
+          isCrit: false,
+          relation: 'neutral',
+        },
+        { type: 'unit_fainted', uid: 'ally_0', side: 'player' },
+      ],
+    };
+    const tBossGo = performance.now();
+    const vmBossGo = projectRunStateToViewModel(sparseBossInterruptGo, { content: CONTENT_PACK });
+    expect(performance.now() - tBossGo).toBeLessThan(40);
+    expect(vmBossGo.phase).toBe('gameover');
+    expect(vmBossGo.latestEventLine).toContain('全队力竭');
+
+    // 7c. Sparse 1e7 party.members on mid-battle unit_fainted (resolvePartyMemberDisplayName)
+    const sparseMidFaint: RunState = {
+      ...baseBattle,
+      tick: 972,
+      party: { ...baseBattle.party, members: sparseParty10M },
+      lastEvents: [{ type: 'unit_fainted', uid: 'missing_ally_uid', side: 'player' }],
+    };
+    const tMid = performance.now();
+    const vmMid = projectRunStateToViewModel(sparseMidFaint, { content: CONTENT_PACK });
+    expect(performance.now() - tMid).toBeLessThan(40);
+    expect(vmMid.phase).toBe('battle');
+
+    // 7d. Revoked party.members Proxy MUST NOT collapse gameover/battle ViewModels or leak encounter_triggered hijack
+    const revMembersGo = Proxy.revocable<RunState['party']['members']>(
+      [{ ...baseBattle.party.members[0]!, uid: 'ally_0', hp: 0 }],
+      {},
+    );
+    revMembersGo.revoke();
+    const revokedGoState: RunState = {
+      ...sparseGameoverHijack,
+      tick: 973,
+      party: { ...baseBattle.party, members: revMembersGo.proxy },
+    };
+    const vmRevGo = projectRunStateToViewModel(revokedGoState, { content: CONTENT_PACK });
+    expect(vmRevGo.phase).toBe('gameover');
+    expect(vmRevGo.settlement).not.toBeNull();
+    expect(vmRevGo.latestEventLine).toContain('全队力竭');
+    expect(vmRevGo.latestEventLine).not.toContain('进入遭遇战');
+
+    const revMembersBattle = Proxy.revocable<RunState['party']['members']>(
+      [baseBattle.party.members[0]!],
+      {},
+    );
+    revMembersBattle.revoke();
+    const revokedBattleState: RunState = {
+      ...baseBattle,
+      tick: 974,
+      battle: { ...baseBattle.battle!, enemies: [enemy0] },
+      party: { ...baseBattle.party, members: revMembersBattle.proxy },
+      lastEvents: [{ type: 'unit_fainted', uid: 'ally_0', side: 'player' }],
+    };
+    const vmRevBattle = projectRunStateToViewModel(revokedBattleState, { content: CONTENT_PACK });
+    expect(vmRevBattle.phase).toBe('battle');
+    expect(vmRevBattle.battle).not.toBeNull();
+  });
+
+  it('8. [0bacf86a P2-1] preserves surviving companion(s) in encounter_triggered whisper when enemies[0] faints on entry (hp <= 0)', () => {
+    const templateFoe = baseBattle.battle!.enemies[0]!;
+    const deadLead = {
+      ...templateFoe,
+      uid: 'foe_dead_lead',
+      speciesId: 'seal_peach',
+      hp: 0,
+      maxHp: 80,
+      row: 'front' as const,
+    };
+    const livingComp1 = {
+      ...templateFoe,
+      uid: 'foe_live_comp1',
+      speciesId: 'corrode_loam',
+      hp: 100,
+      maxHp: 100,
+      row: 'back' as const,
+    };
+    const livingComp2 = {
+      ...templateFoe,
+      uid: 'foe_live_comp2',
+      speciesId: 'corrode_moss',
+      hp: 76,
+      maxHp: 76,
+      row: 'back' as const,
+    };
+    const livingDupComp = {
+      ...templateFoe,
+      uid: 'foe_live_dup',
+      speciesId: 'seal_peach',
+      hp: 80,
+      maxHp: 80,
+      row: 'back' as const,
+    };
+    const entryEv = {
+      type: 'encounter_triggered' as const,
+      encounterId: 'enc_dead_lead',
+      speciesId: 'seal_peach',
+      tier: 'common' as const,
+      initiatedBy: 'player' as const,
+    };
+
+    // 2-foe with dead lead -> surviving companion MUST still appear
+    const vm2 = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 980,
+        battle: { ...baseBattle.battle!, enemies: [deadLead, livingComp1] },
+        lastEvents: [entryEv],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vm2.latestEventLine).toBe('#980 迎面遭遇 桃印兽（同场 冢蚀兽）');
+
+    // 3-foe with dead lead -> first surviving companion (冢蚀兽) + count 2 MUST appear
+    const vm3 = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 981,
+        battle: { ...baseBattle.battle!, enemies: [deadLead, livingComp1, livingComp2] },
+        lastEvents: [entryEv],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vm3.latestEventLine).toBe('#981 迎面遭遇 桃印兽（同场 冢蚀兽 等 2 兽）');
+
+    // Duplicate-species 2-foe with dead lead -> surviving duplicate companion MUST appear
+    const vmDup = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 982,
+        battle: { ...baseBattle.battle!, enemies: [deadLead, livingDupComp] },
+        lastEvents: [entryEv],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmDup.latestEventLine).toBe('#982 迎面遭遇 桃印兽（同场 桃印兽）');
+  });
+
   it('6. Enforces hard redlines and strict ../sim/index boundary on src/ui/liveAdapter.ts', () => {
     const adapterSrc = fs.readFileSync(path.join(WORKTREE_ROOT, 'src/ui/liveAdapter.ts'), 'utf8');
     expect(adapterSrc).not.toMatch(ENG_STAT_RE);

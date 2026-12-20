@@ -254,38 +254,107 @@ const CONTENT_PACK_SCHEMA_KEYS: readonly string[] = [
 const FROZEN_RECORD_PROBE_KEYS: readonly string[] = [
   'id',
   'name',
+  'title',
+  'description',
   'speciesId',
   'partnerSpeciesId',
+  'encounterId',
   'enemySlots',
+  'enemies',
   'trigger',
+  'hook',
   'op',
   'kind',
   'tier',
   'floorMin',
   'floorMax',
+  'weight',
+  'minPartyLevel',
+  'allowEvade',
+  'allowFlee',
   'row',
+  'rowTarget',
+  'preferredRow',
+  'levelScaleBp',
+  'extraShield',
   'effects',
   'downside',
+  'dungeonMod',
+  'statMod',
   'clan',
+  'clanAffinity',
+  'clanFilter',
   'element',
+  'elementFilter',
   'rarity',
   'synergyTags',
   'power',
+  'basePower',
+  'hits',
+  'chargeGain',
   'cost',
   'target',
   'effect',
-  'description',
+  'weaknessStacks',
+  'statusId',
+  'statusStacks',
+  'triggerStatusId',
+  'from',
+  'consumeAll',
+  'powerPerStack',
+  'bonusEffect',
+  'echoRatioBp',
   'upsideSummary',
   'downsideSummary',
   'category',
   'skillIds',
   'baseStats',
+  'maxHp',
+  'atk',
+  'def',
+  'spd',
+  'startingShield',
+  'basePactBp',
+  'baseHostility',
+  'bondCondition',
+  'visualSeed',
+  'silhouetteId',
+  'accentToken',
+  'playstyleTip',
+  'weaknessNote',
+  'maxHpBp',
+  'atkBp',
+  'defBp',
+  'hpFlat',
+  'atkFlat',
+  'defFlat',
+  'spdFlat',
+  'pactBonusBp',
+  'visionRadiusDelta',
+  'extraShrines',
+  'revealStairsOnEnter',
+  'floorHostilityDelta',
+  'order',
+  'enemyScaleBp',
+  'enemyExtraShield',
+  'floorHostilityStart',
+  'maxFloors',
+  'badgeLabel',
+  'reward',
+  'condition',
+  'conditionLabel',
+  'detail',
+  'count',
+  'floor',
+  'relicId',
+  'difficultyId',
+  'stats',
   'passiveIds',
   'tags',
   'oncePerBattle',
-  'condition',
   'value',
   'amount',
+  'delta',
   'status',
   'stacks',
   'duration',
@@ -9940,8 +10009,7 @@ function simulateUnitSwitchIncoming(
   index: ContentIndex,
   sharedOnHitCostCache?: SharedOnHitCostCache,
 ): SwitchIncomingSimResult {
-  const rawPartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : undefined;
+  const rawPartyMembers = isRecord(state.party) ? readPropSafe(state.party, 'members') : undefined;
   const partyMembersScanLen = readBoundedPartyScanLen(rawPartyMembers);
   const safePartyMembers: (CreatureInstance | undefined)[] = new Array<CreatureInstance | undefined>(
     partyMembersScanLen,
@@ -24187,18 +24255,25 @@ function isCodexOnlyPactResolved(
   if (partyUnchangedOnPact) {
     return true;
   }
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawMembers = isRecord(state.party) ? readPropSafe(state.party, 'members') : undefined;
+  const memberScanLen = readBoundedPartyScanLen(rawMembers);
   const maxSize =
     isRecord(state.party) &&
     typeof state.party.maxSize === 'number' &&
     Number.isFinite(state.party.maxSize)
       ? Math.max(1, Math.floor(state.party.maxSize))
       : 3;
-  return (
-    members.length >= maxSize &&
-    !members.some((m) => isRecord(m) && m.speciesId === ev.speciesId)
-  );
+  if (memberScanLen < maxSize) {
+    return false;
+  }
+  const membersArr = rawMembers as readonly unknown[];
+  for (let i = 0; i < memberScanLen; i += 1) {
+    const m = readOwnArrayElemSafe(membersArr, i);
+    if (isNonArrayObjectSafe(m) && readPropSafe(m, 'speciesId') === ev.speciesId) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function condenseRelicClauseForWhisper(clause: string, maxLen: number): string {
@@ -24534,9 +24609,9 @@ function summarizeFloorDescentRecovery(
   preReadScanCount?: number,
   eventIndex?: number,
 ): { readonly revivedCount: number; readonly healedCount: number } {
-  const safeMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-  if (safeMembers.length === 0) {
+  const rawMembers = isRecord(state.party) ? readPropSafe(state.party, 'members') : undefined;
+  const memberScanLen = readBoundedPartyScanLen(rawMembers);
+  if (memberScanLen === 0) {
     return { revivedCount: 0, healedCount: 0 };
   }
   const hasPreRead =
@@ -24556,10 +24631,14 @@ function summarizeFloorDescentRecovery(
       return { revivedCount: 0, healedCount: 0 };
     }
     const partyUids = new Set<string>();
-    for (let i = 0; i < safeMembers.length; i += 1) {
-      const member = safeMembers[i];
-      if (isRecord(member) && typeof member.uid === 'string' && member.uid.length > 0) {
-        partyUids.add(member.uid);
+    const membersArr = rawMembers as readonly unknown[];
+    for (let i = 0; i < memberScanLen; i += 1) {
+      const member = readOwnArrayElemSafe(membersArr, i);
+      if (isNonArrayObjectSafe(member)) {
+        const uid = readPropSafe(member, 'uid');
+        if (typeof uid === 'string' && uid.length > 0) {
+          partyUids.add(uid);
+        }
       }
     }
     if (partyUids.size === 0) {
@@ -25328,17 +25407,25 @@ function resolvePartyMemberDisplayName(
   if (!isNonEmptyUid(uid)) {
     return null;
   }
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-  for (let i = 0; i < members.length; i += 1) {
-    const member = members[i];
-    if (
-      isRecord(member) &&
-      isNonEmptyUid(member.uid) &&
-      member.uid === uid &&
-      typeof member.speciesId === 'string'
-    ) {
-      const trimmedSpeciesId = member.speciesId.trim();
+  const rawParty = readPropSafe(state, 'party');
+  const rawMembers = isNonArrayObjectSafe(rawParty) ? readPropSafe(rawParty, 'members') : undefined;
+  const memberScanLen = readBoundedPartyScanLen(rawMembers);
+  if (memberScanLen === 0) {
+    return null;
+  }
+  const membersArr = rawMembers as readonly unknown[];
+  for (let i = 0; i < memberScanLen; i += 1) {
+    const member = readOwnArrayElemSafe(membersArr, i);
+    if (!isNonArrayObjectSafe(member)) {
+      continue;
+    }
+    const memberUid = readPropSafe(member, 'uid');
+    if (isNonEmptyUid(memberUid) && memberUid === uid) {
+      const rawSpeciesId = readPropSafe(member, 'speciesId');
+      if (typeof rawSpeciesId !== 'string') {
+        return null;
+      }
+      const trimmedSpeciesId = rawSpeciesId.trim();
       if (trimmedSpeciesId.length === 0 || isUnsafeWhisperIdKey(trimmedSpeciesId)) {
         return null;
       }
@@ -25593,14 +25680,10 @@ function formatEncounterCompanionSuffix(
     return '';
   }
   const scanLimit = Math.min(Math.floor(rawLen), MAX_ENCOUNTER_COMPANION_SCAN);
-  const validSpeciesIds: string[] = [];
+  const validSlots: Array<{ readonly speciesId: string; readonly alive: boolean }> = [];
   for (let i = 0; i < scanLimit; i += 1) {
     const rawEnemy = readOwnArrayElemSafe(rawEnemies, i);
     if (!isNonArrayObjectSafe(rawEnemy)) {
-      continue;
-    }
-    const rawHp = readPropSafe(rawEnemy, 'hp');
-    if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || rawHp <= 0) {
       continue;
     }
     const rawSp = readPropSafe(rawEnemy, 'speciesId');
@@ -25612,26 +25695,30 @@ function formatEncounterCompanionSuffix(
     ) {
       continue;
     }
-    validSpeciesIds.push(trimmedSp);
+    const rawHp = readPropSafe(rawEnemy, 'hp');
+    const alive = typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0;
+    validSlots.push({ speciesId: trimmedSp, alive });
   }
-  if (validSpeciesIds.length < 2) {
+  if (validSlots.length < 2) {
     return '';
   }
   const trimmedLeadSp = typeof evSpeciesId === 'string' ? evSpeciesId.trim() : '';
   let leadSlotIdx = 0;
   if (trimmedLeadSp.length > 0) {
-    const matchedIdx = validSpeciesIds.indexOf(trimmedLeadSp);
-    if (matchedIdx >= 0) {
-      leadSlotIdx = matchedIdx;
+    for (let i = 0; i < validSlots.length; i += 1) {
+      if (validSlots[i]!.speciesId === trimmedLeadSp) {
+        leadSlotIdx = i;
+        break;
+      }
     }
   }
   let firstCompanionName: string | null = null;
   let companionCount = 0;
-  for (let i = 0; i < validSpeciesIds.length; i += 1) {
-    if (i === leadSlotIdx) {
+  for (let i = 0; i < validSlots.length; i += 1) {
+    if (i === leadSlotIdx || !validSlots[i]!.alive) {
       continue;
     }
-    const resolvedCompanion = resolveSafeWhisperEnemyName(validSpeciesIds[i], index, 6);
+    const resolvedCompanion = resolveSafeWhisperEnemyName(validSlots[i]!.speciesId, index, 6);
     if (resolvedCompanion === null) {
       continue;
     }
@@ -26344,22 +26431,40 @@ function formatWhisperForEvent(
         return `${prefix}护盾碎裂`;
       }
       const targetUid = rawTargetUid;
-      const safeMembers =
-        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-      const brokenAlly = safeMembers.find(
-        (m) => isRecord(m) && isNonEmptyUid(m.uid) && m.uid === targetUid,
-      );
-      if (brokenAlly !== undefined) {
-        const allyName = resolveNameWithIndex(brokenAlly.speciesId, index);
+      const rawMembers = isRecord(state.party) ? readPropSafe(state.party, 'members') : undefined;
+      const memberScanLen = readBoundedPartyScanLen(rawMembers);
+      let brokenAllySpeciesId: string | undefined;
+      if (memberScanLen > 0) {
+        const membersArr = rawMembers as readonly unknown[];
+        for (let i = 0; i < memberScanLen; i += 1) {
+          const m = readOwnArrayElemSafe(membersArr, i);
+          if (isNonArrayObjectSafe(m) && readPropSafe(m, 'uid') === targetUid) {
+            const sid = readPropSafe(m, 'speciesId');
+            brokenAllySpeciesId = typeof sid === 'string' ? sid : '';
+            break;
+          }
+        }
+      }
+      if (brokenAllySpeciesId !== undefined) {
+        const allyName = resolveNameWithIndex(brokenAllySpeciesId, index);
         return `${prefix}我方「${allyName}」护盾碎裂！`;
       }
-      const safeEnemies =
-        isRecord(state.battle) && Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
-      const brokenFoe = safeEnemies.find(
-        (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
-      );
-      if (brokenFoe !== undefined) {
-        const foeName = resolveNameWithIndex(brokenFoe.speciesId, index);
+      const rawEnemies = isRecord(state.battle) ? readPropSafe(state.battle, 'enemies') : undefined;
+      const enemyScanLen = readBoundedArrayScanLen(rawEnemies, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+      let brokenFoeSpeciesId: string | undefined;
+      if (enemyScanLen > 0) {
+        const enemiesArr = rawEnemies as readonly unknown[];
+        for (let i = 0; i < enemyScanLen; i += 1) {
+          const e = readOwnArrayElemSafe(enemiesArr, i);
+          if (isNonArrayObjectSafe(e) && readPropSafe(e, 'uid') === targetUid) {
+            const sid = readPropSafe(e, 'speciesId');
+            brokenFoeSpeciesId = typeof sid === 'string' ? sid : '';
+            break;
+          }
+        }
+      }
+      if (brokenFoeSpeciesId !== undefined) {
+        const foeName = resolveNameWithIndex(brokenFoeSpeciesId, index);
         const bounded = getBoundedEvents();
         if (
           isEotDotThinShieldBreak(
@@ -26873,16 +26978,22 @@ function formatWhisperForEvent(
             : ev.kind === 'corrode_snare'
               ? '蚀雾机关'
               : '走廊机关';
-      const safeMembers =
-        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-      const actor =
-        typeof ev.actorUid === 'string' && ev.actorUid.length > 0
-          ? safeMembers.find((m) => isRecord(m) && m.uid === ev.actorUid)
-          : undefined;
+      const rawTrapMembers = isRecord(state.party) ? readPropSafe(state.party, 'members') : undefined;
+      const trapMemberScanLen = readBoundedPartyScanLen(rawTrapMembers);
+      let trapActorSpeciesId = '';
+      if (typeof ev.actorUid === 'string' && ev.actorUid.length > 0 && trapMemberScanLen > 0) {
+        const membersArr = rawTrapMembers as readonly unknown[];
+        for (let i = 0; i < trapMemberScanLen; i += 1) {
+          const m = readOwnArrayElemSafe(membersArr, i);
+          if (isNonArrayObjectSafe(m) && readPropSafe(m, 'uid') === ev.actorUid) {
+            const sid = readPropSafe(m, 'speciesId');
+            if (typeof sid === 'string') trapActorSpeciesId = sid;
+            break;
+          }
+        }
+      }
       const actorName =
-        actor !== undefined && typeof actor.speciesId === 'string' && actor.speciesId.length > 0
-          ? resolveNameWithIndex(actor.speciesId, index)
-          : '主战';
+        trapActorSpeciesId.length > 0 ? resolveNameWithIndex(trapActorSpeciesId, index) : '主战';
       const safeDmg = safeNonNegInt(ev.damage, 0);
       const safeCharge = safeNonNegInt(ev.chargeGained, 0);
       const safeHost = safeNonNegInt(ev.hostilityDelta, 0);
@@ -26898,16 +27009,22 @@ function formatWhisperForEvent(
           ? preReadFloorThemeEnabled
           : readPropSafe(state, 'floorThemeMode') === true;
       if (!floorThemeEnabled) return null;
-      const safeMembers =
-        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-      const actor =
-        typeof ev.actorUid === 'string' && ev.actorUid.length > 0
-          ? safeMembers.find((m) => isRecord(m) && m.uid === ev.actorUid)
-          : undefined;
+      const rawTideMembers = isRecord(state.party) ? readPropSafe(state.party, 'members') : undefined;
+      const tideMemberScanLen = readBoundedPartyScanLen(rawTideMembers);
+      let tideActorSpeciesId = '';
+      if (typeof ev.actorUid === 'string' && ev.actorUid.length > 0 && tideMemberScanLen > 0) {
+        const membersArr = rawTideMembers as readonly unknown[];
+        for (let i = 0; i < tideMemberScanLen; i += 1) {
+          const m = readOwnArrayElemSafe(membersArr, i);
+          if (isNonArrayObjectSafe(m) && readPropSafe(m, 'uid') === ev.actorUid) {
+            const sid = readPropSafe(m, 'speciesId');
+            if (typeof sid === 'string') tideActorSpeciesId = sid;
+            break;
+          }
+        }
+      }
       const actorName =
-        actor !== undefined && typeof actor.speciesId === 'string' && actor.speciesId.length > 0
-          ? resolveNameWithIndex(actor.speciesId, index)
-          : '主战';
+        tideActorSpeciesId.length > 0 ? resolveNameWithIndex(tideActorSpeciesId, index) : '主战';
       const safeDmg = safeNonNegInt(ev.damage, 0);
       if (safeDmg > 0) {
         return `${prefix}蚀潮涌漫 · ${actorName}受蚀 -${safeDmg} 气血`;
@@ -27158,20 +27275,34 @@ function isShieldBrokenOnFaintedBattleUnit(
       }
     }
   }
-  if (isRecord(state.battle) && Array.isArray(state.battle.enemies)) {
-    const matchedEnemy = state.battle.enemies.find(
-      (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
-    );
-    if (matchedEnemy !== undefined && (!Number.isFinite(matchedEnemy.hp) || matchedEnemy.hp <= 0)) {
-      return true;
+  const rawCheckEnemies = isRecord(state.battle) ? readPropSafe(state.battle, 'enemies') : undefined;
+  const checkEnemiesLen = readBoundedArrayScanLen(rawCheckEnemies, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+  if (checkEnemiesLen > 0) {
+    const enemiesArr = rawCheckEnemies as readonly unknown[];
+    for (let i = 0; i < checkEnemiesLen; i += 1) {
+      const e = readOwnArrayElemSafe(enemiesArr, i);
+      if (isNonArrayObjectSafe(e) && readPropSafe(e, 'uid') === targetUid) {
+        const eHp = readPropSafe(e, 'hp');
+        if (typeof eHp !== 'number' || !Number.isFinite(eHp) || eHp <= 0) {
+          return true;
+        }
+        break;
+      }
     }
   }
-  if (isRecord(state.party) && Array.isArray(state.party.members)) {
-    const matchedAlly = state.party.members.find(
-      (m) => isRecord(m) && isNonEmptyUid(m.uid) && m.uid === targetUid,
-    );
-    if (matchedAlly !== undefined && (!Number.isFinite(matchedAlly.hp) || matchedAlly.hp <= 0)) {
-      return true;
+  const rawCheckMembers = isRecord(state.party) ? readPropSafe(state.party, 'members') : undefined;
+  const checkMembersLen = readBoundedPartyScanLen(rawCheckMembers);
+  if (checkMembersLen > 0) {
+    const membersArr = rawCheckMembers as readonly unknown[];
+    for (let i = 0; i < checkMembersLen; i += 1) {
+      const m = readOwnArrayElemSafe(membersArr, i);
+      if (isNonArrayObjectSafe(m) && readPropSafe(m, 'uid') === targetUid) {
+        const mHp = readPropSafe(m, 'hp');
+        if (typeof mHp !== 'number' || !Number.isFinite(mHp) || mHp <= 0) {
+          return true;
+        }
+        break;
+      }
     }
   }
   return false;
@@ -27199,10 +27330,19 @@ function isEotDotThinShieldBreak(
     return false;
   }
   const targetUid = rawTargetUid;
-  const safeEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
-  const brokenFoe = safeEnemies.find(
-    (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
-  );
+  const rawThinEnemies = readPropSafe(state.battle, 'enemies');
+  const thinEnemiesLen = readBoundedArrayScanLen(rawThinEnemies, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+  let brokenFoe: CreatureInstance | undefined;
+  if (thinEnemiesLen > 0) {
+    const enemiesArr = rawThinEnemies as readonly unknown[];
+    for (let i = 0; i < thinEnemiesLen; i += 1) {
+      const e = readOwnArrayElemSafe(enemiesArr, i);
+      if (isNonArrayObjectSafe(e) && readPropSafe(e, 'uid') === targetUid) {
+        brokenFoe = e as unknown as CreatureInstance;
+        break;
+      }
+    }
+  }
   if (brokenFoe === undefined || !Number.isFinite(brokenFoe.hp) || brokenFoe.hp <= 0) {
     return false;
   }
@@ -28143,12 +28283,21 @@ function formatLatestWhisper(
       ).ultimateName;
 
       const partyUidSet = new Set<string>();
-      const partyMembers = isRecord(state.party) && Array.isArray(state.party.members)
-        ? state.party.members
-        : [];
-      for (const member of partyMembers) {
-        if (isRecord(member) && isNonEmptyUid(member.uid)) {
-          partyUidSet.add(member.uid);
+      const rawIntParty = readPropSafe(state, 'party');
+      const rawIntMembers = isNonArrayObjectSafe(rawIntParty)
+        ? readPropSafe(rawIntParty, 'members')
+        : undefined;
+      const intMembersScanLen = readBoundedPartyScanLen(rawIntMembers);
+      if (intMembersScanLen > 0) {
+        const membersArr = rawIntMembers as readonly unknown[];
+        for (let i = 0; i < intMembersScanLen; i += 1) {
+          const member = readOwnArrayElemSafe(membersArr, i);
+          if (isNonArrayObjectSafe(member)) {
+            const memberUid = readPropSafe(member, 'uid');
+            if (isNonEmptyUid(memberUid)) {
+              partyUidSet.add(memberUid);
+            }
+          }
         }
       }
       for (let i = 0; i < scanCount; i += 1) {
@@ -28350,11 +28499,21 @@ function formatLatestWhisper(
         if (wouldHijackWithNonLethalHeadline) {
           try {
           const partyUidSet = new Set<string>();
-          const partyMembers =
-            isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-          for (const member of partyMembers) {
-            if (isRecord(member) && isNonEmptyUid(member.uid)) {
-              partyUidSet.add(member.uid);
+          const rawHijackParty = readPropSafe(state, 'party');
+          const rawHijackMembers = isNonArrayObjectSafe(rawHijackParty)
+            ? readPropSafe(rawHijackParty, 'members')
+            : undefined;
+          const hijackMembersScanLen = readBoundedPartyScanLen(rawHijackMembers);
+          if (hijackMembersScanLen > 0) {
+            const membersArr = rawHijackMembers as readonly unknown[];
+            for (let i = 0; i < hijackMembersScanLen; i += 1) {
+              const member = readOwnArrayElemSafe(membersArr, i);
+              if (isNonArrayObjectSafe(member)) {
+                const memberUid = readPropSafe(member, 'uid');
+                if (isNonEmptyUid(memberUid)) {
+                  partyUidSet.add(memberUid);
+                }
+              }
             }
           }
           for (let i = 0; i < scanCount; i += 1) {
@@ -36509,30 +36668,41 @@ function countUnboundPartyStartersInMeta(
   if (Object.keys(metaCodexEntries).length === 0) {
     return null;
   }
-  const rawMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawUnboundParty = readPropSafe(state, 'party');
+  const rawMembers = isNonArrayObjectSafe(rawUnboundParty)
+    ? readPropSafe(rawUnboundParty, 'members')
+    : undefined;
+  const membersScanLen = readBoundedPartyScanLen(rawMembers);
   let unbound = 0;
   const checked = new Set<string>();
-  for (const member of rawMembers) {
-    if (!isRecord(member) || typeof member.speciesId !== 'string') {
-      continue;
-    }
-    const sid = member.speciesId.trim();
-    if (sid.length === 0 || checked.has(sid) || newlyBoundIds.has(sid)) {
-      continue;
-    }
-    checked.add(sid);
-    const metaEntry = Object.prototype.hasOwnProperty.call(metaCodexEntries, sid)
-      ? metaCodexEntries[sid]
-      : undefined;
-    const metaPacted =
-      isRecord(metaEntry) &&
-      typeof metaEntry.pactedCount === 'number' &&
-      Number.isFinite(metaEntry.pactedCount)
-        ? metaEntry.pactedCount
-        : 0;
-    if (metaPacted <= 0) {
-      unbound += 1;
+  if (membersScanLen > 0) {
+    const membersArr = rawMembers as readonly unknown[];
+    for (let i = 0; i < membersScanLen; i += 1) {
+      const member = readOwnArrayElemSafe(membersArr, i);
+      if (!isNonArrayObjectSafe(member)) {
+        continue;
+      }
+      const rawSid = readPropSafe(member, 'speciesId');
+      if (typeof rawSid !== 'string') {
+        continue;
+      }
+      const sid = rawSid.trim();
+      if (sid.length === 0 || checked.has(sid) || newlyBoundIds.has(sid)) {
+        continue;
+      }
+      checked.add(sid);
+      const metaEntry = Object.prototype.hasOwnProperty.call(metaCodexEntries, sid)
+        ? metaCodexEntries[sid]
+        : undefined;
+      const metaPacted =
+        isRecord(metaEntry) &&
+        typeof metaEntry.pactedCount === 'number' &&
+        Number.isFinite(metaEntry.pactedCount)
+          ? metaEntry.pactedCount
+          : 0;
+      if (metaPacted <= 0) {
+        unbound += 1;
+      }
     }
   }
   return unbound;
@@ -36903,14 +37073,20 @@ function projectSettlement(
       }
     }
   }
-  const rawPartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawSettleParty = readPropSafe(state, 'party');
+  const rawPartyMembers = isNonArrayObjectSafe(rawSettleParty)
+    ? readPropSafe(rawSettleParty, 'members')
+    : undefined;
+  const settlePartyScanLen = readBoundedPartyScanLen(rawPartyMembers);
   const partySpeciesIds: string[] = [];
-  for (let i = 0; i < rawPartyMembers.length; i += 1) {
-    const member = rawPartyMembers[i];
-    const sid =
-      isRecord(member) && typeof member.speciesId === 'string' ? member.speciesId.trim() : '';
-    partySpeciesIds.push(sid);
+  if (settlePartyScanLen > 0) {
+    const membersArr = rawPartyMembers as readonly unknown[];
+    for (let i = 0; i < settlePartyScanLen; i += 1) {
+      const member = readOwnArrayElemSafe(membersArr, i);
+      const rawSid = isNonArrayObjectSafe(member) ? readPropSafe(member, 'speciesId') : undefined;
+      const sid = typeof rawSid === 'string' ? rawSid.trim() : '';
+      partySpeciesIds.push(sid);
+    }
   }
   const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);
@@ -37101,16 +37277,20 @@ function computeUncoveredPartyCodexKey(
   codexEntries: RunState['codex']['entries'] | undefined,
   index: ContentIndex,
 ): string {
-  if (!Array.isArray(members) || members.length === 0) {
+  const membersScanLen = readBoundedPartyScanLen(members);
+  if (membersScanLen === 0) {
     return '';
   }
+  const membersArr = members as readonly unknown[];
   const safeEntries = isRecord(codexEntries) ? codexEntries : null;
   let key = '';
   let seen: Set<string> | null = null;
-  for (let i = 0; i < members.length; i += 1) {
-    const member = members[i];
-    if (!isRecord(member) || typeof member.speciesId !== 'string') continue;
-    const speciesId = member.speciesId;
+  for (let i = 0; i < membersScanLen; i += 1) {
+    const member = readOwnArrayElemSafe(membersArr, i);
+    if (!isNonArrayObjectSafe(member)) continue;
+    const rawSpeciesId = readPropSafe(member, 'speciesId');
+    if (typeof rawSpeciesId !== 'string') continue;
+    const speciesId = rawSpeciesId;
     if (
       index.speciesById.has(speciesId) ||
       (safeEntries !== null &&
@@ -37125,17 +37305,23 @@ function computeUncoveredPartyCodexKey(
       continue;
     }
     seen.add(speciesId);
-    const affixes = Array.isArray(member.affixes) ? member.affixes : [];
+    const rawAffixes = readPropSafe(member, 'affixes');
+    const affixesScanLen = readBoundedArrayScanLen(rawAffixes, MAX_SWITCH_PASSIVE_SCAN_LEN);
     let affixCount = 0;
     let affixPart = '';
-    for (let j = 0; j < affixes.length; j += 1) {
-      const rawAffix = affixes[j];
-      if (typeof rawAffix !== 'string') continue;
-      affixCount += 1;
-      affixPart += `${rawAffix.length}:${rawAffix},`;
+    if (affixesScanLen > 0) {
+      const affixesArr = rawAffixes as readonly unknown[];
+      for (let j = 0; j < affixesScanLen; j += 1) {
+        const rawAffix = readOwnArrayElemSafe(affixesArr, j);
+        if (typeof rawAffix !== 'string') continue;
+        affixCount += 1;
+        affixPart += `${rawAffix.length}:${rawAffix},`;
+      }
     }
-    const clanStr = typeof member.clan === 'string' ? member.clan : '';
-    const elemStr = typeof member.element === 'string' ? member.element : '';
+    const rawClan = readPropSafe(member, 'clan');
+    const rawElem = readPropSafe(member, 'element');
+    const clanStr = typeof rawClan === 'string' ? rawClan : '';
+    const elemStr = typeof rawElem === 'string' ? rawElem : '';
     key += `${speciesId.length}:${speciesId}|${clanStr.length}:${clanStr}|${elemStr.length}:${elemStr}|${affixCount}:${affixPart};`;
   }
   return key;
@@ -37151,32 +37337,30 @@ function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunS
   ) {
     return false;
   }
-  const prevMembers =
-    isRecord(prevState.party) && Array.isArray(prevState.party.members)
-      ? prevState.party.members
-      : null;
-  const nextMembers =
-    isRecord(nextState.party) && Array.isArray(nextState.party.members)
-      ? nextState.party.members
-      : null;
+  const prevParty = readPropSafe(prevState, 'party');
+  const nextParty = readPropSafe(nextState, 'party');
+  const prevMembers = isNonArrayObjectSafe(prevParty) ? readPropSafe(prevParty, 'members') : null;
+  const nextMembers = isNonArrayObjectSafe(nextParty) ? readPropSafe(nextParty, 'members') : null;
+  const prevLen = readBoundedPartyScanLen(prevMembers);
+  const nextLen = readBoundedPartyScanLen(nextMembers);
+  const rawMaxSize = isNonArrayObjectSafe(nextParty) ? readPropSafe(nextParty, 'maxSize') : undefined;
   const maxSize =
-    isRecord(nextState.party) &&
-    typeof nextState.party.maxSize === 'number' &&
-    Number.isFinite(nextState.party.maxSize)
-      ? Math.max(1, Math.floor(nextState.party.maxSize))
+    typeof rawMaxSize === 'number' && Number.isFinite(rawMaxSize)
+      ? Math.max(1, Math.floor(rawMaxSize))
       : 3;
-  if (
-    prevMembers === null ||
-    nextMembers === null ||
-    nextMembers.length < maxSize ||
-    prevMembers.length !== nextMembers.length
-  ) {
+  if (prevLen === 0 || nextLen < maxSize || prevLen !== nextLen) {
     return false;
   }
-  for (let i = 0; i < prevMembers.length; i += 1) {
-    const a = prevMembers[i];
-    const b = nextMembers[i];
-    if (!isRecord(a) || !isRecord(b) || a.uid !== b.uid) {
+  const prevArr = prevMembers as readonly unknown[];
+  const nextArr = nextMembers as readonly unknown[];
+  for (let i = 0; i < prevLen; i += 1) {
+    const a = readOwnArrayElemSafe(prevArr, i);
+    const b = readOwnArrayElemSafe(nextArr, i);
+    if (
+      !isNonArrayObjectSafe(a) ||
+      !isNonArrayObjectSafe(b) ||
+      readPropSafe(a, 'uid') !== readPropSafe(b, 'uid')
+    ) {
       return false;
     }
   }

@@ -682,6 +682,158 @@ describe('[R161-6][P2] sceneHelpers SPECIES_LOOKUP_CACHE frozen Proxy.revocable 
     expect(vmFrz.party.length).toBe(3);
     expect(dtFrz).toBeLessThan(80);
   });
+
+  it('[0bacf86a P1-2] detects virtual get-traps on ALL ContentPack sub-schema keys (statMod, hook, bondCondition) in both frozen & mutable packs', () => {
+    const battleBase = makeBattleState(161301);
+    const activeAlly = battleBase.party.members[0]!;
+
+    // 1. Frozen AffixDef Proxy with virtual `statMod` flipping pactBonusBp 2500 -> 0
+    let frozenAffixBonus = 2500;
+    const frozenAffixProxy = new Proxy(
+      Object.freeze({
+        id: 'affix_virt_pact_frozen',
+        name: '虚契词条',
+        description: '测试虚契词条',
+        rarity: 'common' as const,
+      }),
+      {
+        get(target, prop, receiver) {
+          if (prop === 'statMod') {
+            return Object.freeze({ pactBonusBp: frozenAffixBonus });
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    ) as unknown as ContentPack['affixes'][number];
+    const frozenAffixPack = Object.freeze({
+      ...CONTENT_PACK,
+      affixes: Object.freeze([frozenAffixProxy, ...CONTENT_PACK.affixes]),
+    }) as ContentPack;
+    const battleWithAffix: RunState = {
+      ...battleBase,
+      party: {
+        ...battleBase.party,
+        members: [
+          { ...activeAlly, affixes: ['affix_virt_pact_frozen'] },
+          ...battleBase.party.members.slice(1),
+        ],
+      },
+    };
+    const srcA = createLiveViewModelSource(() => battleWithAffix, { content: frozenAffixPack });
+    const a1 = srcA.getSnapshot().battle?.binding?.breakdown.relicAffixBonusDetails ?? [];
+    expect(a1.some((d) => d.includes('虚契词条'))).toBe(true);
+    frozenAffixBonus = 0;
+    const a2 = srcA.getSnapshot().battle?.binding?.breakdown.relicAffixBonusDetails ?? [];
+    expect(a2.some((d) => d.includes('虚契词条'))).toBe(false);
+
+    // 2. Frozen TriggeredEffect Proxy with virtual `hook` flipping on_pact_calc -> on_turn_end
+    let virtHook: 'on_pact_calc' | 'on_turn_end' = 'on_pact_calc';
+    const virtTrigProxy = new Proxy(
+      Object.freeze({ op: Object.freeze({ op: 'modify_pact_bp', value: 2000 }) }),
+      {
+        get(target, prop, receiver) {
+          if (prop === 'hook') return virtHook;
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+    const frozenRelicPack = Object.freeze({
+      ...CONTENT_PACK,
+      relics: Object.freeze([
+        Object.freeze({
+          ...CONTENT_PACK.relics[0]!,
+          id: 'relic_virt_hook_test',
+          name: '虚钩遗物',
+          effects: Object.freeze([virtTrigProxy]),
+        }),
+        ...CONTENT_PACK.relics,
+      ]),
+    }) as unknown as ContentPack;
+    const battleWithRelic: RunState = {
+      ...battleBase,
+      relics: [
+        {
+          id: 'relic_virt_hook_test',
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+    };
+    const srcB = createLiveViewModelSource(() => battleWithRelic, { content: frozenRelicPack });
+    const b1 = srcB.getSnapshot().battle?.binding?.breakdown.relicAffixBonusDetails ?? [];
+    expect(b1.some((d) => d.includes('虚钩遗物'))).toBe(true);
+    virtHook = 'on_turn_end';
+    const b2 = srcB.getSnapshot().battle?.binding?.breakdown.relicAffixBonusDetails ?? [];
+    expect(b2.some((d) => d.includes('虚钩遗物'))).toBe(false);
+
+    // 3. Frozen SpeciesDef Proxy with virtual `bondCondition` flipping shield_broken -> undefined
+    const targetSp = CONTENT_PACK.species.find((s) => s.bondCondition === undefined)!;
+    let hasVirtBond = true;
+    const virtSpeciesProxy = new Proxy(Object.freeze({ ...targetSp }), {
+      get(target, prop, receiver) {
+        if (prop === 'bondCondition') {
+          return hasVirtBond ? Object.freeze({ kind: 'shield_broken' }) : undefined;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as SpeciesDef;
+    const frozenSpPack = Object.freeze({
+      ...CONTENT_PACK,
+      species: Object.freeze([
+        virtSpeciesProxy,
+        ...CONTENT_PACK.species.filter((s) => s.id !== targetSp.id),
+      ]),
+    }) as ContentPack;
+    let curStateC = makeExploreState(161302);
+    const srcC = createLiveViewModelSource(() => curStateC, { content: frozenSpPack });
+    const c1 = srcC.getSnapshot().codex.entries.find((e) => e.speciesId === targetSp.id);
+    expect(c1?.bondHint).toContain('击破');
+    hasVirtBond = false;
+    curStateC = { ...curStateC, tick: curStateC.tick + 1 };
+    const c2 = srcC.getSnapshot().codex.entries.find((e) => e.speciesId === targetSp.id);
+    expect(c2?.bondHint ?? null).toBeNull();
+
+    // 4. Mutable ContentPack containing non-frozen AffixDef Proxy with virtual `statMod`
+    let mutAffixBonus = 2500;
+    const mutAffixProxy = new Proxy(
+      {
+        id: 'affix_virt_pact_mut',
+        name: '变契词条',
+        description: '测试变契词条',
+        rarity: 'common' as const,
+      },
+      {
+        get(target, prop, receiver) {
+          if (prop === 'statMod') {
+            return { pactBonusBp: mutAffixBonus };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    ) as unknown as ContentPack['affixes'][number];
+    const mutAffixPack: ContentPack = {
+      ...CONTENT_PACK,
+      affixes: [mutAffixProxy, ...CONTENT_PACK.affixes],
+    };
+    const battleWithMutAffix: RunState = {
+      ...battleBase,
+      party: {
+        ...battleBase.party,
+        members: [
+          { ...activeAlly, affixes: ['affix_virt_pact_mut'] },
+          ...battleBase.party.members.slice(1),
+        ],
+      },
+    };
+    const srcD = createLiveViewModelSource(() => battleWithMutAffix, { content: mutAffixPack });
+    const d1 = srcD.getSnapshot().battle?.binding?.breakdown.relicAffixBonusDetails ?? [];
+    expect(d1.some((d) => d.includes('变契词条'))).toBe(true);
+    mutAffixBonus = 0;
+    const d2 = srcD.getSnapshot().battle?.binding?.breakdown.relicAffixBonusDetails ?? [];
+    expect(d2.some((d) => d.includes('变契词条'))).toBe(false);
+  });
 });
 
 describe('[R161-1/6] static redlines on touched files', () => {
