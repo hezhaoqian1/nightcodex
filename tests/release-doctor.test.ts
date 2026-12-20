@@ -1,0 +1,969 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  DEFAULT_DOCTOR_SMOKE_PORT,
+  REPO_ROOT,
+  formatDoctorHumanReport,
+  formatDoctorMarkdownReport,
+  formatDoctorUsage,
+  parseDoctorCliArgs,
+  runReleaseDoctor,
+  satisfiesNodeEngineRange,
+  type ReleaseDoctorReport,
+} from '../tools/release/doctor';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+interface FixtureRepoOptions {
+  readonly phaserSpec?: string;
+  readonly lockPhaserVersion?: string;
+  readonly installedPhaserVersion?: string;
+  readonly enginesNode?: string;
+  readonly lockEnginesNode?: string;
+  readonly lockfileVersion?: number;
+  readonly includeBomOnPackageJson?: boolean;
+  readonly omitPhaserCore?: boolean;
+  readonly omitViteConfig?: boolean;
+}
+
+function createHealthyFixtureRepo(opts: FixtureRepoOptions = {}): string {
+  const repo = makeTempDir('nightcodex-doctor-repo-');
+  const phaserSpec = opts.phaserSpec ?? '3.90.0';
+  const lockPhaserVersion = opts.lockPhaserVersion ?? '3.90.0';
+  const installedPhaserVersion = opts.installedPhaserVersion ?? lockPhaserVersion;
+  const enginesNode = opts.enginesNode ?? '^22.18.0 || ^24.0.0 || >=26.0.0';
+  const lockEnginesNode = opts.lockEnginesNode ?? enginesNode;
+  const lockfileVersion = opts.lockfileVersion ?? 3;
+
+  const pkgJsonObj = {
+    name: 'nightcodex',
+    version: '0.1.0',
+    private: true,
+    type: 'module',
+    engines: { node: enginesNode },
+    dependencies: { phaser: phaserSpec },
+    devDependencies: {
+      typescript: '^7.0.2',
+      vite: '^8.4.0',
+      vitest: '^5.1.2',
+    },
+  };
+  const pkgJsonRaw = `${opts.includeBomOnPackageJson ? '\uFEFF' : ''}${JSON.stringify(pkgJsonObj, null, 2)}\n`;
+  fs.writeFileSync(path.join(repo, 'package.json'), pkgJsonRaw, 'utf8');
+
+  const pkgLockObj = {
+    name: 'nightcodex',
+    version: '0.1.0',
+    lockfileVersion,
+    packages: {
+      '': {
+        name: 'nightcodex',
+        version: '0.1.0',
+        engines: { node: lockEnginesNode },
+        dependencies: { phaser: phaserSpec },
+        devDependencies: {
+          typescript: '^7.0.2',
+          vite: '^8.4.0',
+          vitest: '^5.1.2',
+        },
+      },
+      'node_modules/phaser': { version: lockPhaserVersion },
+      'node_modules/vite': { version: '8.4.0' },
+      'node_modules/vitest': { version: '5.1.2' },
+      'node_modules/typescript': { version: '7.0.2' },
+    },
+  };
+  fs.writeFileSync(
+    path.join(repo, 'package-lock.json'),
+    `${JSON.stringify(pkgLockObj, null, 2)}\n`,
+    'utf8',
+  );
+
+  const writeFile = (rel: string, content: string): void => {
+    const full = path.join(repo, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, 'utf8');
+  };
+
+  writeFile('node_modules/phaser/package.json', JSON.stringify({ name: 'phaser', version: installedPhaserVersion }));
+  writeFile('node_modules/vite/package.json', JSON.stringify({ name: 'vite', version: '8.4.0' }));
+  writeFile('node_modules/vitest/package.json', JSON.stringify({ name: 'vitest', version: '5.1.2' }));
+  writeFile('node_modules/typescript/package.json', JSON.stringify({ name: 'typescript', version: '7.0.2' }));
+
+  if (!opts.omitPhaserCore) {
+    writeFile('node_modules/phaser/src/phaser-core.js', 'export default {};\n');
+  }
+  writeFile('node_modules/typescript/bin/tsc', '#!/usr/bin/env node\n');
+  writeFile('node_modules/vitest/vitest.mjs', 'export {};\n');
+  writeFile('node_modules/vite/bin/vite.js', '#!/usr/bin/env node\n');
+  writeFile('tools/balance/ts-loader.mjs', 'export {};\n');
+  if (!opts.omitViteConfig) {
+    writeFile('vite.config.ts', 'export default {};\n');
+  }
+  writeFile('vitest.config.ts', 'export default {};\n');
+
+  return repo;
+}
+
+describe('satisfiesNodeEngineRange', () => {
+  it('evaluates caret, tilde, comparator, exact, and OR engine ranges accurately', () => {
+    const range = '^22.18.0 || ^24.0.0 || >=26.0.0';
+    expect(satisfiesNodeEngineRange('22.18.0', range)).toBe(true);
+    expect(satisfiesNodeEngineRange('22.20.1', range)).toBe(true);
+    expect(satisfiesNodeEngineRange('v24.3.0', range)).toBe(true);
+    expect(satisfiesNodeEngineRange('26.13.1', range)).toBe(true);
+    expect(satisfiesNodeEngineRange('27.0.0', range)).toBe(true);
+
+    expect(satisfiesNodeEngineRange('22.17.9', range)).toBe(false);
+    expect(satisfiesNodeEngineRange('23.0.0', range)).toBe(false);
+    expect(satisfiesNodeEngineRange('25.9.0', range)).toBe(false);
+    expect(satisfiesNodeEngineRange('20.19.0', range)).toBe(false);
+
+    // Tilde, exact, AND compound ranges, 0.x caret semantics
+    expect(satisfiesNodeEngineRange('22.18.5', '~22.18.0')).toBe(true);
+    expect(satisfiesNodeEngineRange('22.19.0', '~22.18.0')).toBe(false);
+    expect(satisfiesNodeEngineRange('24.1.0', '>=24.0.0 <25.0.0')).toBe(true);
+    expect(satisfiesNodeEngineRange('25.0.0', '>=24.0.0 <25.0.0')).toBe(false);
+    expect(satisfiesNodeEngineRange('26.13.1', '26.13.1')).toBe(true);
+    expect(satisfiesNodeEngineRange('26.13.2', '=26.13.1')).toBe(false);
+    expect(satisfiesNodeEngineRange('0.2.5', '^0.2.3')).toBe(true);
+    expect(satisfiesNodeEngineRange('0.3.0', '^0.2.3')).toBe(false);
+    expect(satisfiesNodeEngineRange('0.0.3', '^0.0.3')).toBe(true);
+    expect(satisfiesNodeEngineRange('0.0.4', '^0.0.3')).toBe(false);
+  });
+
+  it('fails closed on malformed versions, empty ranges, or invalid comparators', () => {
+    expect(satisfiesNodeEngineRange('', '>=22.0.0')).toBe(false);
+    expect(satisfiesNodeEngineRange('not-a-version', '>=22.0.0')).toBe(false);
+    expect(satisfiesNodeEngineRange('26.13.1', '')).toBe(false);
+    expect(satisfiesNodeEngineRange('26.13.1', '   ||  ')).toBe(false);
+    expect(satisfiesNodeEngineRange('26.13.1', '>=invalid')).toBe(false);
+    expect(satisfiesNodeEngineRange('26.13.1', '26.13.1 || ')).toBe(false);
+    expect(satisfiesNodeEngineRange('26.13.1', 'foo >=26.0.0')).toBe(false);
+  });
+});
+
+describe('parseDoctorCliArgs', () => {
+  it('returns documented defaults when no flags are provided', () => {
+    expect(parseDoctorCliArgs([])).toEqual({
+      requireCleanGit: false,
+      checkSmoke: false,
+      smokePort: DEFAULT_DOCTOR_SMOKE_PORT,
+      chromePath: null,
+      format: 'text',
+      json: false,
+      help: false,
+    });
+  });
+
+  it('parses all flags in space-separated and equals forms', () => {
+    const tmpChrome = path.join(os.tmpdir(), 'fake-chrome.exe');
+    expect(
+      parseDoctorCliArgs([
+        '--require-clean-git',
+        '--check-smoke',
+        '--smoke-port',
+        '16820',
+        '--chrome-path',
+        tmpChrome,
+        '--format',
+        'markdown',
+      ]),
+    ).toEqual({
+      requireCleanGit: true,
+      checkSmoke: true,
+      smokePort: 16820,
+      chromePath: path.resolve(tmpChrome),
+      format: 'markdown',
+      json: false,
+      help: false,
+    });
+
+    expect(
+      parseDoctorCliArgs([
+        '--check-smoke',
+        '--smoke-port=16821',
+        `--chrome-path=${tmpChrome}`,
+        '--json',
+        '-h',
+      ]),
+    ).toEqual({
+      requireCleanGit: false,
+      checkSmoke: true,
+      smokePort: 16821,
+      chromePath: path.resolve(tmpChrome),
+      format: 'text',
+      json: true,
+      help: true,
+    });
+  });
+
+  it('rejects mutual exclusions, duplicates, dependent flags, invalid bounds, non-string/sparse argv, and unsafe paths', () => {
+    expect(() => parseDoctorCliArgs(['--format', 'markdown', '--json'])).toThrow(
+      /mutually exclusive/i,
+    );
+    expect(() => parseDoctorCliArgs(['--format=text', '--json'])).toThrow(/mutually exclusive/i);
+    expect(() => parseDoctorCliArgs(['--smoke-port', '16780'])).toThrow(
+      /--smoke-port requires --check-smoke/i,
+    );
+    expect(() => parseDoctorCliArgs(['--chrome-path', 'chrome.exe'])).toThrow(
+      /--chrome-path requires --check-smoke/i,
+    );
+    expect(() => parseDoctorCliArgs(['--format', 'yaml'])).toThrow(/Invalid --format/i);
+    expect(() => parseDoctorCliArgs(['--format', 'text', '--format=markdown'])).toThrow(
+      /Duplicate --format/i,
+    );
+    expect(() => parseDoctorCliArgs(['--json', '--json'])).toThrow(/Duplicate --json/i);
+    expect(() => parseDoctorCliArgs(['--require-clean-git', '--require-clean-git'])).toThrow(
+      /Duplicate --require-clean-git/i,
+    );
+    expect(() => parseDoctorCliArgs(['--check-smoke', '--check-smoke'])).toThrow(
+      /Duplicate --check-smoke/i,
+    );
+    expect(() =>
+      parseDoctorCliArgs(['--check-smoke', '--smoke-port', '16780', '--smoke-port=16781']),
+    ).toThrow(/Duplicate --smoke-port/i);
+    expect(() =>
+      parseDoctorCliArgs(['--check-smoke', '--chrome-path', 'a.exe', '--chrome-path=b.exe']),
+    ).toThrow(/Duplicate --chrome-path/i);
+    expect(() => parseDoctorCliArgs(['--check-smoke', '--smoke-port', '1023'])).toThrow(
+      /--smoke-port/i,
+    );
+    expect(() => parseDoctorCliArgs(['--check-smoke', '--smoke-port=65536'])).toThrow(
+      /--smoke-port/i,
+    );
+    expect(() => parseDoctorCliArgs(['--check-smoke', '--chrome-path', '--json'])).toThrow(
+      /--chrome-path requires/i,
+    );
+    expect(() => parseDoctorCliArgs(['--check-smoke', '--chrome-path=bad\0exe'])).toThrow(
+      /--chrome-path requires/i,
+    );
+    expect(() => parseDoctorCliArgs(['--unknown-flag'])).toThrow(/Unknown CLI flag/i);
+    expect(() => parseDoctorCliArgs(['unexpected-positional'])).toThrow(/Unexpected positional/i);
+
+    const sparse = new Array<string>(1);
+    expect(() => parseDoctorCliArgs(sparse)).toThrow(/sparse array hole/i);
+    expect(() => parseDoctorCliArgs(['--json', 123 as unknown as string])).toThrow(
+      /Invalid CLI argument at index 1/i,
+    );
+    expect(() => parseDoctorCliArgs(null as unknown as readonly string[])).toThrow(
+      /Invalid CLI arguments/i,
+    );
+
+    if (process.platform === 'win32') {
+      expect(() =>
+        parseDoctorCliArgs(['--check-smoke', '--chrome-path', '\\\\server\\share\\chrome.exe']),
+      ).toThrow(/--chrome-path.*(?:UNC|prefix|forbidden)/i);
+      expect(() =>
+        parseDoctorCliArgs(['--check-smoke', '--chrome-path', 'C:relative\\chrome.exe']),
+      ).toThrow(/--chrome-path.*drive-relative/i);
+      expect(() =>
+        parseDoctorCliArgs(['--check-smoke', '--chrome-path', 'C:\\tmp\\CON.exe']),
+      ).toThrow(/--chrome-path.*reserved device/i);
+    }
+  });
+});
+
+describe('runReleaseDoctor core checks', () => {
+  it('passes all 5 active checks and skips smoke-readiness on a healthy fixture repo', async () => {
+    const repo = createHealthyFixtureRepo();
+    const report = await runReleaseDoctor({
+      repoRoot: repo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({
+        ok: true,
+        branch: 'dev-rel',
+        dirtyLines: [],
+      }),
+    });
+
+    expect(report.ok).toBe(true);
+    expect(report.failedCount).toBe(0);
+    expect(report.warnedCount).toBe(0);
+    expect(report.passedCount).toBe(5);
+    expect(report.skippedCount).toBe(1);
+    expect(report.checks.map((c) => [c.id, c.status])).toEqual([
+      ['node-runtime', 'passed'],
+      ['manifest-lock-sync', 'passed'],
+      ['installed-toolchain', 'passed'],
+      ['host-env', 'passed'],
+      ['git-worktree', 'passed'],
+      ['smoke-readiness', 'skipped'],
+    ]);
+    expect(report.failureReasons).toEqual([]);
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('fails node-runtime on unsupported Node versions and warns when webstorage opt-out flag is missing on Node >= 22.4', async () => {
+    const repo = createHealthyFixtureRepo();
+
+    const failReport = await runReleaseDoctor({
+      repoRoot: repo,
+      env: {},
+      nodeVersion: '20.11.0',
+      allowedNodeFlags: new Set<string>(),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(failReport.ok).toBe(false);
+    const failNode = failReport.checks.find((c) => c.id === 'node-runtime');
+    expect(failNode?.status).toBe('failed');
+    expect(failNode?.details.join('\n')).toMatch(/20\.11\.0/);
+
+    const warnReport = await runReleaseDoctor({
+      repoRoot: repo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set<string>(),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(warnReport.ok).toBe(true);
+    const warnNode = warnReport.checks.find((c) => c.id === 'node-runtime');
+    expect(warnNode?.status).toBe('warned');
+    expect(warnNode?.details.join('\n')).toMatch(/webstorage/i);
+  });
+
+  it('fails manifest-lock-sync on floating phaser pin, lockfile drift, engines mismatch, or UTF-8 BOM', async () => {
+    const floatingRepo = createHealthyFixtureRepo({ phaserSpec: '^3.90.0' });
+    const floatingReport = await runReleaseDoctor({
+      repoRoot: floatingRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(floatingReport.ok).toBe(false);
+    expect(floatingReport.checks.find((c) => c.id === 'manifest-lock-sync')?.details.join('\n')).toMatch(
+      /exact semver/i,
+    );
+
+    const driftedRepo = createHealthyFixtureRepo({ lockPhaserVersion: '3.89.0' });
+    const driftedReport = await runReleaseDoctor({
+      repoRoot: driftedRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(driftedReport.ok).toBe(false);
+    expect(driftedReport.checks.find((c) => c.id === 'manifest-lock-sync')?.details.join('\n')).toMatch(
+      /node_modules\/phaser/i,
+    );
+
+    const enginesDriftRepo = createHealthyFixtureRepo({ lockEnginesNode: '>=20.0.0' });
+    const enginesDriftReport = await runReleaseDoctor({
+      repoRoot: enginesDriftRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(enginesDriftReport.ok).toBe(false);
+    expect(
+      enginesDriftReport.checks.find((c) => c.id === 'manifest-lock-sync')?.details.join('\n'),
+    ).toMatch(/engines\.node/i);
+
+    const bomRepo = createHealthyFixtureRepo({ includeBomOnPackageJson: true });
+    const bomReport = await runReleaseDoctor({
+      repoRoot: bomRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(bomReport.ok).toBe(false);
+    expect(bomReport.checks.find((c) => c.id === 'manifest-lock-sync')?.details.join('\n')).toMatch(
+      /BOM|JSON/i,
+    );
+  });
+
+  it('fails installed-toolchain on version mismatch or missing required entrypoint', async () => {
+    const mismatchRepo = createHealthyFixtureRepo({ installedPhaserVersion: '3.88.0' });
+    const mismatchReport = await runReleaseDoctor({
+      repoRoot: mismatchRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(mismatchReport.ok).toBe(false);
+    expect(
+      mismatchReport.checks.find((c) => c.id === 'installed-toolchain')?.details.join('\n'),
+    ).toMatch(/phaser.*3\.88\.0.*3\.90\.0/i);
+
+    const missingEntryRepo = createHealthyFixtureRepo({ omitPhaserCore: true });
+    const missingEntryReport = await runReleaseDoctor({
+      repoRoot: missingEntryRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(missingEntryReport.ok).toBe(false);
+    expect(
+      missingEntryReport.checks.find((c) => c.id === 'installed-toolchain')?.details.join('\n'),
+    ).toMatch(/phaser-core\.js/i);
+  });
+
+  it('evaluates host-env failures and warnings accurately', async () => {
+    const repo = createHealthyFixtureRepo();
+
+    const innerFail = await runReleaseDoctor({
+      repoRoot: repo,
+      env: { NIGHTCODEX_PREFLIGHT_INNER: '1' },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(innerFail.ok).toBe(false);
+    expect(innerFail.checks.find((c) => c.id === 'host-env')?.status).toBe('failed');
+    expect(innerFail.checks.find((c) => c.id === 'host-env')?.details.join('\n')).toMatch(
+      /NIGHTCODEX_PREFLIGHT_INNER/,
+    );
+
+    const envWarn = await runReleaseDoctor({
+      repoRoot: repo,
+      env: {
+        npm_config_store_dir: 'D:\\pnpm-store',
+        NODE_OPTIONS: '--experimental-webstorage --max-old-space-size=4096',
+      },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(envWarn.ok).toBe(true);
+    const hostCheck = envWarn.checks.find((c) => c.id === 'host-env');
+    expect(hostCheck?.status).toBe('warned');
+    expect(hostCheck?.details.join('\n')).toMatch(/npm_config_store_dir/);
+    expect(hostCheck?.details.join('\n')).toMatch(/--experimental-webstorage/);
+  });
+
+  it('warns by default on dirty git-worktree and fails when requireCleanGit=true', async () => {
+    const repo = createHealthyFixtureRepo();
+
+    const defaultDirty = await runReleaseDoctor({
+      repoRoot: repo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({
+        ok: true,
+        branch: 'dev-rel',
+        dirtyLines: [' M package.json', '?? scratch.tmp'],
+      }),
+    });
+    expect(defaultDirty.ok).toBe(true);
+    expect(defaultDirty.checks.find((c) => c.id === 'git-worktree')?.status).toBe('warned');
+
+    const strictDirty = await runReleaseDoctor({
+      repoRoot: repo,
+      requireCleanGit: true,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({
+        ok: true,
+        branch: 'dev-rel',
+        dirtyLines: [' M package.json'],
+      }),
+    });
+    expect(strictDirty.ok).toBe(false);
+    expect(strictDirty.checks.find((c) => c.id === 'git-worktree')?.status).toBe('failed');
+
+    const gitErr = await runReleaseDoctor({
+      repoRoot: repo,
+      requireCleanGit: true,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({
+        ok: false,
+        branch: null,
+        dirtyLines: [],
+        error: 'git executable unavailable',
+      }),
+    });
+    expect(gitErr.ok).toBe(false);
+    expect(gitErr.checks.find((c) => c.id === 'git-worktree')?.status).toBe('failed');
+  });
+
+  it('verifies smoke-readiness Chrome regular file and real loopback port bindability (free vs occupied)', async () => {
+    const repo = createHealthyFixtureRepo();
+    const fakeChrome = path.join(makeTempDir('nc-doctor-chrome-'), 'chrome.exe');
+    fs.writeFileSync(fakeChrome, 'MZ-fake-chrome-binary', { mode: 0o755 });
+
+    // Hold a live ephemeral loopback server to test occupied-port detection
+    const server = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server.address();
+    if (addr === null || typeof addr === 'string') {
+      server.close();
+      throw new Error('Expected TCP address info');
+    }
+    const occupiedPort = addr.port;
+
+    try {
+      const busyReport = await runReleaseDoctor({
+        repoRoot: repo,
+        checkSmoke: true,
+        smokePort: occupiedPort,
+        chromePath: fakeChrome,
+        env: {},
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+      });
+      expect(busyReport.ok).toBe(false);
+      const busyCheck = busyReport.checks.find((c) => c.id === 'smoke-readiness');
+      expect(busyCheck?.status).toBe('failed');
+      expect(busyCheck?.details.join('\n')).toMatch(/in use|EADDRINUSE|unavailable/i);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    const freeReport = await runReleaseDoctor({
+      repoRoot: repo,
+      checkSmoke: true,
+      smokePort: occupiedPort,
+      chromePath: fakeChrome,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(freeReport.ok).toBe(true);
+    expect(freeReport.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('passed');
+
+    const missingChromeReport = await runReleaseDoctor({
+      repoRoot: repo,
+      checkSmoke: true,
+      smokePort: occupiedPort,
+      chromePath: path.join(path.dirname(fakeChrome), 'does-not-exist-chrome.exe'),
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(missingChromeReport.ok).toBe(false);
+    expect(
+      missingChromeReport.checks.find((c) => c.id === 'smoke-readiness')?.details.join('\n'),
+    ).toMatch(/Chrome/i);
+  });
+});
+
+describe('runReleaseDoctor security, snapshot, and AbortSignal hardening', () => {
+  it('rejects non-plain options, non-boolean flags, invalid ports, fs-root repoRoot, and pre-aborted AbortSignal', async () => {
+    await expect(runReleaseDoctor('bad' as unknown as Record<string, unknown>)).rejects.toThrow(
+      /expected plain object/i,
+    );
+    await expect(
+      runReleaseDoctor({ requireCleanGit: 'true' as unknown as boolean }),
+    ).rejects.toThrow(/Invalid requireCleanGit/i);
+    await expect(runReleaseDoctor({ checkSmoke: 1 as unknown as boolean })).rejects.toThrow(
+      /Invalid checkSmoke/i,
+    );
+    await expect(runReleaseDoctor({ checkSmoke: true, smokePort: 80 })).rejects.toThrow(
+      /Invalid smokePort/i,
+    );
+    await expect(
+      runReleaseDoctor({ repoRoot: path.parse(REPO_ROOT).root }),
+    ).rejects.toThrow(/filesystem root/i);
+
+    const ac = new AbortController();
+    ac.abort();
+    await expect(runReleaseDoctor({ signal: ac.signal })).rejects.toThrow(/aborted/i);
+    await expect(
+      runReleaseDoctor({ signal: { aborted: false } as unknown as AbortSignal }),
+    ).rejects.toThrow(/Invalid signal.*expected AbortSignal/i);
+
+    // SemVer prereleases & leading zeros must be rejected against stable ranges
+    expect(satisfiesNodeEngineRange('22.18.0-rc.1', '^22.18.0 || ^24.0.0 || >=26.0.0')).toBe(false);
+    expect(satisfiesNodeEngineRange('26.0.0-alpha.1', '^22.18.0 || ^24.0.0 || >=26.0.0')).toBe(false);
+    expect(satisfiesNodeEngineRange('026.0.0', '>=26.0.0')).toBe(false);
+  });
+
+  it('validates CHROME_PATH env fallback and rejects control characters before trimming', async () => {
+    const repo = createHealthyFixtureRepo();
+    const fakeChrome = path.join(makeTempDir('nc-doctor-env-chrome-'), 'chrome.exe');
+    fs.writeFileSync(fakeChrome, 'fake-chrome-binary', 'utf8');
+
+    const okReport = await runReleaseDoctor({
+      repoRoot: repo,
+      checkSmoke: true,
+      env: { CHROME_PATH: fakeChrome },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(okReport.ok).toBe(true);
+    expect(okReport.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('passed');
+
+    const badCtrlReport = await runReleaseDoctor({
+      repoRoot: repo,
+      checkSmoke: true,
+      env: { CHROME_PATH: `\n${fakeChrome}` },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(badCtrlReport.ok).toBe(false);
+    const smokeCheck = badCtrlReport.checks.find((c) => c.id === 'smoke-readiness');
+    expect(smokeCheck?.status).toBe('failed');
+    expect(smokeCheck?.details.join('\n')).toMatch(/control characters/i);
+    expect(smokeCheck?.remediation.length).toBeGreaterThan(0);
+  });
+
+  it('snapshots options once (flipping getters cannot downgrade requireCleanGit/checkSmoke or throw TypeError)', async () => {
+    const repo = createHealthyFixtureRepo();
+    let reads = 0;
+    const hostileOptions = {};
+    Object.defineProperty(hostileOptions, 'repoRoot', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return reads === 1 ? repo : 42;
+      },
+    });
+    let cleanReads = 0;
+    Object.defineProperty(hostileOptions, 'requireCleanGit', {
+      enumerable: true,
+      get() {
+        cleanReads += 1;
+        return cleanReads === 1 ? true : false;
+      },
+    });
+    Object.defineProperty(hostileOptions, 'env', {
+      enumerable: true,
+      value: {},
+    });
+    Object.defineProperty(hostileOptions, 'nodeVersion', {
+      enumerable: true,
+      value: '26.13.1',
+    });
+    Object.defineProperty(hostileOptions, 'allowedNodeFlags', {
+      enumerable: true,
+      value: new Set(['--no-experimental-webstorage']),
+    });
+    Object.defineProperty(hostileOptions, 'runGitStatus', {
+      enumerable: true,
+      value: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [' M dirty.ts'] }),
+    });
+
+    const report = await runReleaseDoctor(hostileOptions);
+    expect(reads).toBe(1);
+    expect(cleanReads).toBe(1);
+    expect(report.requireCleanGit).toBe(true);
+    expect(report.ok).toBe(false);
+    expect(report.checks.find((c) => c.id === 'git-worktree')?.status).toBe('failed');
+  });
+
+  it('rejects symlink/junction on repoRoot (leaf & ancestor) and chromePath (works on non-admin Windows too)', async () => {
+    const parent = makeTempDir('nc-doctor-junc-root-');
+    const nestedReal = path.join(parent, 'real-parent');
+    fs.mkdirSync(nestedReal, { recursive: true });
+    const repo = createHealthyFixtureRepo();
+    const linkParent = makeTempDir('nc-doctor-junc-');
+    const junctionRepo = path.join(linkParent, 'linked-repo');
+    fs.symlinkSync(repo, junctionRepo, process.platform === 'win32' ? 'junction' : 'dir');
+
+    // Direct symlink/junction leaf on repoRoot fails upfront before running any checks.
+    await expect(
+      runReleaseDoctor({
+        repoRoot: junctionRepo,
+        env: {},
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+      }),
+    ).rejects.toThrow(/must be a regular non-symlink directory/i);
+
+    // Symlink/junction ancestor above repoRoot also fails upfront via findForbiddenSymlinkAncestor.
+    const nestedChildRepo = path.join(nestedReal, 'repo');
+    fs.mkdirSync(nestedChildRepo, { recursive: true });
+    const junctionParent = path.join(linkParent, 'linked-parent');
+    fs.symlinkSync(nestedReal, junctionParent, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(
+      runReleaseDoctor({
+        repoRoot: path.join(junctionParent, 'repo'),
+        env: {},
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+      }),
+    ).rejects.toThrow(/traverses forbidden symbolic link\/junction ancestor/i);
+
+    const realChromeDir = makeTempDir('nc-doctor-chrome-real-');
+    fs.writeFileSync(path.join(realChromeDir, 'chrome.exe'), 'fake-chrome', 'utf8');
+    const junctionChromeDir = path.join(linkParent, 'linked-chrome');
+    fs.symlinkSync(realChromeDir, junctionChromeDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const chromeReport = await runReleaseDoctor({
+      repoRoot: repo,
+      checkSmoke: true,
+      chromePath: path.join(junctionChromeDir, 'chrome.exe'),
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(chromeReport.ok).toBe(false);
+    expect(
+      chromeReport.checks.find((c) => c.id === 'smoke-readiness')?.details.join('\n'),
+    ).toMatch(/symbolic link|junction/i);
+  });
+});
+
+describe('formatDoctorUsage, formatDoctorHumanReport & formatDoctorMarkdownReport', () => {
+  it('renders complete usage, human text, and injection-safe GFM markdown (omitting host paths by default)', async () => {
+    const usage = formatDoctorUsage();
+    for (const token of [
+      'tools/release/doctor.ts',
+      '--require-clean-git',
+      '--check-smoke',
+      '--smoke-port',
+      '--chrome-path',
+      '--format',
+      '--json',
+      '--help',
+    ]) {
+      expect(usage).toContain(token);
+    }
+
+    const synthetic: ReleaseDoctorReport = {
+      ok: false,
+      repoRoot: 'C:\\secret-host\\nightcodex-rel',
+      nodeVersion: '26.13.1',
+      platform: 'win32',
+      requireCleanGit: true,
+      checkSmoke: true,
+      smokePort: 16780,
+      chromePath: 'C:\\secret-host\\chrome.exe',
+      wallDurationMs: 42.5,
+      passedCount: 4,
+      warnedCount: 1,
+      failedCount: 1,
+      skippedCount: 0,
+      checks: [
+        {
+          id: 'host-env',
+          label: 'Host environment hygiene',
+          status: 'warned',
+          ok: true,
+          durationMs: 1.2,
+          summary: 'WARN | <script>alert(1)</script> \u202e `code`',
+          details: ['env `npm_config_store_dir` | \\\\|'],
+          remediation: ['Unset `npm_config_store_dir`'],
+        },
+        {
+          id: 'git-worktree',
+          label: 'Git working tree cleanliness',
+          status: 'failed',
+          ok: false,
+          durationMs: 12.3,
+          summary: 'FAIL (1 dirty entry)',
+          details: ['M package.json'],
+          remediation: ['Commit or stash local changes'],
+        },
+      ],
+      failureReasons: ['[git-worktree] FAIL (1 dirty entry)'],
+      warnings: ['[host-env] WARN'],
+    };
+
+    const human = formatDoctorHumanReport(synthetic);
+    expect(human).toContain('Nightcodex Release Doctor — FAIL');
+    expect(human).toContain('[WARN]');
+    expect(human).toContain('[FAIL]');
+    expect(human).toContain('C:\\secret-host\\nightcodex-rel');
+
+    const mdDefault = formatDoctorMarkdownReport(synthetic);
+    expect(mdDefault).not.toContain('\r');
+    expect(mdDefault).toContain('# Nightcodex Release Doctor — FAIL');
+    expect(mdDefault).not.toContain('secret-host');
+    expect(mdDefault).not.toContain('<script>');
+    expect(mdDefault).not.toContain('\u202e');
+    expect(mdDefault).toContain('&lt;script&gt;');
+
+    const mdWithPaths = formatDoctorMarkdownReport(synthetic, { includePaths: true });
+    expect(mdWithPaths).toContain('secret-host');
+  });
+
+  it('guards formatDoctorMarkdownReport against hostile inputs, non-boolean ok, and 500k-backslash ReDoS', () => {
+    expect(() =>
+      formatDoctorMarkdownReport(null as unknown as ReleaseDoctorReport),
+    ).toThrow(/expected plain object/i);
+
+    const nullToString = Object.create(null) as Record<string, unknown>;
+    nullToString['toString'] = null;
+    expect(() =>
+      formatDoctorMarkdownReport({
+        ok: 'yes' as unknown as boolean,
+      } as unknown as ReleaseDoctorReport),
+    ).toThrow(/expected boolean/i);
+    expect(() =>
+      formatDoctorMarkdownReport({
+        ok: nullToString as unknown as boolean,
+      } as unknown as ReleaseDoctorReport),
+    ).toThrow(/expected boolean/i);
+    expect(() => {
+      try {
+        formatDoctorHumanReport({ ok: nullToString as unknown as boolean } as unknown as ReleaseDoctorReport);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/expected boolean/i);
+
+    const hugeBackslashes = `${'\\'.repeat(250_000)}|end`;
+    const bigReport: ReleaseDoctorReport = {
+      ok: true,
+      repoRoot: REPO_ROOT,
+      nodeVersion: '26.13.1',
+      platform: process.platform,
+      requireCleanGit: false,
+      checkSmoke: false,
+      smokePort: null,
+      chromePath: null,
+      wallDurationMs: 5,
+      passedCount: 1,
+      warnedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      checks: [
+        {
+          id: hugeBackslashes as unknown as ReleaseDoctorReport['checks'][number]['id'],
+          label: 'Node runtime',
+          status: 'passed',
+          ok: true,
+          durationMs: 1,
+          summary: hugeBackslashes,
+          details: [],
+          remediation: [],
+        },
+      ],
+      failureReasons: [],
+      warnings: [],
+    };
+    const t0 = performance.now();
+    const rendered = formatDoctorMarkdownReport(bigReport);
+    const elapsedMs = performance.now() - t0;
+    expect(rendered).toContain('\\|end');
+    expect(elapsedMs).toBeLessThan(350);
+  });
+});
+
+describe('live repository & CLI smoke', () => {
+  it('runs cleanly against the live Nightcodex repository in <2s via both API and CLI (--help, text, --json, --format markdown, value-aware errors & NIGHTCODEX_PREFLIGHT_INNER)', async () => {
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv['NIGHTCODEX_PREFLIGHT_INNER'];
+
+    const report = await runReleaseDoctor({ repoRoot: REPO_ROOT, env: cleanEnv });
+    expect(report.ok).toBe(true);
+    expect(report.checks.map((c) => c.id)).toEqual([
+      'node-runtime',
+      'manifest-lock-sync',
+      'installed-toolchain',
+      'host-env',
+      'git-worktree',
+      'smoke-readiness',
+    ]);
+    expect(report.checks.find((c) => c.id === 'node-runtime')?.status).toBe('passed');
+    expect(report.checks.find((c) => c.id === 'manifest-lock-sync')?.status).toBe('passed');
+    expect(report.checks.find((c) => c.id === 'installed-toolchain')?.status).toBe('passed');
+    expect(report.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('skipped');
+
+    const helpCli = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/doctor.ts', '--help'],
+      { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    expect(helpCli.status).toBe(0);
+    expect(helpCli.stdout).toContain('tools/release/doctor.ts');
+
+    const textCli = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/doctor.ts'],
+      { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    expect(textCli.status).toBe(0);
+    expect(textCli.stdout).toContain('Nightcodex Release Doctor — PASS');
+
+    const jsonCli = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/doctor.ts', '--json'],
+      { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    expect(jsonCli.status).toBe(0);
+    const parsed = JSON.parse(jsonCli.stdout) as ReleaseDoctorReport;
+    expect(parsed.ok).toBe(true);
+    expect(parsed.checks).toHaveLength(6);
+
+    const mdCli = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/doctor.ts', '--format', 'markdown'],
+      { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    expect(mdCli.status).toBe(0);
+    expect(mdCli.stdout).toContain('# Nightcodex Release Doctor — PASS');
+
+    const errJsonCli = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/doctor.ts', '--unknown', '--json'],
+      { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    expect(errJsonCli.status).toBe(1);
+    const errPayload = JSON.parse(errJsonCli.stdout) as { ok: boolean; error: string };
+    expect(errPayload.ok).toBe(false);
+    expect(errPayload.error).toMatch(/Unknown CLI flag/i);
+
+    const valueAwareCli = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/doctor.ts', '--check-smoke', '--chrome-path', '--json'],
+      { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    expect(valueAwareCli.status).toBe(1);
+    expect(valueAwareCli.stdout.trim()).toBe('');
+    expect(valueAwareCli.stderr).toMatch(/Error:/);
+
+    const innerFailCli = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/doctor.ts', '--json'],
+      {
+        cwd: REPO_ROOT,
+        env: { ...cleanEnv, NIGHTCODEX_PREFLIGHT_INNER: '1' },
+        encoding: 'utf8',
+        windowsHide: true,
+      },
+    );
+    expect(innerFailCli.status).toBe(1);
+    const innerParsed = JSON.parse(innerFailCli.stdout) as ReleaseDoctorReport;
+    expect(innerParsed.ok).toBe(false);
+    expect(innerParsed.checks.find((c) => c.id === 'host-env')?.status).toBe('failed');
+  });
+});

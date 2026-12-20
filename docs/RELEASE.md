@@ -16,6 +16,11 @@
 | **工作区状态** | 发布分支（或发布标签）`git status --porcelain` 为空，无未提交改动与越界文件 | `git status --short` |
 | **原创性与架构红线** | 全仓与 `dist/` 原创性红线 0 命中；`src/sim/**` 外严禁深层导入 `src/sim/<non-index>` | `npm run verify:release` |
 
+> 推荐在正式切包前先运行只读体检命令自动核查上述前 4 项及可选 Chrome/端口就绪度（`<300 ms`，零写入副作用）：
+> ```bash
+> npm run doctor:release -- --require-clean-git --check-smoke --smoke-port 16796
+> ```
+
 ---
 
 ## 2. 一键端到端发版与分步流水线（SOP）

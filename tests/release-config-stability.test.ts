@@ -402,6 +402,7 @@ describe('Package manifest and lockfile invariants', () => {
       'release:cut',
       'verify:receipt',
       'bundle:release',
+      'doctor:release',
       'preview',
       'typecheck',
       'test',
@@ -433,6 +434,8 @@ describe('Package manifest and lockfile invariants', () => {
     expect(packageJson.scripts['verify:receipt']).toContain('tools/release/verify-receipt.ts');
     expect(packageJson.scripts['bundle:release']).toContain('tools/balance/ts-loader.mjs');
     expect(packageJson.scripts['bundle:release']).toContain('tools/release/bundle.ts');
+    expect(packageJson.scripts['doctor:release']).toContain('tools/balance/ts-loader.mjs');
+    expect(packageJson.scripts['doctor:release']).toContain('tools/release/doctor.ts');
     expect(packageJson.scripts['test']).toContain('--maxWorkers=2');
     expect(packageJson.scripts['test:watch']).toContain('--maxWorkers=2');
     expect(packageJson.scripts['parity:strict']).toContain('--strict');

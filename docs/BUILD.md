@@ -201,6 +201,30 @@ npm run verify:receipt -- .vite/release/handoff-v0.1.0/receipt.json --bundle-dir
 - **原子提交与提交前双路自验真**：全部文件先写入同父目录临时暂存目录，并在最终 `rename` 前同时通过 `verifyReleaseReceipt --bundle-dir <staged>` 与 `verifySha256SumsManifest(<staged>)` 双重自验；支持 `--force` 备份交换覆盖与失败自动回滚（保留原始目标目录完整无损）；
 - **跨平台只读离线验真模式（`--verify <bundle-dir>`）**：单命令无外部依赖校验任意迁移后的交接目录（不受 `assertSafeOutDir` 仓库/临时目录限制，拒绝符号链接及非法祖先），串联 `SHA256SUMS` 流式复核、`verifyReleaseReceipt --bundle-dir` 密码学/预算/截图全检与精确文件/目录清单交叉对账，支持 `--require-full`/`--require-smoke`/`--require-screenshots`/`--json`。
 
+### 5.5 发布环境与就绪度只读体检（`doctor:release`）
+
+`npm run doctor:release`（入口 `tools/release/doctor.ts`）是 `<300 ms`、严格只读、零副作用的发版前置诊断器，自动化核查 `docs/RELEASE.md` §1 全部宿主机前置条件，避免执行耗时 12–15 分钟的 `verify:release` / `release:cut --smoke` 后才在环境配置或端口冲突处失败：
+
+```bash
+# 1. 标准只读环境体检（Node engines、lockfile 同步、已装工具链与 rolldown AST、宿主机 env、git 工作区）
+npm run doctor:release
+
+# 2. 发版前严格模式：要求干净 git 工作区 + 校验 Chrome 二进制与回环端口 16796 可绑定性
+npm run doctor:release -- --require-clean-git --check-smoke --smoke-port 16796
+
+# 3. 机器可读 JSON 或 GFM Markdown 报告（支持 CI 摘要与排错粘贴）
+npm run doctor:release -- --json
+npm run doctor:release -- --format markdown
+```
+
+6 项只读检查契约：
+- **`node-runtime`**：零外部依赖解析 `package.json#engines.node`（严格拒绝预发布与前导零漂移）并核查 Node `>= 22.4` 的 `--no-experimental-webstorage` 支持标志；
+- **`manifest-lock-sync`**：有界读取 `package.json`（`<= 1 MiB`）与 `package-lock.json`（`<= 16 MiB`），核对 `name`/`version`/`engines.node`/`dependencies`/`devDependencies`、`phaser` 精确 `^\d+\.\d+\.\d+$` 版本锁与 `packages['node_modules/phaser']` 一致性；
+- **`installed-toolchain`**：核查 `node_modules/{phaser,vite,vitest,typescript}` 已装版本与 `package-lock.json` 对齐、核心常规非空入口文件存在且 `rolldown/experimental` 可加载并导出 `parseSync`；
+- **`host-env`**：当检测到递归保护变量 `NIGHTCODEX_PREFLIGHT_INNER=1|true` 时直接标 `failed`，当存在 `npm_config_store_dir` 或 `NODE_OPTIONS` 强制启用 `--experimental-webstorage` 时给出 `warned` 及清除建议；
+- **`git-worktree`**：使用 `--no-optional-locks` 只读异步检查工作区（5 秒超时、支持 `AbortSignal` 强杀），默认脏工作区报 `warned`，传入 `--require-clean-git` 时报 `failed`；
+- **`smoke-readiness`**（默认 `skipped`，仅在 `--check-smoke` 时启用）：检查 `--chrome-path` / `CHROME_PATH` / 平台默认路径为常规可执行文件（绝不启动 Chrome），并在 `127.0.0.1:<smokePort>`（默认 `16780`）上执行瞬态 `net.createServer()` 绑定后立即释放探测端口占用。
+
 ---
 
 ## 6. 完整提交前门禁命令表
@@ -212,13 +236,14 @@ npm run verify:receipt -- .vite/release/handoff-v0.1.0/receipt.json --bundle-dir
 | **逐帧锁步校验** | `npm run parity:strict` | 退出码 `0`（单模拟器全帧锁步 + 7/7 ZERO-DIFF） |
 | **可复现发布构建** | `npm run build:release -- --verify-reproducible` | 退出码 `0`（产物完整性全通 + 体积预算全通 + 两次干净重建 100% 字节一致） |
 | **生产包真机冒烟** | `npm run smoke:preview -- --port 16794`（或离线归档模式 `--archive <file.tar.gz> [--sha256-file <path>]`） | 退出码 `0`（根路径/子路径/dev 三路终局哈希与 DOM 摘要一致、零错误、`handle.destroy()` 零残留；归档模式同时完成单次验包、隔离解压与临时目录自动清理） |
-| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/release-preflight.test.ts`、`tests/release-pack.test.ts`、`tests/release-diff.test.ts`、`tests/release-cut.test.ts`、`tests/release-verify-receipt.test.ts`、`tests/release-bundle.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
+| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/release-preflight.test.ts`、`tests/release-pack.test.ts`、`tests/release-diff.test.ts`、`tests/release-cut.test.ts`、`tests/release-verify-receipt.test.ts`、`tests/release-bundle.test.ts`、`tests/release-doctor.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
 | **一键发版预检闸门** | `npm run verify:release`（或快速档 `-- --fast` / `-- --json`） | 退出码 `0`（串联类型检查、内容库校验、严苛锁步、双次可复现构建与预算、全仓+`dist/` 原创性红线、`src/sim` 导入纯净度、`tools/release` 类型卫生、`dist/` 离线零外部 URL 扫描及单测） |
 | **离线静态归档与验包** | `npm run pack:release` 与 `npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz` | 退出码 `0`（纯 Node 内置零新依赖生成字节确定性 POSIX USTAR `.tar.gz` + `.sha256`，并通过归档头/清单/预算/外链全量校验；完整发版与回滚 SOP 见 `docs/RELEASE.md`） |
 | **跨版本体积与预算对比** | `npm run diff:release -- --base <prev.tar.gz\|manifest\|dist\|handoff-dir> --head dist --fail-on-budget --max-js-raw-delta-kb 20 [--format human\|json\|markdown]` | 退出码 `0`（支持 `build-manifest.json` / `dist/` / `.tar.gz` / 便携交接目录 `receipt.json` 四源交叉验证；目录自动严格零歧义识别并触发离线验真，输出逐分块 raw/gzip9 增量与预算余量，并可选启用回归阈值门禁、`--format markdown` GFM PR 报告与 `--json`） |
 | **一键端到端发版切片** | `npm run release:cut`（支持 `--fast`、`--diff-base`、`--smoke`、`--smoke-screenshots-dir`、`--report-out`、`--verify-receipt`、`--bundle-out`、`--bundle-force`、`--json`） | 退出码 `0`（单命令 fail-fast 串联 `preflight -> pack -> verify-archive -> [diff] -> [smoke]`，可选原子落盘 `ReleaseCutReport` JSON 回执、归档本体真机 3 帧截图、落盘后 `--verify-receipt` 离线闭环自验真与 `--bundle-out` 一键原子产出便携交接目录；详见 `docs/RELEASE.md`） |
 | **离线回执与交付包验真** | `npm run verify:receipt -- <receipt.json> [--bundle-dir <dir>] [--require-full] [--require-smoke] [--require-screenshots]` | 退出码 `0`（`<200 ms` 零外部依赖离线复核回执、`.tar.gz`/`.sha256` 密码学完整性、体积预算与可选 3 帧 PNG 实测截图） |
 | **便携离线交接目录组装与验真** | `npm run bundle:release -- <receipt.json> --out-dir <dir> [--force] [--json]` 与 `npm run bundle:release -- --verify <bundle-dir> [--require-full] [--require-smoke] [--require-screenshots] [--json]` | 退出码 `0`（原子产出含归档、`.sha256`、`receipt.json`、可选 `screens/*.png`、确定性 `RELEASE_NOTES.md` 与 `SHA256SUMS` 的自包含交接包并通过双路自验真；`--verify` 支持跨平台单命令离线复核任意迁移交接目录） |
+| **发布环境只读前置体检** | `npm run doctor:release -- [--require-clean-git] [--check-smoke] [--smoke-port <port>] [--chrome-path <path>] [--format text\|markdown\|--json]` | 退出码 `0`（`<300 ms` 零副作用自动校验 Node 引擎、lockfile 同步、已装工具链与 `rolldown` AST、宿主机环境变量、`git` 工作区状态及可选 Chrome/回环端口就绪度） |
 
 ---
 
