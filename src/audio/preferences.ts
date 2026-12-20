@@ -38,23 +38,54 @@ export const DEFAULT_AUDIO_PREFERENCES: AudioPreferences = Object.freeze({
   ambienceVolume: 1,
 });
 
+function createFrozenDefaultAudioPreferences(): AudioPreferences {
+  return Object.freeze({
+    muted: DEFAULT_AUDIO_PREFERENCES.muted,
+    masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
+    sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+    ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+  });
+}
+
 function hasOwn(target: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(target, key);
+  try {
+    return Object.prototype.hasOwnProperty.call(target, key);
+  } catch {
+    return false;
+  }
 }
 
 function readOwnField(target: object, key: string): unknown {
-  if (!hasOwn(target, key)) {
+  try {
+    if (!hasOwn(target, key)) {
+      return undefined;
+    }
+    return (target as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function readOwnFieldStrict(target: object, key: string): unknown {
+  if (!Object.prototype.hasOwnProperty.call(target, key)) {
     return undefined;
   }
   return (target as Record<string, unknown>)[key];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -136,13 +167,17 @@ function resolveStorageForWrite(
 export function normalizeAudioPreferences(
   input?: Partial<AudioPreferences> | null,
 ): AudioPreferences {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    return Object.freeze({
-      muted: DEFAULT_AUDIO_PREFERENCES.muted,
-      masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
-      sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
-      ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
-    });
+  if (typeof input !== 'object' || input === null) {
+    return createFrozenDefaultAudioPreferences();
+  }
+  let isArr = false;
+  try {
+    isArr = Array.isArray(input);
+  } catch {
+    return createFrozenDefaultAudioPreferences();
+  }
+  if (isArr) {
+    return createFrozenDefaultAudioPreferences();
   }
 
   const rawMuted = readOwnField(input, 'muted');
@@ -253,10 +288,10 @@ export function saveStoredAudioPreferences(
       DEFAULT_AUDIO_PREFERENCES;
     let normalized: AudioPreferences;
     if (typeof prefs === 'object' && prefs !== null && !Array.isArray(prefs)) {
-      const rawMuted = readOwnField(prefs, 'muted');
-      const rawMaster = readOwnField(prefs, 'masterVolume');
-      const rawSfx = readOwnField(prefs, 'sfxVolume');
-      const rawAmbience = readOwnField(prefs, 'ambienceVolume');
+      const rawMuted = readOwnFieldStrict(prefs, 'muted');
+      const rawMaster = readOwnFieldStrict(prefs, 'masterVolume');
+      const rawSfx = readOwnFieldStrict(prefs, 'sfxVolume');
+      const rawAmbience = readOwnFieldStrict(prefs, 'ambienceVolume');
       normalized = Object.freeze({
         muted: typeof rawMuted === 'boolean' ? rawMuted : base.muted,
         masterVolume: normalizeUnitVolume(rawMaster, base.masterVolume),

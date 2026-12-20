@@ -47,10 +47,57 @@ const CARD_REVEAL_INITIAL_DELAY_MS = 160;
 const CARD_REVEAL_STEP_MS = 260;
 const UNLOCK_BANNER_POST_FLIP_DELAY_MS = 180;
 
+const MAX_SETTLEMENT_NEWLY_BOUND_BEASTS = 64;
+const MAX_SETTLEMENT_NEWLY_BOUND_SPECIES = 64;
+const MAX_SETTLEMENT_CARRYOVER_BULLETS = 32;
+const MAX_SETTLEMENT_UNLOCK_NOTICE_TITLES = 32;
+
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
 const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const rawLen = arr.length;
+    return typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(cap, Math.floor(rawLen))
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeHasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
 
 interface FocusableLike {
   focus?: (options?: FocusOptions) => void;
@@ -1235,7 +1282,7 @@ export function mountSettlementOverlay(
       return;
     }
     const wasOpen = openState;
-    if (settlement == null || typeof settlement !== 'object' || Array.isArray(settlement)) {
+    if (!isSafeRecord(settlement)) {
       if (
         !wasOpen &&
         lastRenderSignature === null &&
@@ -1283,161 +1330,226 @@ export function mountSettlementOverlay(
     // backdrop.hidden toggle so defeat/victory mount never triggers Write -> Sync-Read FSL.
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
 
-    const safeCodex =
-      codex != null && typeof codex === 'object' && !Array.isArray(codex) ? codex : null;
-    const isVictory = settlement.outcome === 'victory';
-    const floorReached = safeInt(settlement.floorReached, 1);
-    const maxFloor = safeInt(settlement.maxFloor ?? 5, floorReached);
-    const turns = safeInt(settlement.turnsElapsed, 0);
-    const battlesWon = safeInt(settlement.battlesWon ?? 0, 0);
-    const pactsSucc = safeInt(settlement.pactsSucceeded ?? 0, 0);
-    const pactsAtt = safeInt(settlement.pactsAttempted ?? 0, 0);
-    const relics = safeInt(settlement.relicsCollected, 0);
-
-    const boundCount = safeInt(settlement.codexBoundCount ?? safeCodex?.boundSpeciesCount ?? 0, 0);
-    const totalSpecies = Math.max(
-      1,
-      safeInt(settlement.codexTotalSpecies ?? safeCodex?.totalSpecies ?? 1, 1),
-    );
-    const hasExplicitDiscovered =
-      settlement.codexDiscoveredCount !== undefined &&
-      Number.isFinite(settlement.codexDiscoveredCount);
-    const discoveredCount = hasExplicitDiscovered
-      ? Math.max(boundCount, safeInt(settlement.codexDiscoveredCount!, boundCount))
-      : Math.max(boundCount, safeInt(safeCodex?.discoveredCount ?? boundCount, boundCount));
-    const missingCount = Math.max(0, totalSpecies - boundCount);
-    const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-    const rawBonusPct = settlement.nextRunBonusPct ?? safeCodex?.globalBonusPct ?? 0;
-    const safeBonusPct =
-      typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct) && rawBonusPct > 0
-        ? Math.round(rawBonusPct * 10) / 10
-        : 0;
-    const formattedBonusPct = Number.isInteger(safeBonusPct)
-      ? String(safeBonusPct)
-      : safeBonusPct.toFixed(1).replace(/\.0$/, '');
-    const deathCause =
-      typeof settlement.deathCauseName === 'string' ? settlement.deathCauseName.trim() : '';
-    const richBeasts: Array<{
-      readonly speciesId: string;
-      readonly name: string;
-      readonly clan: ClanId | null;
-      readonly element: ElementId | null;
-    }> = [];
-    if (Array.isArray(settlement.newlyBoundBeasts)) {
-      for (let i = 0; i < settlement.newlyBoundBeasts.length; i += 1) {
-        const beast = settlement.newlyBoundBeasts[i];
-        if (beast == null || typeof beast !== 'object' || typeof beast.name !== 'string') {
-          continue;
-        }
-        const trimmedName = beast.name.trim();
-        if (trimmedName.length === 0) {
-          continue;
-        }
-        const safeSpeciesId = typeof beast.speciesId === 'string' ? beast.speciesId.trim() : '';
-        richBeasts.push({
-          speciesId: safeSpeciesId,
-          name: trimmedName,
-          clan: resolveSafeClanId(beast.clan),
-          element: resolveSafeElementId(beast.element),
-        });
-      }
-    }
-    const fallbackNames = (
-      Array.isArray(settlement.newlyBoundSpecies) ? settlement.newlyBoundSpecies : []
-    )
-      .filter((name): name is string => typeof name === 'string')
-      .map((name) => name.trim())
-      .filter((name) => name.length > 0);
-    const hintText =
-      typeof settlement.nextTargetHint === 'string'
-        ? settlement.nextTargetHint.trim()
-        : typeof safeCodex?.nextTarget?.summary === 'string'
-          ? safeCodex.nextTarget.summary.trim()
-          : '';
-    const postmortemText =
-      !isVictory && typeof settlement.defeatPostmortem === 'string'
-        ? settlement.defeatPostmortem.trim()
-        : '';
-    const reducedMotion = Boolean(options?.reducedMotion);
-    const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
-    const baseCampDisabled = isPreview || !hasBaseCamp;
-    const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
-    const codexHidden = handlers?.onOpenCodex === undefined;
-    const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
-    const prevBoundCount = safeInt(
-      settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
-      0,
-    );
-    const totalCodexDelta = Math.max(0, boundCount - prevBoundCount);
-    const rawStarterGap = Math.max(0, totalCodexDelta - newlyBoundCount);
-    const starterNewlyBound = hasExplicitDiscovered && rawStarterGap <= 3 ? rawStarterGap : 0;
-    const starterSuffix =
-      starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
-    const bonusLabel =
-      (typeof settlement.nextRunBonusLabel === 'string'
-        ? settlement.nextRunBonusLabel.trim()
-        : '') || (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
-    const deltaLabel =
-      typeof settlement.runBonusDeltaLabel === 'string'
-        ? settlement.runBonusDeltaLabel.trim()
-        : '';
-    const milestoneLabel =
-      typeof settlement.nextMilestoneLabel === 'string'
-        ? settlement.nextMilestoneLabel.trim()
-        : '';
-    const carryoverLines = (
-      Array.isArray(settlement.carryoverBullets) ? settlement.carryoverBullets : []
-    )
-      .filter((line): line is string => typeof line === 'string')
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0)
-      .slice(0, 3);
-
-    const unlockTitles = (
-      Array.isArray(options?.unlockNoticeTitles) ? options.unlockNoticeTitles : []
-    )
-      .filter((t): t is string => typeof t === 'string')
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
-    let boundSignature =
-      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
-      `${SIG_GROUP}${unlockTitles.length}`;
-    for (let i = 0; i < unlockTitles.length; i += 1) {
-      boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
-    }
-    boundSignature += `${SIG_GROUP}${richBeasts.length}`;
-    for (let i = 0; i < richBeasts.length; i += 1) {
-      const b = richBeasts[i]!;
-      boundSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan ?? ''}${SIG_FIELD}${b.element ?? ''}`;
-    }
-    boundSignature += `${SIG_GROUP}${fallbackNames.length}`;
-    for (let i = 0; i < fallbackNames.length; i += 1) {
-      boundSignature += `${SIG_FIELD}${fallbackNames[i]!}`;
-    }
-
-    let signature =
-      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
-      `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
-      `${SIG_FIELD}${boundCount}${SIG_FIELD}${prevBoundCount}${SIG_FIELD}${hasExplicitDiscovered ? discoveredCount : ''}${SIG_FIELD}${totalSpecies}` +
-      `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
-      `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}${SIG_FIELD}${postmortemText}` +
-      `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
-      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
-      `${SIG_GROUP}${carryoverLines.length}`;
-    for (let i = 0; i < carryoverLines.length; i += 1) {
-      signature += `${SIG_FIELD}${carryoverLines[i]!}`;
-    }
-    signature += `${SIG_GROUP}${boundSignature}`;
-
-    if (wasOpen && signature === lastRenderSignature) {
-      if (backdrop.hidden) {
-        backdrop.hidden = false;
-      }
-      openState = true;
-      return;
-    }
+    let signature = '';
+    let deferInitialFocus = false;
 
     try {
+      const safeCodex = isSafeRecord(codex) ? (codex as unknown as CodexView) : null;
+      const safeOptions = isSafeRecord(options)
+        ? (options as unknown as SettlementOverlayUpdateOptions)
+        : null;
+      const isVictory = settlement.outcome === 'victory';
+      const floorReached = safeInt(settlement.floorReached, 1);
+      const maxFloor = safeInt(settlement.maxFloor ?? 5, floorReached);
+      const turns = safeInt(settlement.turnsElapsed, 0);
+      const battlesWon = safeInt(settlement.battlesWon ?? 0, 0);
+      const pactsSucc = safeInt(settlement.pactsSucceeded ?? 0, 0);
+      const pactsAtt = safeInt(settlement.pactsAttempted ?? 0, 0);
+      const relics = safeInt(settlement.relicsCollected, 0);
+
+      const boundCount = safeInt(settlement.codexBoundCount ?? safeCodex?.boundSpeciesCount ?? 0, 0);
+      const totalSpecies = Math.max(
+        1,
+        safeInt(settlement.codexTotalSpecies ?? safeCodex?.totalSpecies ?? 1, 1),
+      );
+      const rawExplicitDiscovered = settlement.codexDiscoveredCount;
+      const hasExplicitDiscovered =
+        typeof rawExplicitDiscovered === 'number' && Number.isFinite(rawExplicitDiscovered);
+      const discoveredCount = hasExplicitDiscovered
+        ? Math.max(boundCount, safeInt(rawExplicitDiscovered, boundCount))
+        : Math.max(boundCount, safeInt(safeCodex?.discoveredCount ?? boundCount, boundCount));
+      const missingCount = Math.max(0, totalSpecies - boundCount);
+      const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
+      const rawBonusPct = settlement.nextRunBonusPct ?? safeCodex?.globalBonusPct ?? 0;
+      const safeBonusPct =
+        typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct) && rawBonusPct > 0
+          ? Math.round(rawBonusPct * 10) / 10
+          : 0;
+      const formattedBonusPct = Number.isInteger(safeBonusPct)
+        ? String(safeBonusPct)
+        : safeBonusPct.toFixed(1).replace(/\.0$/, '');
+      const rawDeathCause = settlement.deathCauseName;
+      const deathCause = typeof rawDeathCause === 'string' ? rawDeathCause.trim() : '';
+      const richBeasts: Array<{
+        readonly speciesId: string;
+        readonly name: string;
+        readonly clan: ClanId | null;
+        readonly element: ElementId | null;
+      }> = [];
+      const rawNewlyBoundBeasts = settlement.newlyBoundBeasts;
+      if (isSafeArray(rawNewlyBoundBeasts)) {
+        const beastLimit = safeBoundedLength(
+          rawNewlyBoundBeasts,
+          MAX_SETTLEMENT_NEWLY_BOUND_BEASTS,
+        );
+        for (let i = 0; i < beastLimit; i += 1) {
+          if (!safeHasOwnIndex(rawNewlyBoundBeasts, i)) {
+            continue;
+          }
+          const beast = rawNewlyBoundBeasts[i];
+          if (!isSafeRecord(beast)) {
+            continue;
+          }
+          const rawBeastName = beast.name;
+          if (typeof rawBeastName !== 'string') {
+            continue;
+          }
+          const trimmedName = rawBeastName.trim();
+          if (trimmedName.length === 0) {
+            continue;
+          }
+          const rawBeastSpeciesId = beast.speciesId;
+          const safeSpeciesId =
+            typeof rawBeastSpeciesId === 'string' ? rawBeastSpeciesId.trim() : '';
+          richBeasts.push({
+            speciesId: safeSpeciesId,
+            name: trimmedName,
+            clan: resolveSafeClanId(beast.clan),
+            element: resolveSafeElementId(beast.element),
+          });
+        }
+      }
+      const fallbackNames: string[] = [];
+      const rawNewlyBoundSpecies = settlement.newlyBoundSpecies;
+      if (isSafeArray(rawNewlyBoundSpecies)) {
+        const speciesLimit = safeBoundedLength(
+          rawNewlyBoundSpecies,
+          MAX_SETTLEMENT_NEWLY_BOUND_SPECIES,
+        );
+        for (let i = 0; i < speciesLimit; i += 1) {
+          if (!safeHasOwnIndex(rawNewlyBoundSpecies, i)) {
+            continue;
+          }
+          const name = rawNewlyBoundSpecies[i];
+          if (typeof name !== 'string') {
+            continue;
+          }
+          const trimmed = name.trim();
+          if (trimmed.length > 0) {
+            fallbackNames.push(trimmed);
+          }
+        }
+      }
+      const rawNextTarget = safeCodex?.nextTarget;
+      const safeNextTarget = isSafeRecord(rawNextTarget) ? rawNextTarget : null;
+      const rawNextTargetHint = settlement.nextTargetHint;
+      const rawNextTargetSummary = safeNextTarget !== null ? safeNextTarget.summary : undefined;
+      const hintText =
+        typeof rawNextTargetHint === 'string'
+          ? rawNextTargetHint.trim()
+          : typeof rawNextTargetSummary === 'string'
+            ? rawNextTargetSummary.trim()
+            : '';
+      const rawDefeatPostmortem = !isVictory ? settlement.defeatPostmortem : undefined;
+      const postmortemText =
+        typeof rawDefeatPostmortem === 'string' ? rawDefeatPostmortem.trim() : '';
+      const reducedMotion = Boolean(safeOptions?.reducedMotion);
+      deferInitialFocus = safeOptions?.deferInitialFocus === true;
+      const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
+      const baseCampDisabled = isPreview || !hasBaseCamp;
+      const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
+      const codexHidden = handlers?.onOpenCodex === undefined;
+      const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
+      const prevBoundCount = safeInt(
+        settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
+        0,
+      );
+      const totalCodexDelta = Math.max(0, boundCount - prevBoundCount);
+      const rawStarterGap = Math.max(0, totalCodexDelta - newlyBoundCount);
+      const starterNewlyBound = hasExplicitDiscovered && rawStarterGap <= 3 ? rawStarterGap : 0;
+      const starterSuffix =
+        starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
+      const rawNextRunBonusLabel = settlement.nextRunBonusLabel;
+      const bonusLabel =
+        (typeof rawNextRunBonusLabel === 'string' ? rawNextRunBonusLabel.trim() : '') ||
+        (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
+      const rawRunBonusDeltaLabel = settlement.runBonusDeltaLabel;
+      const deltaLabel =
+        typeof rawRunBonusDeltaLabel === 'string' ? rawRunBonusDeltaLabel.trim() : '';
+      const rawNextMilestoneLabel = settlement.nextMilestoneLabel;
+      const milestoneLabel =
+        typeof rawNextMilestoneLabel === 'string' ? rawNextMilestoneLabel.trim() : '';
+      const carryoverLines: string[] = [];
+      const rawCarryoverBullets = settlement.carryoverBullets;
+      if (isSafeArray(rawCarryoverBullets)) {
+        const bulletLimit = safeBoundedLength(
+          rawCarryoverBullets,
+          MAX_SETTLEMENT_CARRYOVER_BULLETS,
+        );
+        for (let i = 0; i < bulletLimit && carryoverLines.length < 3; i += 1) {
+          if (!safeHasOwnIndex(rawCarryoverBullets, i)) {
+            continue;
+          }
+          const line = rawCarryoverBullets[i];
+          if (typeof line !== 'string') {
+            continue;
+          }
+          const trimmed = line.trim();
+          if (trimmed.length > 0) {
+            carryoverLines.push(trimmed);
+          }
+        }
+      }
+
+      const unlockTitles: string[] = [];
+      const rawUnlockTitles = safeOptions?.unlockNoticeTitles;
+      if (isSafeArray(rawUnlockTitles)) {
+        const titleLimit = safeBoundedLength(
+          rawUnlockTitles,
+          MAX_SETTLEMENT_UNLOCK_NOTICE_TITLES,
+        );
+        for (let i = 0; i < titleLimit; i += 1) {
+          if (!safeHasOwnIndex(rawUnlockTitles, i)) {
+            continue;
+          }
+          const title = rawUnlockTitles[i];
+          if (typeof title !== 'string') {
+            continue;
+          }
+          const trimmed = title.trim();
+          if (trimmed.length > 0) {
+            unlockTitles.push(trimmed);
+          }
+        }
+      }
+      let boundSignature =
+        `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
+        `${SIG_GROUP}${unlockTitles.length}`;
+      for (let i = 0; i < unlockTitles.length; i += 1) {
+        boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
+      }
+      boundSignature += `${SIG_GROUP}${richBeasts.length}`;
+      for (let i = 0; i < richBeasts.length; i += 1) {
+        const b = richBeasts[i]!;
+        boundSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan ?? ''}${SIG_FIELD}${b.element ?? ''}`;
+      }
+      boundSignature += `${SIG_GROUP}${fallbackNames.length}`;
+      for (let i = 0; i < fallbackNames.length; i += 1) {
+        boundSignature += `${SIG_FIELD}${fallbackNames[i]!}`;
+      }
+
+      signature =
+        `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
+        `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
+        `${SIG_FIELD}${boundCount}${SIG_FIELD}${prevBoundCount}${SIG_FIELD}${hasExplicitDiscovered ? discoveredCount : ''}${SIG_FIELD}${totalSpecies}` +
+        `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
+        `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}${SIG_FIELD}${postmortemText}` +
+        `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
+        `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
+        `${SIG_GROUP}${carryoverLines.length}`;
+      for (let i = 0; i < carryoverLines.length; i += 1) {
+        signature += `${SIG_FIELD}${carryoverLines[i]!}`;
+      }
+      signature += `${SIG_GROUP}${boundSignature}`;
+
+      if (wasOpen && signature === lastRenderSignature) {
+        if (backdrop.hidden) {
+          backdrop.hidden = false;
+        }
+        openState = true;
+        return;
+      }
+
       card.className = isVictory
         ? 'nc-settlement-card nc-settlement-card--victory nc-panel-frame'
         : 'nc-settlement-card nc-settlement-card--defeat nc-panel-frame';
@@ -1620,7 +1732,7 @@ export function mountSettlementOverlay(
           }
           const resolvedClan = safeClan ?? 'corrode';
           const resolvedElement = safeElement ?? 'metal';
-          const shouldDeferSpriteBake = !isPreview && options?.deferInitialFocus === true;
+          const shouldDeferSpriteBake = !isPreview && deferInitialFocus;
           if (shouldDeferSpriteBake) {
             pendingSpriteBakes.push({
               canvas: sprite,
@@ -1893,10 +2005,32 @@ export function mountSettlementOverlay(
       } catch {
         // Ignore throwing backdrop.hidden stub during rollback.
       }
+      try {
+        if (!nextHook.hidden) {
+          nextHook.hidden = true;
+        }
+        if (nextHook.textContent !== '') {
+          nextHook.textContent = '';
+        }
+        if (!postmortemEl.hidden) {
+          postmortemEl.hidden = true;
+        }
+        if (postmortemEl.textContent !== '') {
+          postmortemEl.textContent = '';
+        }
+        if (!pactStarterNote.hidden) {
+          pactStarterNote.hidden = true;
+        }
+        if (pactStarterNote.textContent !== '') {
+          pactStarterNote.textContent = '';
+        }
+      } catch {
+        // Ignore throwing DOM stubs during rollback.
+      }
       throw err;
     }
 
-      lastRenderSignature = signature;
+    lastRenderSignature = signature;
     openState = true;
 
     if (pendingSpriteBakes.length > 0) {
@@ -1905,7 +2039,7 @@ export function mountSettlementOverlay(
 
     if (!wasOpen && openState && !higherOpenOnEnter) {
       cancelPendingFocusRaf();
-      const shouldDeferFocus = !isPreview && options?.deferInitialFocus === true;
+      const shouldDeferFocus = !isPreview && deferInitialFocus;
       const raf =
         shouldDeferFocus &&
         typeof window !== 'undefined' &&
