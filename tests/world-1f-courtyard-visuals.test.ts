@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  COURTYARD_ARCHITECTURE_PIGMENTS,
   FLOOR_THEMES,
   drawThemedFloorSurface,
   drawThemedWallCapRelief,
@@ -765,15 +766,19 @@ describe('Round 5.9-1: 1F wall-cap variant=1 arched courtyard lantern alcove (br
     expect(rec0.strokeCount()).toBe(2);
     expect(rec0.styles).toEqual([catchlightStyle, frameStyle]);
 
-    // 2. Variant=1 emits dark cavity backing + bronze lamp-bowl pedestal + sleeping-ember glow + inner catchlight + carved frame.
+    // 2. Variant=1 emits dark cavity backing + eave cornice + cedar timber fascia + deepened hearth + bronze lamp-bowl + sleeping-ember glow + inner catchlight + carved frame.
+    const corniceStyle = withAlpha(p1.wallTrimStrong, 0.64);
+    const eaveTimberStyle = COURTYARD_ARCHITECTURE_PIGMENTS.eaveTimber;
     expect(rec1.ops.join('|')).not.toBe(rec0.ops.join('|'));
     expect(rec1.styles.includes(backingStyle), '1F v1 must fill recessed dark niche cavity (wallShadowInk@0.42)').toBe(true);
+    expect(rec1.styles.includes(corniceStyle), '1F v1 must stroke stepped parapet eave cornice (wallTrimStrong@0.64)').toBe(true);
+    expect(rec1.styles.includes(eaveTimberStyle), '1F v1 must fill twin cedar timber fascia pads (eaveTimber)').toBe(true);
     expect(rec1.styles.includes(bowlStyle), '1F v1 must fill warm antique-bronze lamp-bowl pedestal (lanternCoreMuted@0.34)').toBe(true);
     expect(rec1.styles.includes(emberStyle), '1F v1 must fill subtle sleeping-ember glow diamond (lanternCorePrimary@0.26)').toBe(true);
     expect(rec1.styles.includes(catchlightStyle), '1F v1 must retain inner coping catchlight (wallTrimStrong@0.30)').toBe(true);
     expect(rec1.styles.includes(frameStyle), '1F v1 must retain outer carved frame & stepped jambs (wallShadowInk@0.72)').toBe(true);
-    expect(rec1.fillCount(), '1F v1 fills: niche backing + bronze bowl + sleeping ember = 3').toBe(3);
-    expect(rec1.strokeCount(), '1F v1 strokes: inner catchlight + outer carved frame = 2').toBe(2);
+    expect(rec1.fillCount(), '1F v1 fills: niche backing + timber fascia + inner hearth + bronze bowl + sleeping ember = 5').toBe(5);
+    expect(rec1.strokeCount(), '1F v1 strokes: eave cornice + inner catchlight + outer carved frame = 3').toBe(3);
     expect(rec1.arcs.length, '1F v1 preserves exact 3 semicircular vault arcs (no extra arcs for bowl/ember)').toBe(3);
 
     // 3. Disjointness inside the niche cavity: sleeping-ember diamond sits strictly above bronze bowl,

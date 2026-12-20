@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import {
+  COURTYARD_ARCHITECTURE_PIGMENTS,
   FLOOR_THEMES,
   drawThemedFloorSurface,
   drawThemedWallCapRelief,
@@ -20892,25 +20893,35 @@ describe('Round 5.5E: 1F 残灯外庭 wall-cap variant=1 recessed lantern-niche 
     expect(rec0.ops.filter((o) => o.op === 'rect').length).toBe(2);
     expect(rec0.ops.filter((o) => o.op === 'arc').length).toBe(0);
 
-    // 2. Floor 1 variant=1 emits a distinct recessed arched lantern-niche silhouette with warm bronze lamp-bowl & sleeping-ember glow.
+    // 2. Floor 1 variant=1 emits a distinct sculpted ruined-eave parapet with recessed arched lantern-niche, cedar fascia, inner hearth, bronze lamp-bowl & sleeping-ember glow.
+    const corniceStyle = withAlpha(p1.wallTrimStrong, 0.64);
+    const eaveTimberStyle = COURTYARD_ARCHITECTURE_PIGMENTS.eaveTimber;
     const bowlStyle = withAlpha(p1.lanternCoreMuted, 0.34);
     const emberStyle = withAlpha(p1.lanternCorePrimary, 0.26);
     const geom0 = rec0.ops.map((o) => o.geometry).join('|');
     const geom1 = rec1.ops.map((o) => o.geometry).join('|');
     expect(geom1, '1F variant=1 pure geometry must differ from variant=0').not.toBe(geom0);
-    expect(rec1.styles).toEqual([nicheFillStyle, catchlightStyle, bowlStyle, emberStyle, grooveStyle]);
-    expect(rec1.counts.fill).toBe(3);
-    expect(rec1.counts.stroke).toBe(2);
+    expect(rec1.styles).toEqual([
+      nicheFillStyle,
+      corniceStyle,
+      eaveTimberStyle,
+      catchlightStyle,
+      grooveStyle,
+      bowlStyle,
+      emberStyle,
+      grooveStyle,
+    ]);
+    expect(rec1.counts.fill).toBe(5);
+    expect(rec1.counts.stroke).toBe(3);
 
     // 3. Structural anatomy check on Floor 1 variant=1 at 48px:
-    //    3 fills (recessed arched backing + warm bronze lamp-bowl pedestal + sleeping-ember diamond)
-    //    + 1 inner vault arch & 1 inner hearth-sill catchlight
-    //    + 1 outer carved vault arch & 11 segments (2 stepped stone jamb piers x 4 segs + 2 cheek walls + 1 sill).
+    //    5 fills (recessed arched backing + twin cedar timber fascia + deepened inner hearth + warm bronze lamp-bowl + sleeping-ember diamond)
+    //    + 3 strokes (4 horizontal eave cornice highlights + inner vault arch & hearth-sill catchlight + outer carved vault arch & 11 frame segs).
     const exact1 = createExactWallCapRecorder();
     drawThemedWallCapRelief(exact1.ctx, theme1, 0, 0, 48, 48 * 0.68, 1, 1);
     expect(exact1.getSaveDepth()).toBe(0);
-    expect(exact1.fillCount()).toBe(3);
-    expect(exact1.strokeCount()).toBe(2);
+    expect(exact1.fillCount()).toBe(5);
+    expect(exact1.strokeCount()).toBe(3);
     const fillArcs = exact1.arcs.filter((a) => a.mode === 'fill' && a.style === nicheFillStyle);
     const catchArcs = exact1.arcs.filter((a) => a.mode === 'stroke' && a.style === catchlightStyle);
     const catchSegs = exact1.segs.filter((s) => s.style === catchlightStyle);
@@ -21452,13 +21463,15 @@ describe('Round 5.5E: 1F 残灯外庭 wall-cap variant=1 recessed lantern-niche 
       }
     }
 
-    // Bounded WITH_ALPHA_CACHE: exact constant 5-token set across all sizes & aspect ratios (0 float alpha churn!).
+    // Bounded WITH_ALPHA_CACHE: exact constant 7-token set across all sizes & aspect ratios (0 float alpha churn!).
     const expectedTokens = [
+      COURTYARD_ARCHITECTURE_PIGMENTS.eaveTimber,
       withAlpha(p1.lanternCoreMuted, 0.34),
       withAlpha(p1.lanternCorePrimary, 0.26),
       withAlpha(p1.wallShadowInk, 0.42),
       withAlpha(p1.wallShadowInk, 0.72),
       withAlpha(p1.wallTrimStrong, 0.3),
+      withAlpha(p1.wallTrimStrong, 0.64),
     ].sort();
     const seenTokens = new Set<string>();
     for (const [sz, capH, scale] of [
