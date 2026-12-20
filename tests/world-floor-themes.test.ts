@@ -10841,9 +10841,28 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
           expect(rec0.ops.some((o) => o.op === 'setLineDash')).toBe(false);
           expect(rec1.ops.some((o) => o.op === 'setLineDash')).toBe(false);
 
-          // Exact relief stroke styles preserved (zero extra WITH_ALPHA_CACHE keys).
+          // Exact relief stroke/fill styles preserved (zero extra WITH_ALPHA_CACHE keys).
           expect(rec0.styles).toEqual([highlightStyle, shadowStyle]);
-          expect(rec1.styles).toEqual([highlightStyle, shadowStyle]);
+          if (floor === 3) {
+            expect(rec1.styles).toEqual([highlightStyle, shadowStyle]);
+          } else {
+            // Commit 212: 5F variant=1 routes through drawBellGalleryWallCapArchitraveRelief
+            // (recessed dark-plum coffer + amethyst-bronze chamber wash + stepped moonlight cornice +
+            // hanging-bell & twin flutes + carved outer tiered belfry frame).
+            const allowed5fV1Styles = new Set<string>([
+              withAlpha(p.wallShadowInk, 0.42),
+              withAlpha(p.accentDark, 0.36),
+              withAlpha(p.wallTrimStrong, 0.68),
+              withAlpha(p.accentMid, 0.44),
+              shadowStyle,
+            ]);
+            expect(rec1.styles.length, `5F bell_arc v1 @${label} emits tiered architrave passes`).toBeGreaterThanOrEqual(2);
+            for (const st of rec1.styles) {
+              expect(allowed5fV1Styles.has(st), `5F bell_arc v1 @${label} unexpected style=${st}`).toBe(true);
+            }
+            expect(rec1.styles.includes(withAlpha(p.wallShadowInk, 0.42)), `5F bell_arc v1 @${label} recessed coffer fill`).toBe(true);
+            expect(rec1.styles.includes(shadowStyle), `5F bell_arc v1 @${label} carved outer frame`).toBe(true);
+          }
 
           // Pure-geometry distinctness between variant=0 and variant=1 (pre-fix 100% identical -> RED!).
           const geom0 = rec0.ops.map((o) => o.geometry).join('|');
@@ -10853,10 +10872,14 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
           // Strict centerline containment inside [rx, rx+rw] x [ry, ry+rh] for base groove pass
           // and [rx+offset, rx+rw+offset] x [ry+offset, ry+rh+offset] for highlight pass,
           // PLUS painted stroke bounds (with grooveW/2 & square caps) strictly inside coping cap [ox..ox+sz, oy..oy+capH].
-          for (const [vLabel, ops] of [
-            ['v0', rec0.ops],
-            ['v1', rec1.ops],
-          ] as const) {
+          const standardPasses: ReadonlyArray<readonly [string, readonly RecordedOp[]]> =
+            floor === 3
+              ? [
+                  ['v0', rec0.ops],
+                  ['v1', rec1.ops],
+                ]
+              : [['v0', rec0.ops]];
+          for (const [vLabel, ops] of standardPasses) {
             expectReliefBoxBounds(
               ops,
               shadowStyle,
@@ -10895,6 +10918,36 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
               `${floor}F ${theme.motif} ${vLabel} @${label} painted-highlight-in-cap`,
               true,
             );
+          }
+          if (floor === 5) {
+            // 5F v1 tiered belfry architrave painted bounds stay strictly inside BOTH [rx..rx+rw]x[ry..ry+rh]
+            // AND [ox..ox+sz]x[oy..oy+capH] across all sizes and extreme boxes.
+            const v1StrokeStyles = Array.from(
+              new Set(rec1.ops.filter((o) => o.op === 'stroke' && o.style !== undefined).map((o) => o.style as string)),
+            );
+            expect(v1StrokeStyles.includes(shadowStyle)).toBe(true);
+            for (const st of v1StrokeStyles) {
+              expectReliefBoxBounds(
+                rec1.ops,
+                st,
+                rx,
+                ry,
+                rw,
+                rh,
+                `5F bell_arc v1 @${label} painted-in-relief(${st})`,
+                true,
+              );
+              expectReliefBoxBounds(
+                rec1.ops,
+                st,
+                ox,
+                oy,
+                sz,
+                capH,
+                `5F bell_arc v1 @${label} painted-in-cap(${st})`,
+                true,
+              );
+            }
           }
 
           // Structural checks & positive internal painted clearances (zero self-overlap even at 12px & 6x4 threshold):
@@ -10935,47 +10988,114 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
               `3F seal_grid v1 @${label} center cross clears left bracket bar`,
             ).toBeGreaterThan(0);
           } else {
-            // 5F variant=0: single vaulted bell-arch + vertical central clapper per pass.
+            // 5F variant=0: single vaulted bell-arch + vertical central clapper per pass (preserved intact).
             const v0Arcs = extractStrokedArcs(rec0.ops).filter((a) => a.style === shadowStyle);
             const v0Segs = extractSegmentsIncludingClose(rec0.ops).filter((s) => s.style === shadowStyle);
             expect(v0Arcs.length, `5F bell_arc v0 @${label} base pass must emit 1 bell dome arc`).toBe(1);
             expect(v0Segs.length, `5F bell_arc v0 @${label} base pass must emit 1 hanging clapper`).toBe(1);
-            // 5F variant=1: twin concentric acoustic arches (2 arcs with matching moveTo) + 2 flanking chime ribs.
-            const v1Arcs = extractStrokedArcs(rec1.ops)
-              .filter((a) => a.style === shadowStyle)
-              .sort((a, b) => b.r - a.r);
-            const v1Segs = extractSegmentsIncludingClose(rec1.ops)
-              .filter((s) => s.style === shadowStyle)
-              .sort((a, b) => a.x0 - b.x0);
-            expect(v1Arcs.length, `5F bell_arc v1 @${label} base pass must emit 2 nested acoustic arches`).toBe(2);
-            expect(v1Segs.length, `5F bell_arc v1 @${label} base pass must emit 2 flanking chime ribs`).toBe(2);
-            for (const a of v1Arcs) {
-              const prevMoveTo = requireDefined(
-                a.prevMoveTo,
-                `5F bell_arc v1 @${label} arc must have matching moveTo (zero stray chord)`,
-              );
-              const startX = a.cx + a.r * Math.cos(a.start);
-              const startY = a.cy + a.r * Math.sin(a.start);
-              expect(Math.abs(prevMoveTo[0] - startX)).toBeLessThanOrEqual(0.15);
-              expect(Math.abs(prevMoveTo[1] - startY)).toBeLessThanOrEqual(0.15);
+
+            // 5F variant=1 (Commit 212): sculpted tiered belfry architrave + vaulted arch + hanging-bell crest.
+            const v1CorniceStyle = withAlpha(p.wallTrimStrong, 0.68);
+            const v1AccentStyle = withAlpha(p.accentMid, 0.44);
+            const v1AllArcs = extractStrokedArcs(rec1.ops);
+            const v1FrameArcs = v1AllArcs.filter((a) => a.style === shadowStyle);
+            const v1MoonArcs = v1AllArcs.filter((a) => a.style === v1CorniceStyle);
+            const v1FrameSegs = extractSegmentsIncludingClose(rec1.ops).filter((s) => s.style === shadowStyle);
+            const v1MoonSegs = extractSegmentsIncludingClose(rec1.ops).filter((s) => s.style === v1CorniceStyle);
+            const v1AccentSegs = extractSegmentsIncludingClose(rec1.ops).filter((s) => s.style === v1AccentStyle);
+            const v1BellPolys = extractFilledPolygons(rec1.ops).filter((pl) => pl.style === v1AccentStyle);
+            expect(v1FrameArcs.length, `5F bell_arc v1 @${label} carved belfry frame emits 1 vaulted arch`).toBe(1);
+            expect(v1FrameSegs.length, `5F bell_arc v1 @${label} carved belfry frame emits stepped plinth/cheek segments`).toBeGreaterThanOrEqual(8);
+
+            // Arc start continuity (prevMoveTo / preceding path cursor matches arc start -> zero stray chord).
+            let cursorPt: readonly [number, number] | null = null;
+            for (const op of rec1.ops) {
+              if (op.op === 'beginPath') {
+                cursorPt = null;
+              } else if (op.op === 'moveTo' || op.op === 'lineTo') {
+                const m = /^(?:moveTo|lineTo)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+                if (m !== null) cursorPt = [Number(m[1]), Number(m[2])];
+              } else if (op.op === 'arc') {
+                const m = /^arc\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+                if (m !== null) {
+                  const prevPt = requireDefined(cursorPt, `5F bell_arc v1 @${label} arc must have preceding path cursor (zero stray chord)`);
+                  const acx = Number(m[1]);
+                  const acy = Number(m[2]);
+                  const ar = Number(m[3]);
+                  const aStart = Number(m[4]);
+                  const aEnd = Number(m[5]);
+                  expect(Math.abs(prevPt[0] - (acx + ar * Math.cos(aStart))), `5F bell_arc v1 @${label} arc startX continuity`).toBeLessThanOrEqual(0.15);
+                  expect(Math.abs(prevPt[1] - (acy + ar * Math.sin(aStart))), `5F bell_arc v1 @${label} arc startY continuity`).toBeLessThanOrEqual(0.15);
+                  cursorPt = [acx + ar * Math.cos(aEnd), acy + ar * Math.sin(aEnd)];
+                }
+              }
             }
-            const outerArch = requireDefined(v1Arcs[0], `5F bell_arc v1 @${label} outerArch`);
-            const innerArch = requireDefined(v1Arcs[1], `5F bell_arc v1 @${label} innerArch`);
-            const leftRib = requireDefined(v1Segs[0], `5F bell_arc v1 @${label} leftRib`);
-            const rightRib = requireDefined(v1Segs[1], `5F bell_arc v1 @${label} rightRib`);
-            const ribToArchGap = outerArch.cx - outerArch.r - leftRib.x0 - grooveW;
-            const rightRibToArchGap = rightRib.x0 - (outerArch.cx + outerArch.r) - grooveW;
-            const archToArchGap = outerArch.r - innerArch.r - grooveW;
-            const innerHoleW = innerArch.r * 2 - grooveW;
-            expect(ribToArchGap, `5F bell_arc v1 @${label} rib-to-outer-arch clearance > 0 (got ${ribToArchGap.toFixed(3)})`).toBeGreaterThan(0);
-            expect(rightRibToArchGap, `5F bell_arc v1 @${label} right-rib-to-outer-arch clearance > 0 (got ${rightRibToArchGap.toFixed(3)})`).toBeGreaterThan(0);
-            expect(archToArchGap, `5F bell_arc v1 @${label} outer-to-inner-arch clearance > 0 (got ${archToArchGap.toFixed(3)})`).toBeGreaterThan(0);
-            expect(innerHoleW, `5F bell_arc v1 @${label} inner arch opening > 0 (got ${innerHoleW.toFixed(3)})`).toBeGreaterThan(0);
-            if (sz >= 12 && rw >= 8) {
-              expect(ribToArchGap, `5F bell_arc v1 @${label} rib-to-outer-arch clearly separated`).toBeGreaterThan(0.4);
-              expect(rightRibToArchGap, `5F bell_arc v1 @${label} right-rib-to-outer-arch clearly separated`).toBeGreaterThan(0.4);
-              expect(archToArchGap, `5F bell_arc v1 @${label} outer-to-inner-arch clearly separated`).toBeGreaterThan(0.4);
-              expect(innerHoleW, `5F bell_arc v1 @${label} inner arch opening clearly separated`).toBeGreaterThan(0.5);
+            for (const ma of v1MoonArcs) {
+              const prevMoveTo = requireDefined(ma.prevMoveTo, `5F bell_arc v1 @${label} moonlight arch must have matching moveTo`);
+              expect(Math.abs(prevMoveTo[0] - (ma.cx + ma.r * Math.cos(ma.start)))).toBeLessThanOrEqual(0.15);
+              expect(Math.abs(prevMoveTo[1] - (ma.cy + ma.r * Math.sin(ma.start)))).toBeLessThanOrEqual(0.15);
+            }
+
+            // Positive internal painted clearances across all sizes & extreme aspect ratios:
+            const outerArch = requireDefined(v1FrameArcs[0], `5F bell_arc v1 @${label} outerArch`);
+            const frameLW = outerArch.lineWidth;
+            const frameHalf = frameLW * 0.5;
+            const frameBottomY = Math.max(...v1FrameSegs.map((s) => Math.max(s.y0, s.y1)));
+            const moonArch = v1MoonArcs[0];
+            if (moonArch !== undefined) {
+              const archToMoonGap = outerArch.r - frameHalf - (moonArch.r + moonArch.lineWidth * 0.5);
+              expect(archToMoonGap, `5F bell_arc v1 @${label} outer-to-moonlight arch gap > 0 (got ${archToMoonGap.toFixed(3)})`).toBeGreaterThan(0);
+              expect(moonArch.r * 2 - moonArch.lineWidth, `5F bell_arc v1 @${label} moonlight arch opening > 0`).toBeGreaterThan(0);
+            }
+            // Moonlight cornice horizontal bars clear bottom outer frame (y1 - halfS).
+            const moonHorizSegs = v1MoonSegs.filter((s) => Math.abs(s.y0 - s.y1) < 0.05);
+            for (const ms of moonHorizSegs) {
+              const botClear = frameBottomY - frameHalf - (ms.y0 + ms.lineWidth * 0.5);
+              expect(botClear, `5F bell_arc v1 @${label} moonlight bar clears bottom outer frame (got ${botClear.toFixed(3)})`).toBeGreaterThan(0);
+            }
+            // Hanging-bell polygon stays strictly inside moonlight arch inner edge above springY.
+            const bellPoly = v1BellPolys[0];
+            if (moonArch !== undefined && bellPoly !== undefined) {
+              const moonInnerR = moonArch.r - moonArch.lineWidth * 0.5;
+              for (const [px, py] of bellPoly.points) {
+                if (py <= moonArch.cy + 1e-4) {
+                  const dist = Math.hypot(px - moonArch.cx, py - moonArch.cy);
+                  expect(moonInnerR - dist, `5F bell_arc v1 @${label} bell vertex clears moonlight arch inner edge`).toBeGreaterThan(0);
+                }
+              }
+            }
+            // Vertical cheek flutes clear moonlight shoulder bars and left moonlight cheek.
+            const moonVertSegs = v1MoonSegs.filter((s) => Math.abs(s.x0 - s.x1) < 0.05);
+            const moonCheekSeg = moonVertSegs[0];
+            const shoulderSegs = moonHorizSegs.filter((s) => s.y0 < frameBottomY - rh * 0.25);
+            const cheekFlutes = v1AccentSegs.filter(
+              (s) => Math.abs(s.x0 - s.x1) < 0.05 && Math.abs(s.x0 - outerArch.cx) > 0.5,
+            );
+            for (const fl of cheekFlutes) {
+              const flTop = Math.min(fl.y0, fl.y1);
+              for (const sh of shoulderSegs) {
+                expect(
+                  flTop - (sh.y0 + sh.lineWidth * 0.5),
+                  `5F bell_arc v1 @${label} cheek flute clears moonlight shoulder bar`,
+                ).toBeGreaterThan(0);
+              }
+              if (moonCheekSeg !== undefined && fl.x0 < outerArch.cx) {
+                expect(
+                  fl.x0 - fl.lineWidth * 0.5 - (moonCheekSeg.x0 + moonCheekSeg.lineWidth * 0.5),
+                  `5F bell_arc v1 @${label} left cheek flute clears moonlight cheek`,
+                ).toBeGreaterThan(0);
+              }
+            }
+
+            if (sz >= 16 && rw >= 10 && rh >= 6) {
+              expect(
+                rec1.styles.includes(v1CorniceStyle),
+                `5F bell_arc v1 @${label} emits moonlight-amethyst cornice highlight`,
+              ).toBe(true);
+              expect(
+                rec1.styles.includes(v1AccentStyle),
+                `5F bell_arc v1 @${label} emits hanging-bell / acoustic flute crest`,
+              ).toBe(true);
             }
           }
         }
@@ -11070,17 +11190,22 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
       }
     }
 
-    // Static source hygiene for traceThemedWallCapReliefPath.
+    // Static source hygiene for traceThemedWallCapReliefPath & drawBellGalleryWallCapArchitraveRelief.
     const themesSrc = fs.readFileSync(path.resolve('src/render/floorThemes.ts'), 'utf8');
-    const fnStart = themesSrc.indexOf('function traceThemedWallCapReliefPath(');
-    expect(fnStart).toBeGreaterThan(-1);
-    const fnEnd = themesSrc.indexOf('\n}\n', fnStart + 1);
-    expect(fnEnd).toBeGreaterThan(fnStart);
-    const fnBody = themesSrc.slice(fnStart, fnEnd + 2);
-    expect(fnBody).not.toContain('`');
-    expect(fnBody).not.toContain('=>');
-    expect(fnBody).not.toContain('new ');
-    expect(fnBody).not.toContain('setLineDash');
+    for (const fnSig of [
+      'function traceThemedWallCapReliefPath(',
+      'function drawBellGalleryWallCapArchitraveRelief(',
+    ] as const) {
+      const fnStart = themesSrc.indexOf(fnSig);
+      expect(fnStart, `${fnSig} must exist`).toBeGreaterThan(-1);
+      const fnEnd = themesSrc.indexOf('\n}\n', fnStart + 1);
+      expect(fnEnd, `${fnSig} closing brace`).toBeGreaterThan(fnStart);
+      const fnBody = themesSrc.slice(fnStart, fnEnd + 2);
+      expect(fnBody).not.toContain('`');
+      expect(fnBody).not.toContain('=>');
+      expect(fnBody).not.toContain('new ');
+      expect(fnBody).not.toContain('setLineDash');
+    }
   });
 });
 
