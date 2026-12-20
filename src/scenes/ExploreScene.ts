@@ -911,10 +911,9 @@ interface EncounterStatusBadgeSlot extends ChaserStatusBadgeRect {
   cx: number;
 }
 
-let SCRATCH_CHASER_BADGE_ORDER = new Int32Array(64);
-let SCRATCH_CHASER_COMPACT_CLUSTER = new Int32Array(64);
-let SCRATCH_CHASER_COMPACT_MARK = new Uint8Array(64);
-let SCRATCH_CHASER_COMPACT_BACKUP = new Float64Array(64);
+const MAX_CHASER_BADGES = 64;
+const MAX_CHASER_BADGE_SCAN = 128;
+let chaserBadgeScratch: ChaserBadgeScratch | null = null;
 
 /**
  * [R75-Play-7] Zero-GC deterministic vertical de-overlap for visible explore
@@ -925,7 +924,7 @@ let SCRATCH_CHASER_COMPACT_BACKUP = new Float64Array(64);
  * - Preserves exact `(x, y)` (0px drift) for single or already disjoint badges
  *   within `[safeMinY, safeMaxY]`.
  * - Processes badges in strict deterministic order `(y, x, id, origIndex)` via
- *   in-place insertion sort over a reusable `Int32Array` (zero per-frame GC).
+ *   in-place insertion sort over reusable capped `Int32Array`/`Float64Array` buffers.
  * - Resolves collisions with minimum-displacement vertical shift (tie-breaking
  *   upward above encounter sprites), strictly clamped within `[safeMinY, safeMaxY]`,
  *   with opposite-direction and 0px-gap fallback near viewport edges.
@@ -937,388 +936,350 @@ export function deoverlapChaserStatusBadges(
   maxTopY: number = VIEWPORT.height - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
   verticalGap: number = ENCOUNTER_STATUS_PILL_VERTICAL_GAP,
 ): number {
-  if (badges == null) {
+  if (badges == null || (typeof badges !== 'object' && typeof badges !== 'function')) {
+    return 0;
+  }
+  let rawLenProp: unknown;
+  try {
+    rawLenProp = badges.length;
+  } catch {
     return 0;
   }
   const rawLen =
-    typeof badges.length === 'number' && Number.isFinite(badges.length)
-      ? Math.max(0, Math.floor(badges.length))
+    typeof rawLenProp === 'number' && Number.isFinite(rawLenProp)
+      ? Math.max(0, Math.floor(rawLenProp))
       : 0;
   const requestedCount =
     count === undefined
       ? rawLen
-      : Number.isFinite(count)
+      : typeof count === 'number' && Number.isFinite(count)
         ? Math.max(0, Math.min(rawLen, Math.floor(count)))
         : 0;
   if (requestedCount <= 0) {
     return 0;
   }
-
+  const scanLimit = requestedCount > MAX_CHASER_BADGE_SCAN ? MAX_CHASER_BADGE_SCAN : requestedCount;
   const safeMinY = Number.isFinite(topHudSafeY)
     ? Math.max(0, Math.ceil(topHudSafeY))
     : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y;
-  const fallbackMaxY = Math.max(
-    safeMinY,
-    VIEWPORT.height - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
-  );
-  const safeMaxY = Number.isFinite(maxTopY)
-    ? Math.max(safeMinY, Math.floor(maxTopY))
-    : fallbackMaxY;
+  const fallbackMaxY = Math.max(safeMinY, VIEWPORT.height - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN);
+  const safeMaxY = Number.isFinite(maxTopY) ? Math.max(safeMinY, Math.floor(maxTopY)) : fallbackMaxY;
   const safeGap =
     Number.isFinite(verticalGap) && verticalGap >= 0
       ? Math.round(verticalGap)
       : ENCOUNTER_STATUS_PILL_VERTICAL_GAP;
 
-  if (requestedCount > SCRATCH_CHASER_BADGE_ORDER.length) {
-    let nextCap = SCRATCH_CHASER_BADGE_ORDER.length;
-    while (nextCap < requestedCount) {
-      nextCap *= 2;
-    }
-    SCRATCH_CHASER_BADGE_ORDER = new Int32Array(nextCap);
-    SCRATCH_CHASER_COMPACT_CLUSTER = new Int32Array(nextCap);
-    SCRATCH_CHASER_COMPACT_MARK = new Uint8Array(nextCap);
-    SCRATCH_CHASER_COMPACT_BACKUP = new Float64Array(nextCap);
-  }
-
+  const { order, cluster, mark, backup, xs, ys, ws, hs, ids, slots } = ensureChaserBadgeScratch();
   let validCount = 0;
-  for (let i = 0; i < requestedCount; i += 1) {
-    const slot = badges[i];
-    if (slot == null) {
-      continue;
+  try {
+    for (let i = 0; i < scanLimit && validCount < MAX_CHASER_BADGES; i += 1) {
+      let hasOwn = false;
+      try { hasOwn = Object.prototype.hasOwnProperty.call(badges, i); } catch { return 0; }
+      if (!hasOwn) continue;
+      let rawSlot: unknown;
+      try { rawSlot = badges[i]; } catch { continue; }
+      if (rawSlot == null || typeof rawSlot !== 'object') continue;
+      let rawX: unknown;
+      let rawY: unknown;
+      let rawW: unknown;
+      let rawH: unknown;
+      let rawId: unknown;
+      try {
+        if (Array.isArray(rawSlot)) continue;
+        const rec = rawSlot as ChaserStatusBadgeRect;
+        rawX = rec.x;
+        rawY = rec.y;
+        rawW = rec.width;
+        rawH = rec.height;
+        rawId = rec.id;
+      } catch {
+        continue;
+      }
+      const slot = rawSlot as ChaserStatusBadgeRect;
+      const sx = typeof rawX === 'number' && Number.isFinite(rawX) ? rawX : VIEWPORT.safePadding;
+      const sw = typeof rawW === 'number' && Number.isFinite(rawW) && rawW >= 0 ? rawW : 0;
+      const sh =
+        typeof rawH === 'number' && Number.isFinite(rawH) && rawH > 0
+          ? rawH
+          : ENCOUNTER_STATUS_PILL_HEIGHT;
+      const sy =
+        typeof rawY !== 'number' || !Number.isFinite(rawY)
+          ? safeMinY
+          : rawY < safeMinY
+            ? safeMinY
+            : rawY > safeMaxY
+              ? safeMaxY
+              : rawY;
+      if (sx !== rawX) { try { slot.x = sx; } catch { /* read-only */ } }
+      if (sw !== rawW) { try { slot.width = sw; } catch { /* read-only */ } }
+      if (sh !== rawH) { try { slot.height = sh; } catch { /* read-only */ } }
+      if (sy !== rawY) { try { slot.y = sy; } catch { /* read-only */ } }
+      slots[validCount] = slot;
+      xs[validCount] = sx;
+      ys[validCount] = sy;
+      ws[validCount] = sw;
+      hs[validCount] = sh;
+      ids[validCount] = typeof rawId === 'string' ? rawId : '';
+      order[validCount] = validCount;
+      validCount += 1;
     }
-    if (!Number.isFinite(slot.x)) {
-      slot.x = VIEWPORT.safePadding;
-    }
-    if (!Number.isFinite(slot.width) || slot.width < 0) {
-      slot.width = 0;
-    }
-    if (!Number.isFinite(slot.height) || slot.height <= 0) {
-      slot.height = ENCOUNTER_STATUS_PILL_HEIGHT;
-    }
-    if (!Number.isFinite(slot.y)) {
-      slot.y = safeMinY;
-    } else if (slot.y < safeMinY) {
-      slot.y = safeMinY;
-    } else if (slot.y > safeMaxY) {
-      slot.y = safeMaxY;
-    }
-    SCRATCH_CHASER_BADGE_ORDER[validCount] = i;
-    validCount += 1;
-  }
 
-  if (validCount <= 1) {
-    return validCount;
-  }
+    if (validCount <= 1) return validCount;
 
-  const order = SCRATCH_CHASER_BADGE_ORDER;
-  for (let i = 1; i < validCount; i += 1) {
-    const keyIdx = order[i]!;
-    const keySlot = badges[keyIdx]!;
-    const keyY = keySlot.y;
-    const keyX = keySlot.x;
-    const keyId = typeof keySlot.id === 'string' ? keySlot.id : '';
-    let j = i - 1;
-    while (j >= 0) {
-      const cmpIdx = order[j]!;
-      const cmpSlot = badges[cmpIdx]!;
-      let cmp = cmpSlot.y - keyY;
-      if (cmp === 0) {
-        cmp = cmpSlot.x - keyX;
+    for (let i = 1; i < validCount; i += 1) {
+      const keyIdx = order[i]!;
+      const keyY = ys[keyIdx]!;
+      const keyX = xs[keyIdx]!;
+      const keyId = ids[keyIdx]!;
+      let j = i - 1;
+      while (j >= 0) {
+        const cmpIdx = order[j]!;
+        let cmp = ys[cmpIdx]! - keyY;
         if (cmp === 0) {
-          const cmpId = typeof cmpSlot.id === 'string' ? cmpSlot.id : '';
-          if (cmpId !== keyId) {
-            cmp = cmpId < keyId ? -1 : 1;
-          } else {
-            cmp = cmpIdx - keyIdx;
-          }
-        }
-      }
-      if (cmp <= 0) {
-        break;
-      }
-      order[j + 1] = cmpIdx;
-      j -= 1;
-    }
-    order[j + 1] = keyIdx;
-  }
-
-  for (let i = 1; i < validCount; i += 1) {
-    const cur = badges[order[i]!]!;
-    const curX = cur.x;
-    const curW = cur.width;
-    const curH = cur.height;
-    const curRight = curX + curW;
-    const desiredY = cur.y;
-
-    if (curW <= 0) {
-      continue;
-    }
-
-    let hasCollision = false;
-    for (let j = 0; j < i; j += 1) {
-      const prev = badges[order[j]!]!;
-      if (
-        prev.width > 0 &&
-        curX < prev.x + prev.width &&
-        prev.x < curRight &&
-        desiredY < prev.y + prev.height &&
-        prev.y < desiredY + curH
-      ) {
-        hasCollision = true;
-        break;
-      }
-    }
-    if (!hasCollision) {
-      continue;
-    }
-
-    let resolvedY = desiredY;
-    let found = false;
-    for (let pass = 0; pass < 2; pass += 1) {
-      const gap = pass === 0 ? safeGap : 0;
-      if (pass === 1 && safeGap === 0) {
-        break;
-      }
-
-      let upY = desiredY;
-      let upMoved = true;
-      let upIter = 0;
-      while (upMoved && upIter <= i + 1) {
-        upMoved = false;
-        upIter += 1;
-        for (let j = 0; j < i; j += 1) {
-          const prev = badges[order[j]!]!;
-          if (
-            prev.width > 0 &&
-            curX < prev.x + prev.width &&
-            prev.x < curRight &&
-            upY < prev.y + prev.height &&
-            prev.y < upY + curH
-          ) {
-            const candidate = prev.y - curH - gap;
-            if (candidate < upY) {
-              upY = candidate;
-              upMoved = true;
-            }
-          }
-        }
-        if (upY < safeMinY) {
-          break;
-        }
-      }
-      const upValid = !upMoved && upY >= safeMinY && upY <= safeMaxY;
-
-      let downY = desiredY;
-      let downMoved = true;
-      let downIter = 0;
-      while (downMoved && downIter <= i + 1) {
-        downMoved = false;
-        downIter += 1;
-        for (let j = 0; j < i; j += 1) {
-          const prev = badges[order[j]!]!;
-          if (
-            prev.width > 0 &&
-            curX < prev.x + prev.width &&
-            prev.x < curRight &&
-            downY < prev.y + prev.height &&
-            prev.y < downY + curH
-          ) {
-            const candidate = prev.y + prev.height + gap;
-            if (candidate > downY) {
-              downY = candidate;
-              downMoved = true;
-            }
-          }
-        }
-        if (downY > safeMaxY) {
-          break;
-        }
-      }
-      const downValid = !downMoved && downY >= safeMinY && downY <= safeMaxY;
-
-      if (upValid && downValid) {
-        const upDist = desiredY - upY;
-        const downDist = downY - desiredY;
-        resolvedY = upDist <= downDist ? upY : downY;
-        found = true;
-        break;
-      }
-      if (upValid) {
-        resolvedY = upY;
-        found = true;
-        break;
-      }
-      if (downValid) {
-        resolvedY = downY;
-        found = true;
-        break;
-      }
-    }
-
-    if (found) {
-      cur.y = resolvedY;
-    } else {
-      // Compact-viewport fallback: re-pack only the horizontal connected component of `cur`
-      // inside [safeMinY, safeMaxY] via zero-GC top-down push + bottom-up clamp (safeGap, then 0px gap).
-      const cluster = SCRATCH_CHASER_COMPACT_CLUSTER;
-      const mark = SCRATCH_CHASER_COMPACT_MARK;
-      const backup = SCRATCH_CHASER_COMPACT_BACKUP;
-      for (let m = 0; m <= i; m += 1) {
-        mark[m] = 0;
-      }
-      mark[i] = 1;
-      cluster[0] = order[i]!;
-      let clusterCount = 1;
-      for (let head = 0; head < clusterCount; head += 1) {
-        const ref = badges[cluster[head]!]!;
-        const refX = ref.x;
-        const refRight = refX + ref.width;
-        if (ref.width <= 0) {
-          continue;
-        }
-        for (let m = 0; m <= i; m += 1) {
-          if (mark[m] !== 0) {
-            continue;
-          }
-          const candIdx = order[m]!;
-          const cand = badges[candIdx]!;
-          if (cand.width > 0 && refX < cand.x + cand.width && cand.x < refRight) {
-            mark[m] = 1;
-            cluster[clusterCount] = candIdx;
-            clusterCount += 1;
-          }
-        }
-      }
-
-      // Deterministic in-place insertion sort of cluster by current (y, x, id, origIndex)
-      for (let a = 1; a < clusterCount; a += 1) {
-        const keyIdx = cluster[a]!;
-        const keySlot = badges[keyIdx]!;
-        const keyY = keySlot.y;
-        const keyX = keySlot.x;
-        const keyId = typeof keySlot.id === 'string' ? keySlot.id : '';
-        let b = a - 1;
-        while (b >= 0) {
-          const cmpIdx = cluster[b]!;
-          const cmpSlot = badges[cmpIdx]!;
-          let cmp = cmpSlot.y - keyY;
+          cmp = xs[cmpIdx]! - keyX;
           if (cmp === 0) {
-            cmp = cmpSlot.x - keyX;
-            if (cmp === 0) {
-              const cmpId = typeof cmpSlot.id === 'string' ? cmpSlot.id : '';
-              if (cmpId !== keyId) {
-                cmp = cmpId < keyId ? -1 : 1;
-              } else {
-                cmp = cmpIdx - keyIdx;
-              }
-            }
+            const cmpId = ids[cmpIdx]!;
+            cmp = cmpId !== keyId ? (cmpId < keyId ? -1 : 1) : cmpIdx - keyIdx;
           }
-          if (cmp <= 0) {
-            break;
-          }
-          cluster[b + 1] = cmpIdx;
-          b -= 1;
         }
-        cluster[b + 1] = keyIdx;
+        if (cmp <= 0) break;
+        order[j + 1] = cmpIdx;
+        j -= 1;
       }
+      order[j + 1] = keyIdx;
+    }
 
-      for (let k = 0; k < clusterCount; k += 1) {
-        backup[k] = badges[cluster[k]!]!.y;
+    for (let i = 1; i < validCount; i += 1) {
+      const curIdx = order[i]!;
+      const curX = xs[curIdx]!;
+      const curW = ws[curIdx]!;
+      const curH = hs[curIdx]!;
+      const curRight = curX + curW;
+      const desiredY = ys[curIdx]!;
+      if (curW <= 0) continue;
+
+      let hasCollision = false;
+      for (let j = 0; j < i; j += 1) {
+        const p = order[j]!;
+        if (
+          ws[p]! > 0 &&
+          curX < xs[p]! + ws[p]! &&
+          xs[p]! < curRight &&
+          desiredY < ys[p]! + hs[p]! &&
+          ys[p]! < desiredY + curH
+        ) {
+          hasCollision = true;
+          break;
+        }
       }
+      if (!hasCollision) continue;
 
-      let compacted = false;
+      let resolvedY = desiredY;
+      let found = false;
       for (let pass = 0; pass < 2; pass += 1) {
         const gap = pass === 0 ? safeGap : 0;
-        if (pass === 1) {
-          if (safeGap === 0) {
-            break;
-          }
-          for (let k = 0; k < clusterCount; k += 1) {
-            badges[cluster[k]!]!.y = backup[k]!;
-          }
-        }
+        if (pass === 1 && safeGap === 0) break;
 
-        // Sweep 1: top-down push
-        for (let k = 0; k < clusterCount; k += 1) {
-          const slot = badges[cluster[k]!]!;
-          let y = slot.y < safeMinY ? safeMinY : slot.y;
-          const sx = slot.x;
-          const sRight = sx + slot.width;
-          for (let p = 0; p < k; p += 1) {
-            const prev = badges[cluster[p]!]!;
-            if (sx < prev.x + prev.width && prev.x < sRight) {
-              const minAllowed = prev.y + prev.height + gap;
-              if (y < minAllowed) {
-                y = minAllowed;
-              }
-            }
-          }
-          slot.y = y;
-        }
-
-        // Sweep 2: bottom-up clamp from safeMaxY
-        for (let k = clusterCount - 1; k >= 0; k -= 1) {
-          const slot = badges[cluster[k]!]!;
-          let y = slot.y > safeMaxY ? safeMaxY : slot.y;
-          const sx = slot.x;
-          const sRight = sx + slot.width;
-          for (let p = k + 1; p < clusterCount; p += 1) {
-            const next = badges[cluster[p]!]!;
-            if (sx < next.x + next.width && next.x < sRight) {
-              const maxAllowed = next.y - slot.height - gap;
-              if (y > maxAllowed) {
-                y = maxAllowed;
-              }
-            }
-          }
-          slot.y = y;
-        }
-
-        let valid = true;
-        for (let k = 0; k < clusterCount; k += 1) {
-          const a = badges[cluster[k]!]!;
-          if (a.y < safeMinY || a.y > safeMaxY) {
-            valid = false;
-            break;
-          }
-          for (let p = k + 1; p < clusterCount; p += 1) {
-            const b = badges[cluster[p]!]!;
+        let upY = desiredY;
+        let upMoved = true;
+        let upIter = 0;
+        while (upMoved && upIter <= i + 1) {
+          upMoved = false;
+          upIter += 1;
+          for (let j = 0; j < i; j += 1) {
+            const p = order[j]!;
             if (
-              a.x < b.x + b.width &&
-              b.x < a.x + a.width &&
-              a.y < b.y + b.height &&
-              b.y < a.y + a.height
+              ws[p]! > 0 &&
+              curX < xs[p]! + ws[p]! &&
+              xs[p]! < curRight &&
+              upY < ys[p]! + hs[p]! &&
+              ys[p]! < upY + curH
             ) {
-              valid = false;
-              break;
+              const candidate = ys[p]! - curH - gap;
+              if (candidate < upY) {
+                upY = candidate;
+                upMoved = true;
+              }
             }
           }
-          if (!valid) {
-            break;
-          }
+          if (upY < safeMinY) break;
         }
-        if (valid) {
-          compacted = true;
+        const upValid = !upMoved && upY >= safeMinY && upY <= safeMaxY;
+
+        let downY = desiredY;
+        let downMoved = true;
+        let downIter = 0;
+        while (downMoved && downIter <= i + 1) {
+          downMoved = false;
+          downIter += 1;
+          for (let j = 0; j < i; j += 1) {
+            const p = order[j]!;
+            if (
+              ws[p]! > 0 &&
+              curX < xs[p]! + ws[p]! &&
+              xs[p]! < curRight &&
+              downY < ys[p]! + hs[p]! &&
+              ys[p]! < downY + curH
+            ) {
+              const candidate = ys[p]! + hs[p]! + gap;
+              if (candidate > downY) {
+                downY = candidate;
+                downMoved = true;
+              }
+            }
+          }
+          if (downY > safeMaxY) break;
+        }
+        const downValid = !downMoved && downY >= safeMinY && downY <= safeMaxY;
+
+        if (upValid && downValid) {
+          resolvedY = desiredY - upY <= downY - desiredY ? upY : downY;
+          found = true;
           break;
         }
+        if (upValid) { resolvedY = upY; found = true; break; }
+        if (downValid) { resolvedY = downY; found = true; break; }
       }
 
-      if (!compacted) {
-        // Restore previously placed badges in the cluster from backup so already-valid
-        // non-overlapping placements are preserved, and clamp the unplaceable badge `cur`
-        // safely within [safeMinY, safeMaxY] with zero NaN leakage.
-        for (let k = 0; k < clusterCount; k += 1) {
-          const slot = badges[cluster[k]!]!;
-          const restoredY = backup[k]!;
-          slot.y = Number.isFinite(restoredY)
-            ? clamp(restoredY, safeMinY, safeMaxY)
-            : safeMinY;
+      if (found) {
+        ys[curIdx] = resolvedY;
+      } else {
+        for (let m = 0; m <= i; m += 1) mark[m] = 0;
+        mark[i] = 1;
+        cluster[0] = curIdx;
+        let clusterCount = 1;
+        for (let head = 0; head < clusterCount; head += 1) {
+          const r = cluster[head]!;
+          if (ws[r]! <= 0) continue;
+          const refX = xs[r]!;
+          const refRight = refX + ws[r]!;
+          for (let m = 0; m <= i; m += 1) {
+            if (mark[m] !== 0) continue;
+            const c = order[m]!;
+            if (ws[c]! > 0 && refX < xs[c]! + ws[c]! && xs[c]! < refRight) {
+              mark[m] = 1;
+              cluster[clusterCount] = c;
+              clusterCount += 1;
+            }
+          }
+        }
+
+        for (let a = 1; a < clusterCount; a += 1) {
+          const keyIdx = cluster[a]!;
+          const keyY = ys[keyIdx]!;
+          const keyX = xs[keyIdx]!;
+          const keyId = ids[keyIdx]!;
+          let b = a - 1;
+          while (b >= 0) {
+            const cmpIdx = cluster[b]!;
+            let cmp = ys[cmpIdx]! - keyY;
+            if (cmp === 0) {
+              cmp = xs[cmpIdx]! - keyX;
+              if (cmp === 0) {
+                const cmpId = ids[cmpIdx]!;
+                cmp = cmpId !== keyId ? (cmpId < keyId ? -1 : 1) : cmpIdx - keyIdx;
+              }
+            }
+            if (cmp <= 0) break;
+            cluster[b + 1] = cmpIdx;
+            b -= 1;
+          }
+          cluster[b + 1] = keyIdx;
+        }
+
+        for (let k = 0; k < clusterCount; k += 1) backup[k] = ys[cluster[k]!]!;
+
+        let compacted = false;
+        for (let pass = 0; pass < 2; pass += 1) {
+          const gap = pass === 0 ? safeGap : 0;
+          if (pass === 1) {
+            if (safeGap === 0) break;
+            for (let k = 0; k < clusterCount; k += 1) ys[cluster[k]!] = backup[k]!;
+          }
+
+          for (let k = 0; k < clusterCount; k += 1) {
+            const idx = cluster[k]!;
+            let y = ys[idx]! < safeMinY ? safeMinY : ys[idx]!;
+            const sx = xs[idx]!;
+            const sRight = sx + ws[idx]!;
+            for (let p = 0; p < k; p += 1) {
+              const pIdx = cluster[p]!;
+              if (sx < xs[pIdx]! + ws[pIdx]! && xs[pIdx]! < sRight) {
+                const minAllowed = ys[pIdx]! + hs[pIdx]! + gap;
+                if (y < minAllowed) y = minAllowed;
+              }
+            }
+            ys[idx] = y;
+          }
+
+          for (let k = clusterCount - 1; k >= 0; k -= 1) {
+            const idx = cluster[k]!;
+            let y = ys[idx]! > safeMaxY ? safeMaxY : ys[idx]!;
+            const sx = xs[idx]!;
+            const sRight = sx + ws[idx]!;
+            const sh = hs[idx]!;
+            for (let p = k + 1; p < clusterCount; p += 1) {
+              const nIdx = cluster[p]!;
+              if (sx < xs[nIdx]! + ws[nIdx]! && xs[nIdx]! < sRight) {
+                const maxAllowed = ys[nIdx]! - sh - gap;
+                if (y > maxAllowed) y = maxAllowed;
+              }
+            }
+            ys[idx] = y;
+          }
+
+          let valid = true;
+          for (let k = 0; k < clusterCount; k += 1) {
+            const aIdx = cluster[k]!;
+            const ay = ys[aIdx]!;
+            if (ay < safeMinY || ay > safeMaxY) { valid = false; break; }
+            const ax = xs[aIdx]!;
+            const aRight = ax + ws[aIdx]!;
+            const aBot = ay + hs[aIdx]!;
+            for (let p = k + 1; p < clusterCount; p += 1) {
+              const bIdx = cluster[p]!;
+              if (
+                ax < xs[bIdx]! + ws[bIdx]! &&
+                xs[bIdx]! < aRight &&
+                ay < ys[bIdx]! + hs[bIdx]! &&
+                ys[bIdx]! < aBot
+              ) {
+                valid = false;
+                break;
+              }
+            }
+            if (!valid) break;
+          }
+          if (valid) { compacted = true; break; }
+        }
+
+        if (!compacted) {
+          for (let k = 0; k < clusterCount; k += 1) {
+            const restoredY = backup[k]!;
+            ys[cluster[k]!] = Number.isFinite(restoredY)
+              ? clamp(restoredY, safeMinY, safeMaxY)
+              : safeMinY;
+          }
         }
       }
     }
-  }
 
-  return validCount;
+    for (let k = 0; k < validCount; k += 1) {
+      const target = slots[k]!;
+      const resolvedY = ys[k]!;
+      try {
+        if (target.y !== resolvedY) target.y = resolvedY;
+      } catch {
+        // Ignore frozen/read-only/throwing-setter badge objects.
+      }
+    }
+    return validCount;
+  } finally {
+    for (let k = 0; k < validCount; k += 1) {
+      slots[k] = null;
+      ids[k] = '';
+    }
+  }
 }
 
 interface PositionedBattleUnit {
@@ -1561,6 +1522,9 @@ function resolvePreviewScenario(): PreviewScenario | null {
 }
 
 export function parseFloorThemeModeQuery(search: string): boolean {
+  if (typeof search !== 'string' || search.length === 0) {
+    return false;
+  }
   const withoutHash = search.split('#', 1)[0] ?? '';
   const queryIndex = withoutHash.indexOf('?');
   const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
@@ -1576,6 +1540,9 @@ export function parseFloorThemeModeQuery(search: string): boolean {
 
 
 export function parseBattleRewardModeQuery(search: string): boolean {
+  if (typeof search !== 'string' || search.length === 0) {
+    return false;
+  }
   const withoutHash = search.split('#', 1)[0] ?? '';
   const queryIndex = withoutHash.indexOf('?');
   const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
@@ -2250,115 +2217,317 @@ function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker | null | und
   breaker.failures = 0;
 }
 
+const MAX_BATTLE_UNITS_SCAN = 64;
+const EMPTY_POSITIONED_BATTLE_UNITS: readonly PositionedBattleUnit[] = Object.freeze([]);
+const EMPTY_RESOLVED_BATTLE_UNITS: ResolvedBattleUnits = Object.freeze({
+  allies: EMPTY_POSITIONED_BATTLE_UNITS,
+  foes: EMPTY_POSITIONED_BATTLE_UNITS,
+  primaryFoe: null,
+});
+
+interface ChaserBadgeScratch {
+  readonly order: Int32Array;
+  readonly cluster: Int32Array;
+  readonly mark: Uint8Array;
+  readonly backup: Float64Array;
+  readonly xs: Float64Array;
+  readonly ys: Float64Array;
+  readonly ws: Float64Array;
+  readonly hs: Float64Array;
+  readonly ids: string[];
+  readonly slots: Array<ChaserStatusBadgeRect | null>;
+}
+
+function ensureChaserBadgeScratch(): ChaserBadgeScratch {
+  if (chaserBadgeScratch === null) {
+    chaserBadgeScratch = {
+      order: new Int32Array(MAX_CHASER_BADGES),
+      cluster: new Int32Array(MAX_CHASER_BADGES),
+      mark: new Uint8Array(MAX_CHASER_BADGES),
+      backup: new Float64Array(MAX_CHASER_BADGES),
+      xs: new Float64Array(MAX_CHASER_BADGES),
+      ys: new Float64Array(MAX_CHASER_BADGES),
+      ws: new Float64Array(MAX_CHASER_BADGES),
+      hs: new Float64Array(MAX_CHASER_BADGES),
+      ids: [],
+      slots: [],
+    };
+  }
+  return chaserBadgeScratch;
+}
+
+function resetChaserBadgeScratch(): void {
+  chaserBadgeScratch = null;
+}
+
+function isSafeBattleUnit(u: unknown): u is UnitView {
+  if (u == null || typeof u !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(u);
+  } catch {
+    return false;
+  }
+}
+
+function safeBoundedBattleLen(arr: readonly UnitView[]): number {
+  try {
+    const rawLen = arr.length;
+    if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+      return 0;
+    }
+    return rawLen > MAX_BATTLE_UNITS_SCAN ? MAX_BATTLE_UNITS_SCAN : Math.floor(rawLen);
+  } catch {
+    return -1;
+  }
+}
+
 export function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
+  if (battle == null || typeof battle !== 'object') {
+    return EMPTY_RESOLVED_BATTLE_UNITS;
+  }
+  try {
+    if (Array.isArray(battle)) {
+      return EMPTY_RESOLVED_BATTLE_UNITS;
+    }
+  } catch {
+    if (lastResolvedBattleRef === battle) {
+      lastResolvedBattleRef = null;
+      lastResolvedBattleUnits = null;
+    }
+    return EMPTY_RESOLVED_BATTLE_UNITS;
+  }
   if (cacheResult && lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
   }
-  const battleAllies = Array.isArray(battle.allies) ? battle.allies : EMPTY_UNIT_VIEW_ARRAY;
-  const battleFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
-  const allies: PositionedBattleUnit[] = [];
-  const frontAllyIdx = resolveBattleFrontAllyIndex(battleAllies);
 
-  let allyBackIdx = 0;
-  for (let i = 0; i < battleAllies.length; i += 1) {
-    const unit = battleAllies[i];
-    if (!isBattleUnitObject(unit)) {
+  let hadFault = false;
+  let battleAllies: readonly UnitView[] = EMPTY_UNIT_VIEW_ARRAY;
+  try {
+    const rawAllies = (battle as unknown as Record<string, unknown>)['allies'];
+    if (Array.isArray(rawAllies)) {
+      battleAllies = rawAllies as readonly UnitView[];
+    }
+  } catch {
+    hadFault = true;
+  }
+
+  let battleFoes: readonly UnitView[] = EMPTY_UNIT_VIEW_ARRAY;
+  try {
+    const rawFoes = (battle as unknown as Record<string, unknown>)['foes'];
+    if (Array.isArray(rawFoes)) {
+      battleFoes = rawFoes as readonly UnitView[];
+    }
+  } catch {
+    hadFault = true;
+  }
+
+  const allyScanLen = safeBoundedBattleLen(battleAllies);
+  if (allyScanLen < 0) {
+    hadFault = true;
+  }
+  const allyUnits: UnitView[] = [];
+  const allySlots: number[] = [];
+  for (let i = 0; i < allyScanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(battleAllies, i);
+    } catch {
+      return EMPTY_RESOLVED_BATTLE_UNITS;
+    }
+    if (!hasOwn) {
       continue;
     }
-    if (i === frontAllyIdx) {
-      allies.push(
-        Object.freeze({
-          unit,
-          slotIndex: i,
-          pos: BATTLE_STAGE_SLOTS.allyFront,
-          size: SPRITE_SIZES.portrait,
-          isFront: true,
-        }),
-      );
-    } else {
-      const slot =
-        BATTLE_STAGE_SLOTS.allyBackSlots[allyBackIdx] ??
-        BATTLE_STAGE_SLOTS.allyBackSlots[BATTLE_STAGE_SLOTS.allyBackSlots.length - 1];
-      allyBackIdx += 1;
-      if (slot !== undefined) {
+    let rawUnit: unknown;
+    try {
+      rawUnit = battleAllies[i];
+    } catch {
+      continue;
+    }
+    if (!isSafeBattleUnit(rawUnit)) {
+      continue;
+    }
+    allyUnits.push(rawUnit);
+    allySlots.push(i);
+  }
+
+  const allies: PositionedBattleUnit[] = [];
+  if (allyUnits.length > 0) {
+    const frontAllyPos = resolveBattleFrontAllyIndex(allyUnits);
+    let allyBackIdx = 0;
+    for (let k = 0; k < allyUnits.length; k += 1) {
+      const unit = allyUnits[k]!;
+      const slotIndex = allySlots[k]!;
+      if (k === frontAllyPos) {
         allies.push(
           Object.freeze({
             unit,
-            slotIndex: i,
-            pos: slot,
-            size: BATTLE_BACK_SPRITE_SIZE,
-            isFront: false,
+            slotIndex,
+            pos: BATTLE_STAGE_SLOTS.allyFront,
+            size: SPRITE_SIZES.portrait,
+            isFront: true,
           }),
         );
+      } else {
+        const slot =
+          BATTLE_STAGE_SLOTS.allyBackSlots[allyBackIdx] ??
+          BATTLE_STAGE_SLOTS.allyBackSlots[BATTLE_STAGE_SLOTS.allyBackSlots.length - 1];
+        allyBackIdx += 1;
+        if (slot !== undefined) {
+          allies.push(
+            Object.freeze({
+              unit,
+              slotIndex,
+              pos: slot,
+              size: BATTLE_BACK_SPRITE_SIZE,
+              isFront: false,
+            }),
+          );
+        }
+      }
+    }
+  }
+
+  const foeScanLen = safeBoundedBattleLen(battleFoes);
+  if (foeScanLen < 0) {
+    hadFault = true;
+  }
+  const foeUnits: UnitView[] = [];
+  const foeSlots: number[] = [];
+  let activeLivingFoePos = -1;
+  let frontLivingFoePos = -1;
+  let anyLivingFoePos = -1;
+  let activeFoePos = -1;
+  for (let i = 0; i < foeScanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(battleFoes, i);
+    } catch {
+      return EMPTY_RESOLVED_BATTLE_UNITS;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let rawUnit: unknown;
+    try {
+      rawUnit = battleFoes[i];
+    } catch {
+      continue;
+    }
+    if (!isSafeBattleUnit(rawUnit)) {
+      continue;
+    }
+    const posIdx = foeUnits.length;
+    foeUnits.push(rawUnit);
+    foeSlots.push(i);
+
+    if (activeLivingFoePos < 0) {
+      const rec = rawUnit as unknown as Record<string, unknown>;
+      let isActive = false;
+      try {
+        isActive = rec['isActive'] === true;
+      } catch {
+        isActive = false;
+      }
+      let isLiving = false;
+      try {
+        const rawHp = rec['hp'];
+        isLiving = typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0;
+      } catch {
+        isLiving = false;
+      }
+      if (isActive && isLiving) {
+        activeLivingFoePos = posIdx;
+      } else {
+        if (isActive && activeFoePos < 0) {
+          activeFoePos = posIdx;
+        }
+        if (isLiving) {
+          if (anyLivingFoePos < 0) {
+            anyLivingFoePos = posIdx;
+          }
+          if (frontLivingFoePos < 0) {
+            let isFrontRow = false;
+            try {
+              isFrontRow = rec['row'] === 'front';
+            } catch {
+              isFrontRow = false;
+            }
+            if (isFrontRow) {
+              frontLivingFoePos = posIdx;
+            }
+          }
+        }
       }
     }
   }
 
   const foes: PositionedBattleUnit[] = [];
-  const activeLivingFoeIdx = battleFoes.findIndex(
-    (u) => isBattleUnitObject(u) && u.isActive === true && Number.isFinite(u.hp) && u.hp > 0,
-  );
-  const frontLivingFoeIdx = battleFoes.findIndex(
-    (u) => isBattleUnitObject(u) && u.row === 'front' && Number.isFinite(u.hp) && u.hp > 0,
-  );
-  const anyLivingFoeIdx = battleFoes.findIndex(
-    (u) => isBattleUnitObject(u) && Number.isFinite(u.hp) && u.hp > 0,
-  );
-  const activeFoeIdx = battleFoes.findIndex((u) => isBattleUnitObject(u) && u.isActive === true);
-  const frontFoeIdx =
-    activeLivingFoeIdx >= 0
-      ? activeLivingFoeIdx
-      : frontLivingFoeIdx >= 0
-        ? frontLivingFoeIdx
-        : anyLivingFoeIdx >= 0
-          ? anyLivingFoeIdx
-          : activeFoeIdx >= 0
-            ? activeFoeIdx
-            : battleFoes.findIndex((u) => isBattleUnitObject(u));
-
   let primaryFoe: UnitView | null = null;
-  let foeBackIdx = 0;
-  for (let i = 0; i < battleFoes.length; i += 1) {
-    const unit = battleFoes[i];
-    if (!isBattleUnitObject(unit)) {
-      continue;
-    }
-    if (i === frontFoeIdx) {
-      primaryFoe = unit;
-      foes.push(
-        Object.freeze({
-          unit,
-          slotIndex: i,
-          pos: BATTLE_STAGE_SLOTS.foeFront,
-          size: SPRITE_SIZES.portrait,
-          isFront: true,
-        }),
-      );
-    } else {
-      const slot =
-        BATTLE_STAGE_SLOTS.foeBackSlots[foeBackIdx] ??
-        BATTLE_STAGE_SLOTS.foeBackSlots[BATTLE_STAGE_SLOTS.foeBackSlots.length - 1];
-      foeBackIdx += 1;
-      if (slot !== undefined) {
+  if (foeUnits.length > 0) {
+    const frontFoePos =
+      activeLivingFoePos >= 0
+        ? activeLivingFoePos
+        : frontLivingFoePos >= 0
+          ? frontLivingFoePos
+          : anyLivingFoePos >= 0
+            ? anyLivingFoePos
+            : activeFoePos >= 0
+              ? activeFoePos
+              : 0;
+    let foeBackIdx = 0;
+    for (let k = 0; k < foeUnits.length; k += 1) {
+      const unit = foeUnits[k]!;
+      const slotIndex = foeSlots[k]!;
+      if (k === frontFoePos) {
+        primaryFoe = unit;
         foes.push(
           Object.freeze({
             unit,
-            slotIndex: i,
-            pos: slot,
-            size: BATTLE_BACK_SPRITE_SIZE,
-            isFront: false,
+            slotIndex,
+            pos: BATTLE_STAGE_SLOTS.foeFront,
+            size: SPRITE_SIZES.portrait,
+            isFront: true,
           }),
         );
+      } else {
+        const slot =
+          BATTLE_STAGE_SLOTS.foeBackSlots[foeBackIdx] ??
+          BATTLE_STAGE_SLOTS.foeBackSlots[BATTLE_STAGE_SLOTS.foeBackSlots.length - 1];
+        foeBackIdx += 1;
+        if (slot !== undefined) {
+          foes.push(
+            Object.freeze({
+              unit,
+              slotIndex,
+              pos: slot,
+              size: BATTLE_BACK_SPRITE_SIZE,
+              isFront: false,
+            }),
+          );
+        }
       }
     }
   }
 
-  const resolved: ResolvedBattleUnits = Object.freeze({
-    allies: Object.freeze(allies),
-    foes: Object.freeze(foes),
-    primaryFoe,
-  });
-  if (cacheResult) {
+  try {
+    if (Array.isArray(battle)) {
+      return EMPTY_RESOLVED_BATTLE_UNITS;
+    }
+  } catch {
+    return EMPTY_RESOLVED_BATTLE_UNITS;
+  }
+
+  const resolved: ResolvedBattleUnits =
+    allies.length === 0 && foes.length === 0 && primaryFoe === null
+      ? EMPTY_RESOLVED_BATTLE_UNITS
+      : Object.freeze({
+          allies: allies.length === 0 ? EMPTY_POSITIONED_BATTLE_UNITS : Object.freeze(allies),
+          foes: foes.length === 0 ? EMPTY_POSITIONED_BATTLE_UNITS : Object.freeze(foes),
+          primaryFoe,
+        });
+  if (cacheResult && !hadFault) {
     lastResolvedBattleRef = battle;
     lastResolvedBattleUnits = resolved;
   }
@@ -8739,7 +8908,16 @@ export class ExploreScene extends Phaser.Scene {
               hasPendingReward ||
               (typeof this.shrineOfferModal?.isOpen === 'function' &&
                 this.shrineOfferModal.isOpen() === true);
-            if ((prevPhase === 'battle' && nextPhase !== 'battle') || openedRewardModal) {
+            const hasBossPhaseTransition =
+              prevPhase === 'battle' &&
+              nextPhase === 'battle' &&
+              this.isLiveRafLoopRunning() &&
+              this.hasDeferredBossPhaseTransitionEvent(postFlushState);
+            if (
+              (prevPhase === 'battle' && nextPhase !== 'battle') ||
+              openedRewardModal ||
+              hasBossPhaseTransition
+            ) {
               splitDeferredBattleExitRedraw = true;
             }
             this.dispatchQueuedPostBattleExitMove(queuedExitMoveDir);
@@ -13366,6 +13544,49 @@ export class ExploreScene extends Phaser.Scene {
     return loop?.running === true;
   }
 
+  private hasDeferredBossPhaseTransitionEvent(state: RunState | null | undefined): boolean {
+    if (state == null) {
+      return false;
+    }
+    let events: unknown;
+    let rawLen: number;
+    try {
+      events = state.lastEvents;
+      if (!Array.isArray(events)) {
+        return false;
+      }
+      rawLen = events.length;
+    } catch {
+      return false;
+    }
+    const scanLen =
+      typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+        ? Math.min(Math.floor(rawLen), 64)
+        : 0;
+    for (let i = 0; i < scanLen; i += 1) {
+      try {
+        if (!Object.prototype.hasOwnProperty.call(events, i)) {
+          continue;
+        }
+        const ev = (events as readonly unknown[])[i] as { readonly type?: unknown } | null | undefined;
+        if (ev == null || typeof ev !== 'object') {
+          continue;
+        }
+        const evType = ev.type;
+        if (
+          evType === 'boss_phase_changed' ||
+          evType === 'boss_summoned' ||
+          evType === 'boss_element_shifted'
+        ) {
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  }
+
   private shouldSliceBootPrewarm(): boolean {
     if (this.isLiveRafLoopRunning()) {
       return true;
@@ -13431,6 +13652,12 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       } else {
+        const deferMidBattleBossPhaseSave =
+          this.sceneCreated === true &&
+          this.isLiveRafLoopRunning() &&
+          prevState.phase === 'battle' &&
+          nextState.phase === 'battle' &&
+          nextState.floor === prevState.floor;
         const isCriticalRunTransition =
           nextState.phase !== prevState.phase ||
           nextState.floor !== prevState.floor ||
@@ -13462,7 +13689,7 @@ export class ExploreScene extends Phaser.Scene {
                   ev.type === 'pact_resolved' ||
                   ev.type === 'boss_defeated' ||
                   ev.type === 'unit_fainted' ||
-                  ev.type === 'boss_phase_changed'),
+                  (!deferMidBattleBossPhaseSave && ev.type === 'boss_phase_changed')),
             ));
         if (isCriticalRunTransition) {
           this.cancelPendingRunSave();
@@ -25609,6 +25836,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => resetOffscreenBreaker(this.battleBackdropBreaker));
     safeRun(() => resetOffscreenBreaker(this.railSpriteBreaker));
     safeRun(() => resetOffscreenBreaker(this.settlementBackdropBreaker));
+    safeRun(() => resetChaserBadgeScratch());
     safeRun(() => this.invalidateSynergyHudBoundsCache(true));
     this.pendingResizeCodexButtonPosResolve = false;
     safeRun(() => this.cancelCodexIdlePrewarm());
