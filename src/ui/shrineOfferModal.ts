@@ -272,7 +272,15 @@ function appendShrineHighlightedText(
     if (match.index > lastIdx) {
       targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx, match.index)));
     }
-    targetEl.appendChild(createEl('span', 'nc-shrine-num nc-num', match[0]));
+    const afterMatch = safeText.slice(match.index + match[0].length).trimStart();
+    const isCapLimit = afterMatch.startsWith('层上限') || afterMatch.startsWith('上限');
+    targetEl.appendChild(
+      createEl(
+        'span',
+        isCapLimit ? 'nc-shrine-num nc-num nc-shrine-num--cap' : 'nc-shrine-num nc-num',
+        match[0],
+      ),
+    );
     lastIdx = match.index + match[0].length;
   }
   if (!matched) {

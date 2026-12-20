@@ -152,7 +152,7 @@ const MINIMAP_WALL_VISIBLE_STROKE = PALETTE.textMuted;
 const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 1);
 const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.06);
 const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
-const MINIMAP_STAIRS_UNLOCKED_HALO_FILL = withAlpha(PALETTE.jadeBright, 0.34);
+const MINIMAP_STAIRS_UNLOCKED_HALO_FILL = withAlpha(PALETTE.jadeBright, 0.24);
 const MINIMAP_STAIRS_UNLOCKED_RING_STROKE = PALETTE.jadeBright;
 const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
   'encounter',
@@ -3838,14 +3838,6 @@ function buildPartyEotWarningRow(eot: UnitEotWarningView): PartyPopoverTacticalR
   }
 
   const lethalRisk = safeHudProp<unknown>(eot, 'lethalRisk', false) === true;
-  const tone: SafeAffixPolarity = lethalRisk ? 'cursed' : 'tradeoff';
-  const rawBadgeLabel = sanitizePopoverCopy(safeHudProp<unknown>(eot, 'badgeLabel', undefined));
-  const badgePart = rawBadgeLabel.length > 0 ? rawBadgeLabel : '蚀/鸣损血';
-  const tag =
-    lethalRisk && !badgePart.includes('致死')
-      ? `◆ 回合末预警 · ${badgePart} · 致死`
-      : `◆ 回合末预警 · ${badgePart}`;
-
   const rawCorrode = safeHudProp<unknown>(eot, 'corrodeDamage', undefined);
   const corrodeDmg =
     typeof rawCorrode === 'number' && Number.isFinite(rawCorrode) ? safeInt(rawCorrode, 0) : 0;
@@ -3855,6 +3847,15 @@ function buildPartyEotWarningRow(eot: UnitEotWarningView): PartyPopoverTacticalR
   const rawNet = safeHudProp<unknown>(eot, 'netHpDamage', undefined);
   const netHpDmg =
     typeof rawNet === 'number' && Number.isFinite(rawNet) ? safeInt(rawNet, 0) : totalDmg;
+  const isFullyShielded = !lethalRisk && netHpDmg === 0;
+  const tone: SafeAffixPolarity = lethalRisk ? 'cursed' : isFullyShielded ? 'positive' : 'tradeoff';
+  const rawBadgeLabel = sanitizePopoverCopy(safeHudProp<unknown>(eot, 'badgeLabel', undefined));
+  const badgePart = rawBadgeLabel.length > 0 ? rawBadgeLabel : '蚀/鸣损血';
+  const tag = isFullyShielded
+    ? `◆ 回合末护盾抵消 · 盾抵${totalDmg}`
+    : lethalRisk && !badgePart.includes('致死')
+      ? `◆ 回合末预警 · ${badgePart} · 致死`
+      : `◆ 回合末预警 · ${badgePart}`;
 
   const sourceParts: string[] = [];
   if (corrodeDmg > 0) {
@@ -5345,9 +5346,10 @@ function buildMinimapLegend(): {
   const drawExitLegend = (ctx: CanvasRenderingContext2D): void => {
     if (lastExitUnlocked) {
       ctx.fillStyle = MINIMAP_STAIRS_UNLOCKED_HALO_FILL; ctx.beginPath(); ctx.arc(6, 6, 5.6, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = MINIMAP_STAIRS_UNLOCKED_RING_STROKE; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(6, 6, 5.1, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = MINIMAP_STAIRS_UNLOCKED_RING_STROKE; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.arc(6, 6, 5.1, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.92); ctx.beginPath(); ctx.arc(6, 6, 4.25, 0, Math.PI * 2); ctx.fill();
     }
-    drawRoomMarker(ctx, 'exit', 6, 6, lastExitUnlocked ? 9.5 : 11);
+    drawRoomMarker(ctx, 'exit', 6, 6, lastExitUnlocked ? 7.4 : 11);
   };
   const redrawIcons = (stairsUnlocked?: boolean): void => {
     if (stairsUnlocked !== undefined) {
@@ -6636,7 +6638,7 @@ export function mountHud(
     if (destroyed || mixerOpen === nextOpen) {
       return;
     }
-    if (nextOpen && (hasOtherVisibleDialog() || handlers?.isGlobalHotkeyBlocked?.('m') === true)) {
+    if (nextOpen && (hasOtherVisibleDialog() || readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true)) {
       return;
     }
     mixerOpen = nextOpen;
@@ -6644,10 +6646,10 @@ export function mountHud(
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
     syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
     if (!nextOpen) {
-      handlers?.onCommitAudioPreferences?.();
+      readHudHandler(handlers, 'onCommitAudioPreferences')?.();
     }
     if (opts?.playSound === true) {
-      handlers?.onUiSound?.('focus');
+      readHudHandler(handlers, 'onUiSound')?.('focus');
     }
     if (nextOpen) {
       if (inspectedSkillSlot !== null || !skillPopover.hidden) {
@@ -7501,7 +7503,7 @@ export function mountHud(
   let pactPopoverFocused = false;
   let pactPopoverPinned = false;
   let pactPopoverHoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  let lastPactPopoverKey = '';
+  let lastPactPopoverKey = ''; let pactPopoverHasDom = false; let pactPopoverPrevBattleDom = false;
   let lastPactActiveAllyAlive = true;
   let lastPactIsPartyFull = false;
   let lastPactHasInteractiveActions = false;
@@ -7533,7 +7535,7 @@ export function mountHud(
   let lastHighlightedSkillSlot: number | null = null;
   let lastSkillInspectBtnVisible = false;
   let lastSkillInspectBtnActive = false;
-  let lastSkillPopoverKey = ''; let skillPopoverHasDom = false;
+  let lastSkillPopoverKey = ''; let skillPopoverHasDom = false; let skillPopoverPrevBattleDom = false;
   let lastBindingTargetMetaKey = '';
   let lastBattleTargetKey = '';
   let lastPactSetupHintKey = '';
@@ -8880,9 +8882,10 @@ export function mountHud(
       setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
       setElementClass(root, 'nc-hud--skill-open', false);
     }
-    if (purgeDom && (skillPopoverHasDom || lastSkillPopoverKey !== '')) {
+    if ((purgeDom || skillPopoverPrevBattleDom) && (skillPopoverHasDom || lastSkillPopoverKey !== '')) {
       lastSkillPopoverKey = '';
       skillPopoverHasDom = false;
+      skillPopoverPrevBattleDom = false;
       // R69-B9K ([R165-4]): Purge stale prior-battle DOM snapshot on battle exit / outro / destroy
       skillPopTitle.textContent = '';
       skillPopBadges.replaceChildren();
@@ -9028,6 +9031,7 @@ export function mountHud(
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
       skillPopoverHasDom = true;
+      skillPopoverPrevBattleDom = false;
       skillPopTitle.textContent = `[${safeKeyHint}] ${safeSkillName}`;
       skillPopBadges.replaceChildren();
       if (interruptsBossCharge) {
@@ -9290,12 +9294,17 @@ export function mountHud(
       lastTargetPopoverKey = '';
       lastTargetMemoBattleRef = null;
       lastTargetMemoOverrideKey = null;
-      // R69-B9L ([R166-4]): Purge stale hidden prior-battle [I]/[P] DOM on direct Battle A -> Battle B
+      // R69-B9L ([R166-4]) + R69-B9M ([R167-3]): Purge stale prior-battle [I]/[P] DOM immediately when hidden,
+      // or arm prev-battle flag when open so any Battle B close immediately purges Battle A DOM.
       if (skillPopover.hidden && (skillPopoverHasDom || lastSkillPopoverKey !== '')) {
         closeSkillPopover(true);
+      } else if (skillPopoverHasDom || lastSkillPopoverKey !== '') {
+        skillPopoverPrevBattleDom = true;
       }
-      if (pactPopover.hidden && lastPactPopoverKey !== '') {
+      if (pactPopover.hidden && (pactPopoverHasDom || lastPactPopoverKey !== '')) {
         closePactPopover(true);
+      } else if (pactPopoverHasDom || lastPactPopoverKey !== '') {
+        pactPopoverPrevBattleDom = true;
       }
     }
 
@@ -9698,8 +9707,10 @@ export function mountHud(
       pactPopover.hidden = true;
       setElementClass(root, 'nc-hud--pact-open', false);
     }
-    if (purgeDom && lastPactPopoverKey !== '') {
+    if ((purgeDom || pactPopoverPrevBattleDom) && (pactPopoverHasDom || lastPactPopoverKey !== '')) {
       lastPactPopoverKey = '';
+      pactPopoverHasDom = false;
+      pactPopoverPrevBattleDom = false;
       // R69-B9K ([R165-4]): Purge stale prior-battle header & body DOM on battle exit / outro / destroy
       pactPopTitle.textContent = '';
       pactPopChance.textContent = '';
@@ -9874,6 +9885,8 @@ export function mountHud(
 
     if (pactContentChanged) {
       lastPactPopoverKey = nextKey;
+      pactPopoverHasDom = true;
+      pactPopoverPrevBattleDom = false;
       pactPopTitle.textContent = `✦ 结契预判 · ${safeTargetName}`;
       pactPopChance.textContent = `${chance}%`;
       if (safeRem !== null && safeMax !== null) {
@@ -10095,7 +10108,7 @@ export function mountHud(
       if (pinnedPartySlot !== null) {
         closePartyAffixPopover();
       }
-      handlers?.onSelectPartySlot?.(idx);
+      readHudHandler(handlers, 'onSelectPartySlot')?.(idx);
     });
     partySlots.push(slot);
     partyStrip.appendChild(slot.wrap);
@@ -10533,9 +10546,14 @@ export function mountHud(
       } else if (safeAffixes.length > 0 && hasTacticalRows) {
         partyAffixPopCount.textContent = `战况 · 共 ${safeAffixes.length} 条词条`;
       } else if (hasSwitchForecast && hasEotWarning) {
-        partyAffixPopCount.textContent = '换阵 · 回合末预警';
+        partyAffixPopCount.textContent =
+          eotRow?.tone === 'positive' ? '换阵 · 回合末抵消' : '换阵 · 回合末预警';
       } else {
-        partyAffixPopCount.textContent = hasSwitchForecast ? '换阵预判' : '回合末预警';
+        partyAffixPopCount.textContent = hasSwitchForecast
+          ? '换阵预判'
+          : eotRow?.tone === 'positive'
+            ? '回合末抵消'
+            : '回合末预警';
       }
 
       const rows: HTMLDivElement[] = [];
@@ -12232,8 +12250,8 @@ export function mountHud(
       pinnedRelicId = relicId;
     }
     syncRelicPopover();
-    handlers?.onUiSound?.('focus');
-    handlers?.onSelectRelic?.(relicId);
+    readHudHandler(handlers, 'onUiSound')?.('focus');
+    readHudHandler(handlers, 'onSelectRelic')?.(relicId);
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
@@ -12276,7 +12294,7 @@ export function mountHud(
       pinnedSynergyTag = tag;
     }
     syncRelicPopover();
-    handlers?.onUiSound?.('focus');
+    readHudHandler(handlers, 'onUiSound')?.('focus');
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
@@ -12325,7 +12343,7 @@ export function mountHud(
       pinnedDownsideLedger = true;
     }
     syncRelicPopover();
-    handlers?.onUiSound?.('focus');
+    readHudHandler(handlers, 'onUiSound')?.('focus');
   };
 
   const onDownsidePointerOver = (): void => {
@@ -13272,7 +13290,8 @@ export function mountHud(
 
     const hasInteractiveActions =
       !lastBattleOutroClass &&
-      (handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined);
+      (readHudHandler(handlers, 'onUseSkill') !== undefined ||
+        readHudHandler(handlers, 'onAttemptPact') !== undefined);
     const canPact = activeAllyAlive && bindingConditionMet && !attemptsExhausted;
     const isPartyFull = validAllyCount >= 3;
     lastPactActiveAllyAlive = activeAllyAlive;
@@ -13610,7 +13629,7 @@ export function mountHud(
         }
       }
 
-      const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
+      const showTargetCycle = readHudHandler(handlers, 'onCycleTarget') !== undefined && livingFoeCount >= 2;
       if (showTargetCycle) {
         const fallbackFoe = firstLivingFoe;
         const rawFallbackName = isSafeHudRecord(fallbackFoe) ? safeHudProp<unknown>(fallbackFoe, 'name', undefined) : undefined;
@@ -13838,7 +13857,7 @@ export function mountHud(
     if (mixerOpen) {
       setMixerOpen(false);
     }
-    handlers?.onOpenCodex?.();
+    readHudHandler(handlers, 'onOpenCodex')?.();
   };
 
   const onSaveClick = (): void => {
@@ -13849,7 +13868,7 @@ export function mountHud(
     if (mixerOpen) {
       setMixerOpen(false);
     }
-    handlers?.onManualSave?.();
+    readHudHandler(handlers, 'onManualSave')?.();
   };
 
   const onMuteClick = (): void => {
@@ -13857,7 +13876,7 @@ export function mountHud(
       return;
     }
     blurSafe(muteBtn);
-    handlers?.onToggleMute?.();
+    readHudHandler(handlers, 'onToggleMute')?.();
   };
 
   const onMixerToggleClick = (): void => {
@@ -13872,7 +13891,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    handlers?.onToggleMute?.();
+    readHudHandler(handlers, 'onToggleMute')?.();
   };
 
   const onMixerCloseClick = (event?: MouseEvent): void => {
@@ -13893,7 +13912,7 @@ export function mountHud(
     applyMixerSliderDom(masterSliderRow, pct);
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
-    handlers?.onSetMasterVolume?.(pct / 100);
+    readHudHandler(handlers, 'onSetMasterVolume')?.(pct / 100);
   };
 
   const onSfxSliderInput = (): void => {
@@ -13905,7 +13924,7 @@ export function mountHud(
     applyMixerSliderDom(sfxSliderRow, pct);
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
-    handlers?.onSetSfxVolume?.(pct / 100);
+    readHudHandler(handlers, 'onSetSfxVolume')?.(pct / 100);
   };
 
   const onAmbienceSliderInput = (): void => {
@@ -13917,15 +13936,15 @@ export function mountHud(
     applyMixerSliderDom(ambienceSliderRow, pct);
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
-    handlers?.onSetAmbienceVolume?.(pct / 100);
+    readHudHandler(handlers, 'onSetAmbienceVolume')?.(pct / 100);
   };
 
   const onMixerSliderChange = (): void => {
     if (destroyed) {
       return;
     }
-    handlers?.onCommitAudioPreferences?.();
-    handlers?.onUiSound?.('focus');
+    readHudHandler(handlers, 'onCommitAudioPreferences')?.();
+    readHudHandler(handlers, 'onUiSound')?.('focus');
   };
 
   const readBtnSkillIndex = (btn: HTMLButtonElement, fallback: number): number => {
@@ -14295,7 +14314,7 @@ export function mountHud(
     skillBtn0.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
-    handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn0, 0));
+    readHudHandler(handlers, 'onUseSkill')?.(readBtnSkillIndex(skillBtn0, 0));
   };
 
   const onSkill1Click = (): void => {
@@ -14305,7 +14324,7 @@ export function mountHud(
     skillBtn1.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
-    handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn1, 1));
+    readHudHandler(handlers, 'onUseSkill')?.(readBtnSkillIndex(skillBtn1, 1));
   };
 
   const onSkill2Click = (): void => {
@@ -14315,7 +14334,7 @@ export function mountHud(
     skillBtn2.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
-    handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn2, 2));
+    readHudHandler(handlers, 'onUseSkill')?.(readBtnSkillIndex(skillBtn2, 2));
   };
 
   const onTargetClick = (): void => {
@@ -14323,7 +14342,7 @@ export function mountHud(
       return;
     }
     targetBtn.blur();
-    handlers?.onCycleTarget?.();
+    readHudHandler(handlers, 'onCycleTarget')?.();
   };
 
   const onSkillInspectClick = (): void => {
@@ -14338,7 +14357,7 @@ export function mountHud(
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
     cycleSkillInspect();
     if (hasSkills) {
-      handlers?.onUiSound?.('focus');
+      readHudHandler(handlers, 'onUiSound')?.('focus');
     }
   };
 
@@ -14380,7 +14399,7 @@ export function mountHud(
       }
     }
     if (changed) {
-      handlers?.onUiSound?.('focus');
+      readHudHandler(handlers, 'onUiSound')?.('focus');
     }
   }
 
@@ -14412,7 +14431,7 @@ export function mountHud(
       targetInspectorPinned = true;
     }
     syncTargetPopover();
-    handlers?.onUiSound?.('focus');
+    readHudHandler(handlers, 'onUiSound')?.('focus');
   }
 
   const onTargetInspectClick = (): void => {
@@ -14704,7 +14723,7 @@ export function mountHud(
       restoreFocusToActiveTargetTab();
     }
     if (prevOverrideKey !== nextOverrideKey || !wasPinned) {
-      handlers?.onUiSound?.('focus');
+      readHudHandler(handlers, 'onUiSound')?.('focus');
     }
     return true;
   }
@@ -14888,7 +14907,7 @@ export function mountHud(
       }
     }
     if (prevOverrideKey !== nextOverrideKey || !wasPinned) {
-      handlers?.onUiSound?.('focus');
+      readHudHandler(handlers, 'onUiSound')?.('focus');
     }
   };
 
@@ -15079,7 +15098,7 @@ export function mountHud(
       pactPopoverPinned = true;
     }
     syncPactPopover();
-    handlers?.onUiSound?.('focus');
+    readHudHandler(handlers, 'onUiSound')?.('focus');
   }
 
   const onFactorBonusChipClick = (event: MouseEvent): void => {
@@ -15119,7 +15138,7 @@ export function mountHud(
     closeSkillPopover();
     closeTargetPopover();
     closePactPopover();
-    handlers?.onAttemptPact?.();
+    readHudHandler(handlers, 'onAttemptPact')?.();
   };
 
   const onFleeClick = (): void => {
@@ -15130,7 +15149,7 @@ export function mountHud(
     closeSkillPopover();
     closeTargetPopover();
     closePactPopover();
-    handlers?.onFlee?.();
+    readHudHandler(handlers, 'onFlee')?.();
   };
 
   const onCoachDismissClick = (): void => {
@@ -15138,7 +15157,7 @@ export function mountHud(
       return;
     }
     coachDismissBtn.blur();
-    handlers?.onDismissOnboarding?.();
+    readHudHandler(handlers, 'onDismissOnboarding')?.();
   };
 
   const onRelicToastDismissClick = (): void => {
@@ -15146,7 +15165,7 @@ export function mountHud(
       return;
     }
     relicToastDismissBtn.blur();
-    handlers?.onDismissRelicToast?.();
+    readHudHandler(handlers, 'onDismissRelicToast')?.();
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
@@ -15286,7 +15305,7 @@ export function mountHud(
         !targetExternalEditable &&
         !activeExternalEditable &&
         !isOtherDialogOpen() &&
-        handlers?.isGlobalHotkeyBlocked?.('m') !== true
+        readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') !== true
       ) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -15311,7 +15330,7 @@ export function mountHud(
         const nextTarget = mixerFocusables[nextIdx];
         if (focusSafe(nextTarget)) {
           if (count > 1 || nextTarget !== curMixerEl) {
-            handlers?.onUiSound?.('focus');
+            readHudHandler(handlers, 'onUiSound')?.('focus');
           }
         }
         return;
@@ -15325,24 +15344,24 @@ export function mountHud(
           return;
         }
         if (keyLowerMixer === 'm') {
-          if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+          if (readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true) {
             return;
           }
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          handlers?.onToggleMute?.();
+          readHudHandler(handlers, 'onToggleMute')?.();
           return;
         }
         if (keyLowerMixer === 'c') {
-          if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+          if (readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('c') === true) {
             return;
           }
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           setMixerOpen(false);
-          handlers?.onOpenCodex?.();
+          readHudHandler(handlers, 'onOpenCodex')?.();
           return;
         }
         if (isSkillInspectMixerKey) {
@@ -15472,7 +15491,7 @@ export function mountHud(
         mixerOpen ||
         hasVisibleBlockingModal() ||
         isOtherDialogOpen() ||
-        handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+        readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
         !canToggleTargetInspector()
       ) {
         return;
@@ -15490,7 +15509,7 @@ export function mountHud(
         mixerOpen ||
         hasVisibleBlockingModal() ||
         isOtherDialogOpen() ||
-        handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+        readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
         !canShowPactPopover()
       ) {
         return;
@@ -15498,17 +15517,17 @@ export function mountHud(
       event.preventDefault();
       togglePactPopoverPinned();
     } else if (keyLower === 'c') {
-      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+      if (isOtherDialogOpen() || readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('c') === true) {
         return;
       }
       event.preventDefault();
-      handlers?.onOpenCodex?.();
+      readHudHandler(handlers, 'onOpenCodex')?.();
     } else if (keyLower === 'm') {
-      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+      if (isOtherDialogOpen() || readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true) {
         return;
       }
       event.preventDefault();
-      handlers?.onToggleMute?.();
+      readHudHandler(handlers, 'onToggleMute')?.();
     }
   };
 
@@ -15897,7 +15916,7 @@ export function mountHud(
       return;
     }
     blurSafe(motionBtn);
-    handlers?.onToggleMotionMode?.();
+    readHudHandler(handlers, 'onToggleMotionMode')?.();
   };
 
   const onEntranceSkipHintClick = (): void => {
@@ -15911,7 +15930,7 @@ export function mountHud(
     } catch {
       // Guard throwing blur() stubs
     }
-    handlers?.onSkipBattleEntrance?.();
+    readHudHandler(handlers, 'onSkipBattleEntrance')?.();
   };
 
   codexBtn.addEventListener('click', onCodexClick);
@@ -17460,7 +17479,7 @@ export function mountHud(
       mixerOpen ||
       hasVisibleBlockingModal() ||
       hasOtherVisibleDialog() ||
-      handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+      readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
       !canToggleTargetInspector()
     ) {
       return false;
@@ -17475,7 +17494,7 @@ export function mountHud(
       mixerOpen ||
       hasVisibleBlockingModal() ||
       hasOtherVisibleDialog() ||
-      handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+      readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
       !canShowPactPopover()
     ) {
       return false;
@@ -17513,4 +17532,16 @@ export function mountHud(
     syncModalOverlayVisibility,
     destroy,
   };
+}
+
+function readHudHandler<K extends keyof UiActionHandlers>(
+  handlers: UiActionHandlers | null | undefined,
+  key: K,
+): UiActionHandlers[K] | undefined {
+  try {
+    const fn = handlers?.[key];
+    return typeof fn === 'function' ? fn : undefined;
+  } catch {
+    return undefined;
+  }
 }
