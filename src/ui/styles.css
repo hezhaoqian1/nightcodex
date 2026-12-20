@@ -347,6 +347,12 @@
   display: none;
 }
 
+/* R69-B9B (@mon-qa [QA-Vis-WhisperLineClampSliver][P1]): Clip multi-line clamped whisper paint strictly at content-box so line 3/4 ascenders never bleed into 2px bottom padding above the bottom border, while preserving base & compact .nc-whisper-bar overflow: hidden contracts */
+.nc-hud > .nc-whisper-bar {
+  overflow: clip;
+  overflow-clip-margin: content-box;
+}
+
 .nc-whisper-bar--saved {
   border-color: var(--nc-ally-teal);
   color: var(--nc-jade-bright);
@@ -10702,6 +10708,11 @@
     gap: 2px;
   }
 
+  /* R69-B9B (16781 R140 Top #2): Snap 720p [T] popover fold cleanly to the 122px inter-section gutter below Intent border (0px Row-4 sliced glyphs at scrollTop=0 while preserving base <=132px clearance & Push #44 unmasked 3px dashed amber border) */
+  .nc-binding-bar > .nc-target-popover {
+    max-height: 122px;
+  }
+
   .nc-target-pop-head {
     padding-bottom: 2px;
     line-height: 1.15;
@@ -10964,13 +10975,13 @@
     line-clamp: 3;
   }
 
-  /* R69-B8X (16781 R139 Top #2): Eliminate 1-2px CJK descender clipping on 720p blocked skill popover status & 3-line description while preserving r33/r46 base rules */
+  /* R69-B8X (16781 R139 Top #2) + R69-B9B (16781 R140 Top #4): Eliminate 1-2px CJK descender clipping on 720p blocked skill popover status & 3-line description; use exact integer 16px (3 x 16 = 48px, 0px 47/48 subpixel drift) on compact blocked desc while preserving r33/r46 base rules */
   .nc-binding-bar > .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-status {
     line-height: 1.32;
   }
 
   .nc-binding-bar > .nc-skill-popover--has-impact.nc-skill-popover--blocked.nc-skill-popover--impact-compact .nc-skill-pop-desc {
-    line-height: 1.32;
+    line-height: 16px;
   }
 
   /* R67-A Finding #5: Relax 1280x720 impact skill popover cap (122px -> 152px) & 3-line desc clamp
@@ -16744,6 +16755,11 @@
   }
 
   .nc-target-popover {
+    max-height: 118px;
+  }
+
+  /* R69-B9B: Match (0,2,0) specificity of <=780px .nc-binding-bar > .nc-target-popover so <=680px strictly enforces 118px */
+  .nc-binding-bar > .nc-target-popover {
     max-height: 118px;
   }
 
