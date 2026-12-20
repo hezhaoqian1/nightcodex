@@ -18,6 +18,7 @@
     "verify:receipt": "node --import ./tools/balance/ts-loader.mjs tools/release/verify-receipt.ts",
     "bundle:release": "node --import ./tools/balance/ts-loader.mjs tools/release/bundle.ts",
     "doctor:release": "node --import ./tools/balance/ts-loader.mjs tools/release/doctor.ts",
+    "inspect:release": "node --import ./tools/balance/ts-loader.mjs tools/release/inspect.ts",
     "preview": "vite preview --host 127.0.0.1 --port 16780",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",

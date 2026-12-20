@@ -187,13 +187,26 @@ npm run verify:receipt -- /srv/handoff/v0.1.0/receipt.json --bundle-dir /srv/han
 3. 提交前双路自验真与原子回滚：在同父目录暂存区内同步通过 `verifyReleaseReceipt --bundle-dir` 与流式 `verifySha256SumsManifest` 后再原子 `rename` 到目标目录；`--force` 覆盖期间若提交失败将自动回滚原目录（回滚异常时保留备份路径并报错）；
 4. 跨平台单命令只读验真（`--verify <bundle-dir>`）：无需 GNU `sha256sum` 即可在 Windows/macOS/Linux 单命令校验任意迁移目录的 `SHA256SUMS`、`RELEASE_NOTES.md`、`receipt.json`、`.tar.gz`/`.sha256`、可选 3 帧 PNG 与精确文件/空目录清单一致性。
 
+### 第 4.8 步（推荐）：五类产物统一只读检查与单版本预算水位门禁（`inspect:release`）
+
+任意单版本产物（`dist/`、`build-manifest.json`、`.tar.gz`、`receipt.json` 或 `bundle:release` 便携交接目录）均可通过单命令 `npm run inspect:release` 在 `<200 ms` 内完成只读识别、密码学复核、按最热占比排序的预算余量分析与 `--max-budget-pct` 早期预警：
+
+```bash
+# 查看当前 dist/ 的总包与 11 分块预算水位并设置 95% 预警门禁
+npm run inspect:release -- dist --max-budget-pct 95 --sort util
+
+# 复核便携交接目录并输出可贴 PR / 发布单的 GFM Markdown（默认隐藏宿主机路径）
+npm run inspect:release -- .vite/release/handoff-v0.1.0 --require-full --require-smoke --require-screenshots --format markdown
+```
+
 ### 第 5 步：静态托管部署与缓存策略
 
-将校验通过的 `.tar.gz` 解压至任意静态站点根路径（`/`）或版本化子路径（如 `/nightcodex/v0.1.0/`）：
+将校验通过的 `.tar.gz` 解压至任意静态站点根路径（`/`）或版本化子路径（如 `/nightcodex/v0.1.0/`），并推荐立即使用只读 `inspect:release` 钉死期望构建摘要（`aggregateSha256`）复核线上静态目录完整性：
 
 ```bash
 mkdir -p /srv/www/nightcodex/v0.1.0
 tar -xzf nightcodex-0.1.0.tar.gz -C /srv/www/nightcodex/v0.1.0
+npm run inspect:release -- /srv/www/nightcodex/v0.1.0 --expected-aggregate-sha256 <64-hex>
 ```
 
 推荐 HTTP 缓存与响应头：
@@ -211,7 +224,7 @@ tar -xzf nightcodex-0.1.0.tar.gz -C /srv/www/nightcodex/v0.1.0
 
 ### 3.2 零停机子路径回滚
 1. **推荐方案（不可变版本目录切换）**：每个版本部署到独立前缀目录（如 `/nightcodex/v0.1.0/`、`/nightcodex/v0.1.1/`），网关/入口重定向指向当前稳定目录；发现线上异常时仅将入口切回上一版本目录即可秒级回滚。
-2. **单目录覆盖回滚**：保留上一个已校验的 `nightcodex-<prev>.tar.gz` 及其 `.sha256`，先用 `npm run pack:release -- --verify` 确认历史归档完好，清空目标目录后重新解压即可完整恢复旧版静态产物，并清除 CDN 对 `index.html` 的缓存。
+2. **单目录覆盖回滚**：保留上一个已校验的 `nightcodex-<prev>.tar.gz` 及其 `.sha256`，先用 `npm run pack:release -- --verify`（或 `npm run inspect:release -- <prev.tar.gz> --expected-archive-sha256 <hex>`）确认历史归档完好，清空目标目录后重新解压并用 `npm run inspect:release -- <webroot> --expected-aggregate-sha256 <hex>` 复核线上目录完整无损，再清除 CDN 对 `index.html` 的缓存。
 
 ---
 
