@@ -8454,21 +8454,38 @@ export function formatSuppressedEliteTrialWalkWhisper(tick: unknown): string {
 
 const MAX_EMPTY_INTERACT_NODES_SCAN = 256;
 const MAX_EMPTY_INTERACT_EVENTS_SCAN = 64;
+const MAX_EMPTY_INTERACT_GRID_DIM = 128;
+const MAX_EMPTY_INTERACT_GRID_CELLS =
+  MAX_EMPTY_INTERACT_GRID_DIM * MAX_EMPTY_INTERACT_GRID_DIM;
 
 function hasBareExploreInteractEvent(rawEvents: unknown): boolean {
-  const events = readSafeBoundedArray(rawEvents);
-  if (events === null) {
+  if (typeof rawEvents !== 'object' || rawEvents === null) {
     return false;
   }
-  const scanCount = getSafeBoundedScanCount(events, MAX_EMPTY_INTERACT_EVENTS_SCAN);
-  let hasInteracted = false;
-  for (let i = 0; i < scanCount; i += 1) {
-    let hasOwn = false;
+  let len: number;
+  try {
+    if (!Array.isArray(rawEvents)) {
+      return false;
+    }
+    const rawLen = rawEvents.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isInteger(rawLen) ||
+      rawLen <= 0 ||
+      rawLen > MAX_EMPTY_INTERACT_EVENTS_SCAN
+    ) {
+      return false;
+    }
+    len = rawLen;
+  } catch {
+    return false;
+  }
+  const events = rawEvents as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
     let ev: unknown;
     try {
-      hasOwn = Object.prototype.hasOwnProperty.call(events, i);
-      if (!hasOwn) {
-        continue;
+      if (!Object.prototype.hasOwnProperty.call(events, i)) {
+        return false;
       }
       ev = events[i];
     } catch {
@@ -8477,9 +8494,8 @@ function hasBareExploreInteractEvent(rawEvents: unknown): boolean {
     if (!isSafeNonArrayObject(ev) || readSafeSceneProp(ev, 'type') !== 'interacted') {
       return false;
     }
-    hasInteracted = true;
   }
-  return hasInteracted;
+  return true;
 }
 
 function hasAnyPendingExploreOfferForInteract(state: RunState): boolean {
@@ -8654,6 +8670,104 @@ export function hasSpentExploreLandmarkAtPos(
   return false;
 }
 
+function readSafeArrayWithLimit(
+  raw: unknown,
+  cap: number,
+): { readonly arr: readonly unknown[]; readonly limit: number } | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  try {
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const len = raw.length;
+    if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) {
+      return null;
+    }
+    const limit = Math.min(Math.floor(len), cap);
+    return limit > 0 ? { arr: raw, limit } : null;
+  } catch {
+    return null;
+  }
+}
+
+function isExploreStairsDiscovered(
+  dungeon: Record<string, unknown>,
+  stairsPos: { readonly x: number; readonly y: number } | null,
+): boolean {
+  const rawWidth = readSafeSceneProp(dungeon, 'width');
+  const rawHeight = readSafeSceneProp(dungeon, 'height');
+  const width =
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0
+      ? Math.min(Math.floor(rawWidth), MAX_EMPTY_INTERACT_GRID_DIM)
+      : 0;
+  const height =
+    typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0
+      ? Math.min(Math.floor(rawHeight), MAX_EMPTY_INTERACT_GRID_DIM)
+      : 0;
+  const totalCells = Math.min(width * height, MAX_EMPTY_INTERACT_GRID_CELLS);
+  if (totalCells <= 0) {
+    return false;
+  }
+  const explored = readSafeArrayWithLimit(
+    readSafeSceneProp(dungeon, 'explored'),
+    MAX_EMPTY_INTERACT_GRID_CELLS,
+  );
+  if (explored === null) {
+    return false;
+  }
+  if (stairsPos !== null) {
+    if (
+      stairsPos.x < 0 ||
+      stairsPos.x >= width ||
+      stairsPos.y < 0 ||
+      stairsPos.y >= height
+    ) {
+      return false;
+    }
+    const stairsIdx = stairsPos.y * width + stairsPos.x;
+    if (stairsIdx < 0 || stairsIdx >= explored.limit) {
+      return false;
+    }
+    try {
+      return (
+        Object.prototype.hasOwnProperty.call(explored.arr, stairsIdx) &&
+        explored.arr[stairsIdx] === true
+      );
+    } catch {
+      return false;
+    }
+  }
+  const tiles = readSafeArrayWithLimit(
+    readSafeSceneProp(dungeon, 'tiles'),
+    MAX_EMPTY_INTERACT_GRID_CELLS,
+  );
+  if (tiles === null) {
+    return false;
+  }
+  const scanCells = Math.min(totalCells, explored.limit, tiles.limit);
+  for (let i = 0; i < scanCells; i += 1) {
+    try {
+      if (
+        !Object.prototype.hasOwnProperty.call(explored.arr, i) ||
+        explored.arr[i] !== true
+      ) {
+        continue;
+      }
+      if (
+        Object.prototype.hasOwnProperty.call(tiles.arr, i) &&
+        tiles.arr[i] === 'stairs_down'
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Formats a concise 1-line explore whisper when pressing `[E]` / `[Enter]` on an empty
  * explore tile or already-spent landmark.
@@ -8664,6 +8778,8 @@ export function formatExploreEmptyInteractWhisper(
         readonly tick?: unknown;
         readonly spentPoi: boolean;
         readonly stairsUnlocked: boolean;
+        readonly stairsRevealed?: boolean;
+        readonly isFinalFloor?: boolean;
       }
     | null
     | undefined,
@@ -8674,18 +8790,40 @@ export function formatExploreEmptyInteractWhisper(
     safeOptions !== null && readSafeSceneProp(safeOptions, 'spentPoi') === true;
   const stairsUnlocked =
     safeOptions !== null && readSafeSceneProp(safeOptions, 'stairsUnlocked') === true;
+  const rawStairsRevealed =
+    safeOptions !== null ? readSafeSceneProp(safeOptions, 'stairsRevealed') : undefined;
+  const stairsRevealed =
+    rawStairsRevealed === undefined ? true : rawStairsRevealed === true;
+  const isFinalFloor =
+    safeOptions !== null && readSafeSceneProp(safeOptions, 'isFinalFloor') === true;
   const prefix =
     typeof rawTick === 'number' && Number.isFinite(rawTick) && Math.trunc(rawTick) > 0
       ? `#${Math.trunc(rawTick)} `
       : '';
   if (spentPoi) {
-    return stairsUnlocked
-      ? `${prefix}此处古迹已启闭 · 循小地图石阶可下潜`
-      : `${prefix}此处古迹已启闭，无须再探`;
+    if (!stairsUnlocked) {
+      return `${prefix}此处古迹已启闭，无须再探`;
+    }
+    if (!stairsRevealed) {
+      return isFinalFloor
+        ? `${prefix}此处古迹已启闭 · 继续探索寻找通关出口`
+        : `${prefix}此处古迹已启闭 · 继续探索寻找下层石阶`;
+    }
+    return isFinalFloor
+      ? `${prefix}此处古迹已启闭 · 循小地图石阶可赴通关出口`
+      : `${prefix}此处古迹已启闭 · 循小地图石阶可下潜`;
   }
-  return stairsUnlocked
-    ? `${prefix}此处无可交互地标 · 循小地图石阶可前往下层`
-    : `${prefix}此处无可交互地标，请移至古坛、宝库或石阶处按 [E]`;
+  if (!stairsUnlocked) {
+    return `${prefix}此处无可交互地标，请移至古坛、宝库或石阶处按 [E]`;
+  }
+  if (!stairsRevealed) {
+    return isFinalFloor
+      ? `${prefix}此处无可交互地标 · 继续探索寻找通关出口`
+      : `${prefix}此处无可交互地标 · 继续探索寻找通往下层石阶`;
+  }
+  return isFinalFloor
+    ? `${prefix}此处无可交互地标 · 循小地图石阶可前往通关出口`
+    : `${prefix}此处无可交互地标 · 循小地图石阶可前往下层`;
 }
 
 /**
@@ -8733,17 +8871,35 @@ export function resolveExploreEmptyInteractWhisper(
   if (rawStairsPos === SCENE_PROP_READ_FAILED) {
     return null;
   }
+  let stairsPos: { readonly x: number; readonly y: number } | null = null;
   if (rawStairsPos != null) {
     if (!isSafeNonArrayObject(rawStairsPos)) {
       return null;
     }
-    const stairsPos = readSafePointCoords(rawStairsPos);
+    stairsPos = readSafePointCoords(rawStairsPos);
     if (stairsPos === null || (stairsPos.x === playerPos.x && stairsPos.y === playerPos.y)) {
       return null;
     }
   }
   const stairsUnlocked = readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
+  const stairsRevealed = stairsUnlocked && isExploreStairsDiscovered(dungeon, stairsPos);
+  const rawFloor = readSafeSceneProp(nextState, 'floor');
+  const rawMaxFloors = readSafeSceneProp(nextState, 'maxFloors');
+  const safeFloor =
+    typeof rawFloor === 'number' && Number.isFinite(rawFloor) ? Math.trunc(rawFloor) : 0;
+  const safeMaxFloors =
+    typeof rawMaxFloors === 'number' && Number.isFinite(rawMaxFloors)
+      ? Math.trunc(rawMaxFloors)
+      : 0;
+  const isFinalFloor =
+    safeFloor >= 1 && safeMaxFloors >= 1 && safeFloor >= safeMaxFloors;
   const spentPoi = hasSpentExploreLandmarkAtPos(nextState, playerPos.x, playerPos.y);
   const tick = readSafeSceneProp(nextState, 'tick');
-  return formatExploreEmptyInteractWhisper({ tick, spentPoi, stairsUnlocked });
+  return formatExploreEmptyInteractWhisper({
+    tick,
+    spentPoi,
+    stairsUnlocked,
+    stairsRevealed,
+    isFinalFloor,
+  });
 }

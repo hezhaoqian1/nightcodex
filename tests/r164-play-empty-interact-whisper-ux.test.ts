@@ -53,6 +53,7 @@ import {
   type RunState,
   type SimEvent,
 } from '../src/sim/index';
+import { computeFloorTelemetry } from '../src/ui/floorTelemetry';
 import type { UiViewModel } from '../src/ui/viewModel';
 
 interface ExploreSceneR164Access {
@@ -483,6 +484,11 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
       expect(bootState.seed).toBe(seed);
       expect(bootState.phase).toBe('explore');
       expect(bootState.dungeon.stairsUnlocked).toBe(true);
+      const bootStairsIdx =
+        bootState.dungeon.stairsPos.y * bootState.dungeon.width +
+        bootState.dungeon.stairsPos.x;
+      expect(bootState.dungeon.explored[bootStairsIdx]).toBe(false);
+      expect(computeFloorTelemetry(bootState.dungeon).stairsLabel).toBe('石阶·未寻');
 
       // Verify stateHash parity against canonical sim step on empty start tile
       const expectedAfterInteract = step(bootState, { type: 'interact' }, CONTENT_PACK);
@@ -495,6 +501,7 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
       ]);
 
       // Press [E] on empty tile -> immediate concise whisper in VM and .nc-whisper-bar!
+      // Stairs are NOT yet revealed (石阶·未寻), so whisper guides player to keep exploring instead of referencing minimap stairs.
       scene.onKeyDown(makeKeyEvent('KeyE', 'e'));
       expect(stateHash(scene.runState!)).toBe(stateHash(expectedAfterInteract));
 
@@ -504,15 +511,16 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
 
       const line1 = scene.currentVm?.latestEventLine ?? '';
       assertCleanConciseWhisper(line1, `seed=${seed} empty [E]`);
-      expect(line1).toContain('此处无可交互地标');
-      expect(line1).toContain('石阶');
+      expect(line1).toContain('此处无可交互地标 · 继续探索寻找通往下层石阶');
+      expect(line1).not.toContain('小地图石阶');
       expect(whisperBar.textContent).toBe(line1);
 
       // Press [Enter] again -> tick increments and whisper responds cleanly
       scene.onKeyDown(makeKeyEvent('Enter', 'Enter'));
       const line2 = scene.currentVm?.latestEventLine ?? '';
       assertCleanConciseWhisper(line2, `seed=${seed} empty [Enter]`);
-      expect(line2).toContain('此处无可交互地标 · 循小地图石阶可前往下层');
+      expect(line2).toContain('此处无可交互地标 · 继续探索寻找通往下层石阶');
+      expect(line2).not.toContain('小地图石阶');
       expect(line2).not.toBe(line1);
       expect(whisperBar.textContent).toBe(line2);
 
@@ -520,7 +528,8 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
       scene.onKeyDown(makeKeyEvent('NumpadEnter', 'Enter'));
       const line3 = scene.currentVm?.latestEventLine ?? '';
       assertCleanConciseWhisper(line3, `seed=${seed} NumpadEnter`);
-      expect(line3).toContain('此处无可交互地标 · 循小地图石阶可前往下层');
+      expect(line3).toContain('此处无可交互地标 · 继续探索寻找通往下层石阶');
+      expect(line3).not.toContain('小地图石阶');
       expect(line3).not.toBe(line2);
       expect(whisperBar.textContent).toBe(line3);
 
@@ -540,6 +549,23 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
       if (loadRes.status === 'ok') {
         expect(stateHash(loadRes.data.state)).toBe(stateHash(scene.runState!));
       }
+
+      // Once stairs tile is revealed on this same run (石阶·已启), [E] guides to minimap stairs
+      const revealedExplored = scene.runState!.dungeon.explored.slice();
+      revealedExplored[bootStairsIdx] = true;
+      scene.runState = {
+        ...scene.runState!,
+        dungeon: {
+          ...scene.runState!.dungeon,
+          explored: revealedExplored,
+        },
+      };
+      expect(computeFloorTelemetry(scene.runState.dungeon).stairsLabel).toBe('石阶·已启');
+      scene.onKeyDown(makeKeyEvent('KeyE', 'e'));
+      const revealedLine = scene.currentVm?.latestEventLine ?? '';
+      assertCleanConciseWhisper(revealedLine, `seed=${seed} revealed empty [E]`);
+      expect(revealedLine).toContain('此处无可交互地标 · 循小地图石阶可前往下层');
+      expect(whisperBar.textContent).toBe(revealedLine);
 
       // Subsequent move clears the transient empty-interact whisper
       const beforePos = scene.runState!.dungeon.playerPos;
@@ -1071,7 +1097,7 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
       }),
     ).toBeNull();
 
-    // 4. 5,000,000-element sparse arrays complete in < 50ms
+    // 4. 5,000,000-element sparse arrays complete in < 50ms (sparse lastEvents fails closed to null in O(1); sparse POI lists still resolve cleanly)
     const sparseEvents = new Array<SimEvent>(5_000_000);
     sparseEvents[0] = { type: 'interacted', floor: 1, pos: base.dungeon.playerPos };
     const sparseShrines = new Array<DungeonFloor['shrines'][number]>(5_000_000);
@@ -1079,9 +1105,12 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
       NonNullable<FloorThemeRuntimeState['courtyardHearths']>[number]
     >(5_000_000);
     const t0 = performance.now();
-    const sparseRes = resolveFn!(base, {
+    const sparseEventsRes = resolveFn!(base, {
       ...interactedNext,
       lastEvents: sparseEvents,
+    });
+    const sparsePoiRes = resolveFn!(base, {
+      ...interactedNext,
       dungeon: {
         ...interactedNext.dungeon,
         shrines: sparseShrines,
@@ -1093,7 +1122,8 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
       },
     });
     expect(performance.now() - t0).toBeLessThan(50);
-    expect(sparseRes).toBe('#5 此处无可交互地标 · 循小地图石阶可前往下层');
+    expect(sparseEventsRes).toBeNull();
+    expect(sparsePoiRes).toBe('#5 此处无可交互地标 · 循小地图石阶可前往下层');
   });
 
   it('[R2 Audit P1-1/P1-2/P2-1] hardens formatExploreEmptyInteractWhisper options, strict allowlist hasBareExploreInteractEvent, and fail-closed stairsPos', () => {
@@ -1323,6 +1353,433 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
         },
       }),
     ).toBe('#7 此处无可交互地标 · 循小地图石阶可前往下层');
+  });
+
+  it('[R167-Play-Core-1] aligns empty/spent-POI [E] whisper with computeFloorTelemetry stairs discovery (unrevealed vs revealed, final floor, and adversarial explored/stairsPos hardening <5ms)', () => {
+    const {
+      formatExploreEmptyInteractWhisper,
+      resolveExploreEmptyInteractWhisper,
+    } = exploreSceneHelpers;
+
+    // 1. Live playtest seed=20270227 Turn 0: stairsUnlocked=true, explored[stairsIdx]=false, stairsLabel='石阶·未寻'
+    const run = createRun(20270227, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      floorThemeMode: true,
+      dedupeFloorEncounters: true,
+      battleRewardMode: true,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
+    });
+    const stairsIdx =
+      run.dungeon.stairsPos.y * run.dungeon.width + run.dungeon.stairsPos.x;
+    expect(run.dungeon.stairsUnlocked).toBe(true);
+    expect(run.dungeon.explored[stairsIdx]).toBe(false);
+    expect(computeFloorTelemetry(run.dungeon).stairsLabel).toBe('石阶·未寻');
+
+    // Empty ground [E] when stairs unrevealed -> MUST NOT mention 小地图石阶
+    const afterEmptyInteract = step(run, { type: 'interact' }, CONTENT_PACK);
+    const unrevealedEmptyLine = resolveExploreEmptyInteractWhisper(
+      run,
+      afterEmptyInteract,
+    );
+    expect(unrevealedEmptyLine).not.toBeNull();
+    assertCleanConciseWhisper(unrevealedEmptyLine!, '20270227 unrevealed empty [E]');
+    expect(unrevealedEmptyLine).toContain('此处无可交互地标 · 继续探索寻找通往下层石阶');
+    expect(unrevealedEmptyLine).not.toContain('小地图石阶');
+
+    // Spent POI [E] (e.g. kindled 1F courtyard hearth) while stairs still unrevealed -> MUST NOT mention 小地图石阶
+    const spentHearthRun: RunState = {
+      ...run,
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 2,
+        courtyardHearths: [
+          {
+            id: 'hearth_r167',
+            pos: run.dungeon.playerPos,
+            roomId: 0,
+            state: 'kindled',
+            turnsRemaining: 5,
+            kindledRadius: 5,
+            emberRadius: 3,
+          },
+        ],
+      },
+    };
+    const afterSpentUnrevealed = {
+      ...spentHearthRun,
+      tick: run.tick + 1,
+      lastEvents: [
+        { type: 'interacted', floor: 1, pos: run.dungeon.playerPos },
+      ] as readonly SimEvent[],
+    };
+    const unrevealedSpentLine = resolveExploreEmptyInteractWhisper(
+      spentHearthRun,
+      afterSpentUnrevealed,
+    );
+    expect(unrevealedSpentLine).not.toBeNull();
+    assertCleanConciseWhisper(unrevealedSpentLine!, '20270227 unrevealed spent hearth [E]');
+    expect(unrevealedSpentLine).toContain('此处古迹已启闭 · 继续探索寻找下层石阶');
+    expect(unrevealedSpentLine).not.toContain('小地图石阶');
+
+    // 2. Same 1F 20270227 run AFTER revealing stairsPos (explored[stairsIdx] = true -> 石阶·已启)
+    const revealedExplored = run.dungeon.explored.slice();
+    revealedExplored[stairsIdx] = true;
+    const revealedRun: RunState = {
+      ...run,
+      dungeon: {
+        ...run.dungeon,
+        explored: revealedExplored,
+      },
+    };
+    expect(computeFloorTelemetry(revealedRun.dungeon).stairsLabel).toBe('石阶·已启');
+
+    const afterRevealedEmpty = step(revealedRun, { type: 'interact' }, CONTENT_PACK);
+    const revealedEmptyLine = resolveExploreEmptyInteractWhisper(
+      revealedRun,
+      afterRevealedEmpty,
+    );
+    expect(revealedEmptyLine).not.toBeNull();
+    assertCleanConciseWhisper(revealedEmptyLine!, '20270227 revealed empty [E]');
+    expect(revealedEmptyLine).toContain('此处无可交互地标 · 循小地图石阶可前往下层');
+
+    const revealedSpentRun: RunState = {
+      ...spentHearthRun,
+      dungeon: {
+        ...spentHearthRun.dungeon,
+        explored: revealedExplored,
+      },
+    };
+    const afterRevealedSpent: RunState = {
+      ...revealedSpentRun,
+      tick: run.tick + 1,
+      lastEvents: [
+        { type: 'interacted', floor: 1, pos: run.dungeon.playerPos },
+      ] as readonly SimEvent[],
+    };
+    const revealedSpentLine = resolveExploreEmptyInteractWhisper(
+      revealedSpentRun,
+      afterRevealedSpent,
+    );
+    expect(revealedSpentLine).not.toBeNull();
+    assertCleanConciseWhisper(revealedSpentLine!, '20270227 revealed spent hearth [E]');
+    expect(revealedSpentLine).toContain('此处古迹已启闭 · 循小地图石阶可下潜');
+
+    // 2b. Final floor (floor === maxFloors) copy for unrevealed & revealed empty/spent POI
+    const finalUnrevealedEmpty = resolveExploreEmptyInteractWhisper(run, {
+      ...afterEmptyInteract,
+      floor: 5,
+      maxFloors: 5,
+    });
+    assertCleanConciseWhisper(finalUnrevealedEmpty!, 'final floor unrevealed empty');
+    expect(finalUnrevealedEmpty).toContain('此处无可交互地标 · 继续探索寻找通关出口');
+    expect(finalUnrevealedEmpty).not.toContain('小地图石阶');
+
+    const finalUnrevealedSpent = resolveExploreEmptyInteractWhisper(spentHearthRun, {
+      ...afterSpentUnrevealed,
+      floor: 5,
+      maxFloors: 5,
+    });
+    assertCleanConciseWhisper(finalUnrevealedSpent!, 'final floor unrevealed spent');
+    expect(finalUnrevealedSpent).toContain('此处古迹已启闭 · 继续探索寻找通关出口');
+    expect(finalUnrevealedSpent).not.toContain('小地图石阶');
+
+    const finalRevealedEmpty = resolveExploreEmptyInteractWhisper(revealedRun, {
+      ...afterRevealedEmpty,
+      floor: 5,
+      maxFloors: 5,
+    });
+    assertCleanConciseWhisper(finalRevealedEmpty!, 'final floor revealed empty');
+    expect(finalRevealedEmpty).toContain('此处无可交互地标 · 循小地图石阶可前往通关出口');
+
+    const finalRevealedSpent = resolveExploreEmptyInteractWhisper(revealedSpentRun, {
+      ...afterRevealedSpent,
+      floor: 5,
+      maxFloors: 5,
+    });
+    assertCleanConciseWhisper(finalRevealedSpent!, 'final floor revealed spent');
+    expect(finalRevealedSpent).toContain('此处古迹已启闭 · 循小地图石阶可赴通关出口');
+
+    // Locked stairs preserves locked copy regardless of revealed state
+    const lockedUnrevealed = resolveExploreEmptyInteractWhisper(run, {
+      ...afterEmptyInteract,
+      dungeon: { ...run.dungeon, stairsUnlocked: false },
+    });
+    expect(lockedUnrevealed).toContain('此处无可交互地标，请移至古坛、宝库或石阶处按 [E]');
+
+    // 3. Adversarial revoked Proxy / throwing getter / sparse 2e7 explored array / OOB stairsPos (< 5ms, fail-closed unrevealed)
+    const revExplored = Proxy.revocable(revealedExplored.slice(), {});
+    revExplored.revoke();
+
+    const throwingExploredGetterDungeon = { ...revealedRun.dungeon };
+    Object.defineProperty(throwingExploredGetterDungeon, 'explored', {
+      enumerable: true,
+      get() {
+        throw new Error('boom explored');
+      },
+    });
+
+    const throwingWidthDungeon = { ...revealedRun.dungeon };
+    Object.defineProperty(throwingWidthDungeon, 'width', {
+      enumerable: true,
+      get() {
+        throw new Error('boom width');
+      },
+    });
+
+    const throwingIdxExplored: unknown[] = revealedExplored.slice();
+    Object.defineProperty(throwingIdxExplored, stairsIdx, {
+      enumerable: true,
+      get() {
+        throw new Error('boom explored[stairsIdx]');
+      },
+    });
+
+    const nonBooleanTruthyExplored: unknown[] = revealedExplored.slice();
+    nonBooleanTruthyExplored[stairsIdx] = 'true';
+
+    const sparseUnrevealed = new Array<boolean>(20_000_000);
+    const sparseRevealed = new Array<boolean>(20_000_000);
+    sparseRevealed[stairsIdx] = true;
+
+    const throwingProxyExplored = new Proxy(new Array<boolean>(20_000_000), {
+      getOwnPropertyDescriptor() {
+        throw new Error('boom sparse proxy');
+      },
+    });
+
+    const t0 = performance.now();
+    // Revoked Proxy explored -> fail-closed unrevealed
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: {
+          ...revealedRun.dungeon,
+          explored: revExplored.proxy as unknown as readonly boolean[],
+        },
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+
+    // Throwing dungeon.explored getter -> fail-closed unrevealed
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: throwingExploredGetterDungeon as unknown as DungeonFloor,
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+
+    // Throwing dungeon.width getter -> fail-closed unrevealed
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: throwingWidthDungeon as unknown as DungeonFloor,
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+
+    // Throwing explored[stairsIdx] getter -> fail-closed unrevealed
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: {
+          ...revealedRun.dungeon,
+          explored: throwingIdxExplored as unknown as readonly boolean[],
+        },
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+
+    // Non-boolean truthy explored[stairsIdx] -> strict boolean, fail-closed unrevealed
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: {
+          ...revealedRun.dungeon,
+          explored: nonBooleanTruthyExplored as unknown as readonly boolean[],
+        },
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+
+    // Sparse 2e7 explored array (hole at stairsIdx) -> fail-closed unrevealed
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: {
+          ...revealedRun.dungeon,
+          explored: sparseUnrevealed,
+        },
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+
+    // Sparse 2e7 explored array (true at stairsIdx) -> O(1) revealed
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: {
+          ...revealedRun.dungeon,
+          explored: sparseRevealed,
+        },
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 循小地图石阶可前往下层`);
+
+    // Sparse 2e7 throwing Proxy explored with stairsPos=undefined -> aborts immediately on i=0
+    expect(
+      resolveExploreEmptyInteractWhisper(revealedRun, {
+        ...afterRevealedEmpty,
+        dungeon: {
+          ...revealedRun.dungeon,
+          stairsPos: undefined as unknown as Point,
+          explored: throwingProxyExplored,
+        },
+      }),
+    ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+
+    // OOB stairsPos (negative / >= width / >= height) -> fail-closed unrevealed even when tiles has explored stairs_down
+    for (const oobPos of [
+      { x: -1, y: 0 },
+      { x: revealedRun.dungeon.width, y: 0 },
+      { x: 0, y: revealedRun.dungeon.height },
+      { x: 9999, y: 9999 },
+    ] as const) {
+      expect(
+        resolveExploreEmptyInteractWhisper(revealedRun, {
+          ...afterRevealedEmpty,
+          dungeon: {
+            ...revealedRun.dungeon,
+            stairsPos: oobPos,
+          },
+        }),
+      ).toBe(`#${afterRevealedEmpty.tick} 此处无可交互地标 · 继续探索寻找通往下层石阶`);
+    }
+
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(5);
+
+    // Direct formatExploreEmptyInteractWhisper hardening for stairsRevealed & isFinalFloor
+    const throwingFormatOpts = {
+      tick: 3,
+      spentPoi: false,
+      stairsUnlocked: true,
+    };
+    Object.defineProperties(throwingFormatOpts, {
+      stairsRevealed: {
+        enumerable: true,
+        get() {
+          throw new Error('boom stairsRevealed');
+        },
+      },
+      isFinalFloor: {
+        enumerable: true,
+        get() {
+          throw new Error('boom isFinalFloor');
+        },
+      },
+    });
+    expect(
+      formatExploreEmptyInteractWhisper(
+        throwingFormatOpts as unknown as Parameters<typeof formatExploreEmptyInteractWhisper>[0],
+      ),
+    ).toBe('#3 此处无可交互地标 · 继续探索寻找通往下层石阶');
+    expect(
+      formatExploreEmptyInteractWhisper({
+        tick: 3,
+        spentPoi: true,
+        stairsUnlocked: true,
+        stairsRevealed: 'yes' as unknown as boolean,
+        isFinalFloor: 'yes' as unknown as boolean,
+      } as unknown as Parameters<typeof formatExploreEmptyInteractWhisper>[0]),
+    ).toBe('#3 此处古迹已启闭 · 继续探索寻找下层石阶');
+  });
+
+  it('[R167-8][P2] hasBareExploreInteractEvent fails closed on lastEvents.length > 64 (e.g. battle_started at [64]), sparse array holes, and 2e7 sparse arrays in O(1) (<5ms)', () => {
+    const { resolveExploreEmptyInteractWhisper } = exploreSceneHelpers;
+    const base = buildControlledExploreRun(16708);
+    const interactedEv: SimEvent = {
+      type: 'interacted',
+      floor: 1,
+      pos: base.dungeon.playerPos,
+    };
+    const interactedNext: RunState = {
+      ...base,
+      tick: 8,
+      lastEvents: [interactedEv],
+    };
+
+    // Exactly 64 dense 'interacted' events -> still allowed (boundary check)
+    const dense64: SimEvent[] = Array.from({ length: 64 }, () => interactedEv);
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: dense64,
+      }),
+    ).toBe('#8 此处无可交互地标 · 循小地图石阶可前往下层');
+
+    // 64 'interacted' + 'battle_started' at index [64] (length 65 > 64) -> MUST fail closed to null
+    const overflowWithBattle: SimEvent[] = [
+      ...dense64,
+      {
+        type: 'battle_started',
+        encounterId: 'enc_r167_8',
+        speciesId: 'corrode_moss',
+        tier: 'common',
+      } as unknown as SimEvent,
+    ];
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: overflowWithBattle,
+      }),
+    ).toBeNull();
+
+    // 65 'interacted' events (length 65 > 64) -> fails closed to null
+    const overflow65: SimEvent[] = [...dense64, interactedEv];
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: overflow65,
+      }),
+    ).toBeNull();
+
+    // Sparse array holes (leading, middle, trailing, all-empty) -> MUST fail closed to null
+    const leadingHole = new Array<SimEvent>(2);
+    leadingHole[1] = interactedEv;
+    const trailingHole = new Array<SimEvent>(2);
+    trailingHole[0] = interactedEv;
+    const middleHole = new Array<SimEvent>(3);
+    middleHole[0] = interactedEv;
+    middleHole[2] = interactedEv;
+    const allHole = new Array<SimEvent>(3);
+
+    for (const sparseCase of [leadingHole, trailingHole, middleHole, allHole]) {
+      expect(
+        resolveExploreEmptyInteractWhisper(base, {
+          ...interactedNext,
+          lastEvents: sparseCase,
+        }),
+      ).toBeNull();
+    }
+
+    // 2e7 sparse lastEvents -> O(1) length check fails closed to null in < 5ms
+    const sparse2e7 = new Array<SimEvent>(20_000_000);
+    sparse2e7[0] = interactedEv;
+    const t0 = performance.now();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: sparse2e7,
+      }),
+    ).toBeNull();
+    expect(performance.now() - t0).toBeLessThan(5);
   });
 
   it('preserves protected ExploreScene anchors, zero forbidden terms, zero star glyphs, and zero deep ../sim/* imports', () => {
