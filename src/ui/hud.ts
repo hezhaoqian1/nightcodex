@@ -5411,6 +5411,7 @@ export function mountHud(
   let lastTopBarTurn = Number.NaN;
   let lastMinimapHidden: boolean | null = null;
   let lastBattleLayout: boolean | null = null;
+  let lastBattleOutroClass: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
   let lastBindingCleared = false;
@@ -8914,8 +8915,10 @@ export function mountHud(
       return;
     }
     const safeTurn = safeInt(safeHudProp<number>(battle, 'turn', 1), 1);
+    let startedNewBattle = false;
     if (lastLoggedBattleTurn !== null && safeTurn < lastLoggedBattleTurn) {
       resetBattleLogCache();
+      startedNewBattle = true;
     }
 
     const currentFoeIds: string[] = [];
@@ -8965,12 +8968,21 @@ export function mountHud(
       !currentFoeIds.some((id) => battleLogFoeIds.has(id))
     ) {
       resetBattleLogCache();
+      startedNewBattle = true;
     } else if (
       currentAllyIds.length > 0 &&
       battleLogAllyIds.size > 0 &&
       !currentAllyIds.some((id) => battleLogAllyIds.has(id))
     ) {
       resetBattleLogCache();
+      startedNewBattle = true;
+    }
+    if (startedNewBattle) {
+      // Core [R154-Play-1] / [R162-1]: Never carry a pinned [T]/[I]/[P]/[H] popover/drawer across distinct battles even without an explore frame.
+      closeTargetPopover();
+      closeSkillPopover();
+      closePactPopover();
+      closeBattleLogDrawer();
     }
 
     lastLoggedBattleTurn = safeTurn;
@@ -12213,10 +12225,23 @@ export function mountHud(
         factorBonusChip.removeAttribute('aria-label');
         factorBonusChip.className = 'nc-factor-chip nc-num';
       }
+      // Core [R155-Play-4] / [R158-Play-2]: Hide & disable action bar and skill/pact/flee buttons
+      // whenever battle is absent (including post-battle outro) so zero empty enabled buttons linger.
+      battleActions.hidden = true;
+      pactSlot.hidden = true;
+      pactBtn.hidden = true;
+      pactBtn.disabled = true;
+      fleeBtn.hidden = true;
+      fleeBtn.disabled = true;
       for (let i = 0; i < skillSlotRefs.length; i += 1) {
+        const slot = skillSlotRefs[i];
+        if (slot) {
+          slot.wrap.hidden = true;
+          slot.btn.hidden = true;
+          slot.btn.disabled = true;
+        }
         if (lastSkillSlotKeys[i] !== '') {
           lastSkillSlotKeys[i] = '';
-          const slot = skillSlotRefs[i];
           if (slot) {
             setElementClass(slot.wrap, 'nc-skill-slot--interrupt', false);
             setElementClass(slot.wrap, 'nc-skill-slot--disabled', false);
@@ -12237,9 +12262,10 @@ export function mountHud(
       }
       lastPactBtnKey = '';
       lastFleeBtnKey = '';
+      targetBtn.hidden = true;
+      targetBtn.disabled = true;
       if (lastTargetBtnKey !== 'hidden') {
         lastTargetBtnKey = 'hidden';
-        targetBtn.hidden = true;
       }
       if (lastBattleActionsDense) {
         lastBattleActionsDense = false;
@@ -12972,6 +12998,9 @@ export function mountHud(
       applyBattleCadenceLocked(false);
     }
     if (hasInteractiveActions) {
+      if (pactSlot.hidden) pactSlot.hidden = false;
+      if (pactBtn.hidden) pactBtn.hidden = false;
+      if (fleeBtn.hidden) fleeBtn.hidden = false;
       const hasExplicitSkills = activeSkillsList !== null;
       let visibleSkillCount = 0;
       for (let i = 0; i < skillSlotRefs.length; i++) {
@@ -13234,6 +13263,7 @@ export function mountHud(
         if (lastTargetBtnKey !== nextTargetBtnKey) {
           lastTargetBtnKey = nextTargetBtnKey;
           targetBtn.hidden = false;
+          targetBtn.disabled = false;
           targetBtn.textContent = `[Tab] ${targetGlyph}${targetLabel}${rowTag}`;
           targetBtn.title =
             backSnipeForBtn !== null
@@ -13243,6 +13273,7 @@ export function mountHud(
       } else if (lastTargetBtnKey !== 'hidden') {
         lastTargetBtnKey = 'hidden';
         targetBtn.hidden = true;
+        targetBtn.disabled = true;
       }
 
       const nextDense = visibleSkillCount >= 3 && showTargetCycle;
@@ -13365,6 +13396,11 @@ export function mountHud(
       battleActionHint.hidden = true;
       battleActionHint.title = '';
     }
+    if (lastIsBattlePhase) {
+      // [R162-1]: Detect direct Battle A -> Battle B transitions BEFORE syncing [I]/[T] popovers
+      // so stale popovers/drawers close immediately without a wasted Battle B DOM rebuild.
+      collectBattleLogEvents(battle);
+    }
     if (targetChanged && inspectedSkillSlot !== null && !inspectedSkillPinned) {
       closeSkillPopover();
     }
@@ -13398,7 +13434,6 @@ export function mountHud(
       syncTargetInspectButtonState(true);
     }
     if (lastIsBattlePhase) {
-      collectBattleLogEvents(battle);
       syncBattleLogButtonState();
       if (battleLogOpen) {
         syncBattleLogDrawer();
@@ -16153,6 +16188,21 @@ export function mountHud(
       lastBattleLayout = isBattleLayout;
       setElementClass(root, 'nc-hud--battle', isBattleLayout);
       setElementClass(relicToastLayer, 'nc-relic-toast-layer--battle', isBattleLayout);
+    }
+    if (lastBattleOutroClass !== nextInBattleOutro) {
+      lastBattleOutroClass = nextInBattleOutro;
+      setElementClass(root, 'nc-hud--battle-outro', nextInBattleOutro);
+      try {
+        if (root.dataset != null) {
+          if (nextInBattleOutro) {
+            root.dataset.battleOutro = 'true';
+          } else {
+            delete root.dataset.battleOutro;
+          }
+        }
+      } catch {
+        // Ignore bare DOM stubs without writable dataset.
+      }
     }
     if (lastMinimapHidden !== hideMinimapPanel) {
       lastMinimapHidden = hideMinimapPanel;

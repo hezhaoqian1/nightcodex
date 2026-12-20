@@ -40,9 +40,19 @@ export interface EliteTrialModalCallbacks {
   readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
+export interface EliteTrialPartyMemberSummary {
+  readonly name?: string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+}
+
+export interface EliteTrialModalUpdateOptions {
+  readonly party?: readonly EliteTrialPartyMemberSummary[];
+}
+
 export interface EliteTrialModalController {
   readonly root: HTMLElement;
-  update(trial: EliteTrialModalView | null): void;
+  update(trial: EliteTrialModalView | null, options?: EliteTrialModalUpdateOptions): void;
   isOpen(): boolean;
   destroy(): void;
 }
@@ -265,6 +275,8 @@ const DEFAULT_ELITE_TRIAL_SUBTITLE =
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const MAX_ELITE_TRIAL_ENEMY_PREVIEWS = 16;
+const MAX_ELITE_TRIAL_PARTY_SUMMARY = 16;
+const ELITE_TRIAL_CRITICAL_HP_PCT = 45;
 const SAFE_PROP_THREW = Symbol('SAFE_PROP_THREW');
 
 function isSafeRecord(value: unknown): value is Record<string, unknown> {
@@ -520,7 +532,70 @@ function normalizeEliteTrial(raw: unknown): EliteTrialModalView | null {
   };
 }
 
-function buildTrialSignature(trial: EliteTrialModalView): string {
+function resolveEliteTrialPartyWarning(options: unknown): string | null {
+  if (!isSafeRecord(options)) {
+    return null;
+  }
+  const rawParty = readPropStrict(options, 'party');
+  if (rawParty === SAFE_PROP_THREW || !isSafeArray(rawParty)) {
+    return null;
+  }
+  const limit = safeBoundedLength(rawParty, MAX_ELITE_TRIAL_PARTY_SUMMARY);
+  let faintedCount = 0;
+  let criticalCount = 0;
+  let lowestAlivePct = 100;
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasIndex(rawParty, i)) {
+      continue;
+    }
+    const rawUnit = readPropStrict(rawParty, String(i));
+    if (rawUnit === SAFE_PROP_THREW || !isSafeRecord(rawUnit)) {
+      continue;
+    }
+    const rawHp = readPropStrict(rawUnit, 'hp');
+    const rawMaxHp = readPropStrict(rawUnit, 'maxHp');
+    if (rawHp === SAFE_PROP_THREW || rawMaxHp === SAFE_PROP_THREW) {
+      continue;
+    }
+    if (
+      typeof rawHp !== 'number' ||
+      !Number.isFinite(rawHp) ||
+      typeof rawMaxHp !== 'number' ||
+      !Number.isFinite(rawMaxHp) ||
+      rawMaxHp <= 0
+    ) {
+      continue;
+    }
+    const hp = Math.max(0, Math.floor(rawHp));
+    const maxHp = Math.max(1, Math.floor(rawMaxHp));
+    if (hp <= 0) {
+      faintedCount += 1;
+    } else {
+      const pct = Math.max(1, Math.min(100, Math.round((hp * 100) / maxHp)));
+      if (pct <= ELITE_TRIAL_CRITICAL_HP_PCT) {
+        criticalCount += 1;
+        if (pct < lowestAlivePct) {
+          lowestAlivePct = pct;
+        }
+      }
+    }
+  }
+  if (faintedCount > 0 && criticalCount > 0) {
+    return `⚠ 队列告急：${faintedCount} 兽力竭 · ${criticalCount} 兽残血（最低 ${lowestAlivePct}%），本战不可撤退，建议先按 [2] 暂离整备`;
+  }
+  if (faintedCount > 0) {
+    return `⚠ 队列告急：${faintedCount} 兽已力竭，本战不可撤退，建议先按 [2] 暂离整备`;
+  }
+  if (criticalCount > 0) {
+    return `⚠ 气血告急：${criticalCount} 兽气血偏低（最低 ${lowestAlivePct}%），本战不可撤退，请慎选迎战`;
+  }
+  return null;
+}
+
+function buildTrialSignature(
+  trial: EliteTrialModalView,
+  partyWarningText: string | null = null,
+): string {
   const names = isSafeArray(trial.enemyPreviewNames) ? trial.enemyPreviewNames : [];
   const limit = safeBoundedLength(names, MAX_ELITE_TRIAL_ENEMY_PREVIEWS);
   const parts: string[] = [
@@ -539,6 +614,7 @@ function buildTrialSignature(trial: EliteTrialModalView): string {
     sanitizeOptionalCopy(trial.rewardDetail),
     sanitizeOptionalCopy(trial.modifierHeadline),
     sanitizeOptionalCopy(trial.modifierDetail),
+    partyWarningText ?? '',
     String(limit),
   ];
   for (let i = 0; i < limit; i += 1) {
@@ -1494,6 +1570,7 @@ export function mountEliteTrialModal(
     trial: EliteTrialModalView,
     kindMeta: EliteTrialKindMeta,
     rewardMeta: EliteTrialRewardMeta,
+    partyWarningText: string | null,
     cleanupSink: (() => void)[],
   ): HTMLButtonElement {
     const btn = createEl('button', 'nc-elite-trial-option nc-elite-trial-option--accept');
@@ -1544,6 +1621,12 @@ export function mountEliteTrialModal(
     const modDetailEl = createEl('p', 'nc-elite-trial-modifier-detail');
     populateEliteTrialText(modDetailEl, modifierDetail);
     downsideBox.appendChild(modDetailEl);
+
+    if (partyWarningText !== null) {
+      const warnEl = createEl('p', 'nc-elite-trial-party-warning nc-num', partyWarningText);
+      warnEl.setAttribute('role', 'status');
+      downsideBox.appendChild(warnEl);
+    }
 
     const previewNames: string[] = [];
     if (isSafeArray(trial.enemyPreviewNames)) {
@@ -1638,7 +1721,10 @@ export function mountEliteTrialModal(
     return btn;
   }
 
-  function update(trial: EliteTrialModalView | null): void {
+  function update(
+    trial: EliteTrialModalView | null,
+    options?: EliteTrialModalUpdateOptions,
+  ): void {
     if (destroyed) {
       return;
     }
@@ -1679,7 +1765,8 @@ export function mountEliteTrialModal(
       return;
     }
 
-    const signature = buildTrialSignature(safeTrial);
+    const partyWarningText = resolveEliteTrialPartyWarning(options);
+    const signature = buildTrialSignature(safeTrial, partyWarningText);
 
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
     let nextPreviouslyFocused = previouslyFocused;
@@ -1730,7 +1817,7 @@ export function mountEliteTrialModal(
     const nextCleanups: (() => void)[] = [];
     let clearedPreviousListeners = false;
     try {
-      const acceptBtn = buildAcceptCard(safeTrial, kindMeta, rewardMeta, nextCleanups);
+      const acceptBtn = buildAcceptCard(safeTrial, kindMeta, rewardMeta, partyWarningText, nextCleanups);
       const leaveCardBtn = buildLeaveCard(nextCleanups);
 
       const nextButtons = [acceptBtn, leaveCardBtn];

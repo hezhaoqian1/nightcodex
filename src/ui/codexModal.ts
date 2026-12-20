@@ -2628,6 +2628,7 @@ export function mountCodexModal(
             : 'nc-detail-portrait-frame',
     );
     const portraitCanvas = createEl('canvas', 'nc-canvas-icon');
+    detailCanvases.push(portraitCanvas);
     drawEntryCreature(portraitCanvas, entry, 96);
     portraitFrame.appendChild(portraitCanvas);
     hero.appendChild(portraitFrame);
@@ -2654,6 +2655,7 @@ export function mountCodexModal(
 
     const clanPill = createEl('span', 'nc-detail-pill');
     const clanCanvas = createEl('canvas', 'nc-canvas-icon');
+    detailCanvases.push(clanCanvas);
     const clanCtx = prepareCanvas(clanCanvas, SPRITE_SIZES.emblemSmall);
     if (clanCtx && safeClan !== null) {
       drawClanEmblem(
@@ -2670,6 +2672,7 @@ export function mountCodexModal(
 
     const elPill = createEl('span', 'nc-detail-pill');
     const elCanvas = createEl('canvas', 'nc-canvas-icon');
+    detailCanvases.push(elCanvas);
     const elCtx = prepareCanvas(elCanvas, SPRITE_SIZES.emblemSmall);
     if (elCtx && safeElement !== null) {
       drawElementEmblem(
@@ -2683,7 +2686,6 @@ export function mountCodexModal(
     }
     elPill.appendChild(elCanvas);
     elPill.appendChild(createEl('span', undefined, `五行 · ${elementText}`));
-    detailCanvases = [portraitCanvas, clanCanvas, elCanvas];
 
     const boundPill = createEl(
       'span',
@@ -5155,8 +5157,16 @@ export function mountCodexModal(
     if (lastGridHasMoreBelow) {
       setGridHasMoreBelow(false);
     }
-    clearChildrenSafe(detailPane);
-    clearChildrenSafe(gridContainer);
+    try {
+      clearChildrenSafe(detailPane);
+    } catch {
+      // Best-effort detail cleanup on closed resource release.
+    }
+    try {
+      clearChildrenSafe(gridContainer);
+    } catch {
+      // Best-effort grid cleanup on closed resource release.
+    }
     lastDetailRenderSignature = '';
     lastCodexSignature = '';
     currentCodex = null;
@@ -5361,8 +5371,16 @@ export function mountCodexModal(
     if (lastGridHasMoreBelow) {
       setGridHasMoreBelow(false);
     }
-    clearChildrenSafe(detailPane);
-    clearChildrenSafe(gridContainer);
+    try {
+      clearChildrenSafe(detailPane);
+    } catch {
+      // Best-effort detail cleanup on closed resource release.
+    }
+    try {
+      clearChildrenSafe(gridContainer);
+    } catch {
+      // Best-effort grid cleanup on closed resource release.
+    }
     lastDetailRenderSignature = '';
     lastCodexSignature = '';
     currentCodex = null;
@@ -5509,6 +5527,13 @@ export function mountCodexModal(
           currentCodex = null;
           renderedCardButtons = [];
           invalidateCardGeometryCache();
+          // Core [R157-3][P1]: open() canceled the idle release timer before renderCodexView(), so a
+          // mid-render failure from closed state must immediately zero & release all cached/detail canvases.
+          try {
+            releaseClosedResources();
+          } catch {
+            // Best-effort closed canvas & DOM cleanup on open rollback.
+          }
           try {
             clearChildrenSafe(gridContainer);
           } catch {
