@@ -249,72 +249,94 @@ function buildChargeFromSpec(archetypeId: BossArchetypeId, phase: 1 | 2 | 3, rem
 
 interface Turn1F5AbyssFumeP3Fixture {
   readonly seed: number;
+  readonly battleStart: RunState;
   readonly state: RunState;
 }
 
 let cachedTurn1F5AbyssFumeP3: Turn1F5AbyssFumeP3Fixture | null = null;
-
-function evaluateF5AbyssFumeTurn1(
-  cp: ReturnType<typeof prepareFloor3BossCheckpoint>,
-): { readonly state: RunState; readonly p2ToP3Idx: number; readonly matches: boolean } {
-  const battleStart = step(cp.preBossState, { type: 'move', dir: cp.entryDir }, CONTENT_PACK);
-  const mirror = new BattleUiMirror();
-  const afterTurn1 = step(
-    battleStart,
-    decideBossBattleAction(battleStart, mirror).simInput,
-    CONTENT_PACK,
-  );
-  const p2ToP3Idx = afterTurn1.lastEvents.findIndex(
-    (ev) => ev.type === 'boss_phase_changed' && ev.fromPhase === 2 && ev.toPhase === 3,
-  );
-  const bossState = afterTurn1.battle?.bossState;
-  const matches =
-    afterTurn1.battle?.turn === 2 &&
-    bossState !== undefined &&
-    bossState.phase === 3 &&
-    bossState.charge !== null &&
-    p2ToP3Idx > 0;
-  return { state: afterTurn1, p2ToP3Idx, matches };
-}
 
 function getAuthenticTurn1F5AbyssFumeP3(): Turn1F5AbyssFumeP3Fixture {
   if (cachedTurn1F5AbyssFumeP3 !== null) {
     return cachedTurn1F5AbyssFumeP3;
   }
 
-  // First try boss-capture's deterministic seed discovery (1..800); hits immediately on seed=1 today.
-  const defaultCp = prepareFloor3BossCheckpoint(null, 'f5_abyss_fume');
-  const defaultEval = evaluateF5AbyssFumeTurn1(defaultCp);
-  if (defaultEval.matches) {
-    cachedTurn1F5AbyssFumeP3 = { seed: defaultCp.seed, state: defaultEval.state };
-    return cachedTurn1F5AbyssFumeP3;
-  }
-
-  // Otherwise scan forward from defaultCp.seed + 1 up to Math.min(800, defaultCp.seed + 150) for the first
-  // authentic f5_abyss_fume checkpoint whose Turn 1 double-transitions to P3.
-  const maxSeed = Math.min(800, defaultCp.seed + 150);
-  for (let seed = defaultCp.seed + 1; seed <= maxSeed; seed += 1) {
-    let cp: ReturnType<typeof prepareFloor3BossCheckpoint>;
-    try {
-      cp = prepareFloor3BossCheckpoint(seed, 'f5_abyss_fume');
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('No deterministic Floor ')) {
-        continue;
-      }
-      throw err;
-    }
-    const candidateEval = evaluateF5AbyssFumeTurn1(cp);
-    if (candidateEval.matches) {
-      cachedTurn1F5AbyssFumeP3 = { seed: cp.seed, state: candidateEval.state };
-      return cachedTurn1F5AbyssFumeP3;
-    }
-  }
-
-  throw new Error(
-    `No authentic f5_abyss_fume checkpoint (default seed=${defaultCp.seed} or forward seeds ${defaultCp.seed + 1}..${maxSeed}) reached Turn-1 P3 double-transition ` +
-      `(default observed turn=${String(defaultEval.state.battle?.turn)}, phase=${String(defaultEval.state.battle?.bossState?.phase)}, ` +
-      `hasCharge=${String(defaultEval.state.battle?.bossState?.charge != null)}, p2ToP3Idx=${String(defaultEval.p2ToP3Idx)})`,
+  // Construct a deterministic, RNG-loot-independent Floor-5 f5_abyss_fume boss entry via enterBoss()
+  // with pinned core species (echo_well lead has no on_enter passive, so battle starts cleanly at P1,
+  // and water-element echo_ripple hits fire-element P1 corrode_fume with genuine WuXing advantage)
+  // plus core starting relic relic_echo_bell so EOT echo_discharge breaks P2 shield and crosses P2->P3
+  // inside a single authentic Turn-1 step().
+  const seed = 20001;
+  const battleStart = enterBoss(
+    seed,
+    5,
+    'corrode_fume',
+    ['echo_well', 'echo_chime', 'corrode_mercury'],
+    ['relic_echo_bell'],
+    (st) => ({
+      ...st,
+      party: {
+        ...st.party,
+        members: st.party.members.map((m, idx) =>
+          idx === 0
+            ? { ...m, level: 5, hp: 220, maxHp: 220, atk: 150, def: 30, spd: 30 }
+            : { ...m, level: 5, hp: 220, maxHp: 220, def: 30 },
+        ),
+      },
+    }),
   );
+
+  expect(battleStart.phase).toBe('battle');
+  expect(battleStart.battle?.turn).toBe(1);
+  expect(battleStart.battle?.bossState?.archetypeId).toBe('f5_abyss_fume');
+  expect(battleStart.battle?.bossState?.phase).toBe(1);
+
+  const lead = battleStart.party.members[0]!;
+  const rippleIdx = lead.skillIds.indexOf('echo_ripple');
+  expect(rippleIdx).toBeGreaterThanOrEqual(0);
+
+  const afterTurn1 = step(
+    battleStart,
+    { type: 'use_skill', skillIndex: rippleIdx, targetIndex: 0 },
+    CONTENT_PACK,
+  );
+  const bossUid = afterTurn1.battle?.enemies[0]?.uid;
+  const p1ToP2Idx = afterTurn1.lastEvents.findIndex(
+    (ev) => ev.type === 'boss_phase_changed' && ev.fromPhase === 1 && ev.toPhase === 2,
+  );
+  const p2ToP3Idx = afterTurn1.lastEvents.findIndex(
+    (ev) => ev.type === 'boss_phase_changed' && ev.fromPhase === 2 && ev.toPhase === 3,
+  );
+  const hasCausalAdvantageHit =
+    bossUid !== undefined &&
+    p2ToP3Idx > 0 &&
+    afterTurn1.lastEvents
+      .slice(0, p2ToP3Idx)
+      .some(
+        (ev) =>
+          ev.type === 'attack_resolved' &&
+          ev.targetUid === bossUid &&
+          ev.relation === 'advantage',
+      );
+  const bossState = afterTurn1.battle?.bossState;
+  if (
+    afterTurn1.battle?.turn !== 2 ||
+    bossState === undefined ||
+    bossState.phase !== 3 ||
+    bossState.charge === null ||
+    p1ToP2Idx <= 0 ||
+    p2ToP3Idx <= p1ToP2Idx ||
+    !hasCausalAdvantageHit
+  ) {
+    throw new Error(
+      `Deterministic f5_abyss_fume seed=${seed} failed to reach authentic Turn-1 P1->P2->P3 double-transition ` +
+        `(turn=${String(afterTurn1.battle?.turn)}, phase=${String(bossState?.phase)}, ` +
+        `hasCharge=${String(bossState?.charge != null)}, p1ToP2Idx=${String(p1ToP2Idx)}, ` +
+        `p2ToP3Idx=${String(p2ToP3Idx)}, hasCausalAdvantageHit=${String(hasCausalAdvantageHit)})`,
+    );
+  }
+
+  cachedTurn1F5AbyssFumeP3 = { seed, battleStart, state: afterTurn1 };
+  return cachedTurn1F5AbyssFumeP3;
 }
 
 describe(
@@ -496,12 +518,22 @@ describe(
     };
     assertSaveRejected(forgedZeroP2Damage, '1B2 forged Turn-2 P3 with zero damage between 1->2 and 2->3');
 
-    // 1C. Positive control: Genuine Turn-1 P1->P2->P3 on authentic f5_abyss_fume checkpoint MUST save & load cleanly!
+    // 1C. Positive control: Genuine Turn-1 P1->P2->P3 on deterministic f5_abyss_fume battle MUST save & load cleanly!
     const legitDouble = getAuthenticTurn1F5AbyssFumeP3();
     const legitDoubleT2 = legitDouble.state;
+    expect(legitDouble.battleStart.battle?.turn).toBe(1);
+    expect(legitDouble.battleStart.battle?.bossState?.phase).toBe(1);
     expect(legitDoubleT2.battle?.turn).toBe(2);
     expect(legitDoubleT2.battle?.bossState?.phase).toBe(3);
     expect(legitDoubleT2.battle?.bossState?.charge).not.toBeNull();
+    const p1ToP2Idx1C = legitDoubleT2.lastEvents.findIndex(
+      (ev) => ev.type === 'boss_phase_changed' && ev.fromPhase === 1 && ev.toPhase === 2,
+    );
+    const p2ToP3Idx1C = legitDoubleT2.lastEvents.findIndex(
+      (ev) => ev.type === 'boss_phase_changed' && ev.fromPhase === 2 && ev.toPhase === 3,
+    );
+    expect(p1ToP2Idx1C).toBeGreaterThan(0);
+    expect(p2ToP3Idx1C).toBeGreaterThan(p1ToP2Idx1C);
     assertSaveAccepted(legitDoubleT2, `1C genuine Turn-1 P1->P2->P3 on f5_abyss_fume seed=${legitDouble.seed}`);
 
     // 1D. Positive control: Genuine on_enter P1->P2 at battle entry + Turn-1 active skill P2->P3 MUST save & load cleanly!
@@ -531,7 +563,8 @@ describe(
 
   it('Audit A #6 [P1 · Class 4]: exercises unmasked Turn-2 minInterruptTurn (R13 #4) and caps post-battle explore/victory interrupt selfDamage & ultimate totalDamage', () => {
     // 2A. Unmasked R13 #4 on Turn-2 f5_abyss_fume P3 (charge !== null via chargeOnEnter) with causal advantage attack + boss_charge_interrupted -> boss_phase_changed(2->3) -> shift -> charge_started
-    const { state: legitT2P3 } = getAuthenticTurn1F5AbyssFumeP3();
+    const { battleStart: legitStart2A, state: legitT2P3 } = getAuthenticTurn1F5AbyssFumeP3();
+    expect(legitStart2A.battle?.bossState?.phase).toBe(1);
     expect(legitT2P3.battle?.turn).toBe(2);
     expect(legitT2P3.battle?.bossState?.phase).toBe(3);
     const bossUid = legitT2P3.battle!.enemies[0]!.uid;
@@ -539,6 +572,15 @@ describe(
       (ev) => ev.type === 'boss_phase_changed' && ev.fromPhase === 2 && ev.toPhase === 3,
     );
     expect(p2ToP3Idx).toBeGreaterThan(0);
+    const hasCausalAdvHitBeforeP3 = legitT2P3.lastEvents
+      .slice(0, p2ToP3Idx)
+      .some(
+        (ev) =>
+          ev.type === 'attack_resolved' &&
+          ev.targetUid === bossUid &&
+          ev.relation === 'advantage',
+      );
+    expect(hasCausalAdvHitBeforeP3).toBe(true);
     // Insert a forged boss_charge_interrupted(phase: 1, reason: counter_element) RIGHT BEFORE boss_phase_changed(2->3).
     // All other guards pass (causal advantage hit exists before it, chargeOnEnter P3 transition + shift + charge_started exist after it!),
     // so ONLY minInterruptTurn === 3 rejects this!
@@ -560,6 +602,30 @@ describe(
       ],
     };
     assertSaveRejected(forgedUnmaskedTurn2Int, '2A unmasked Turn-2 P3 forged boss_charge_interrupted (only minInterruptTurn catches it)');
+    // Unmasking proof: raising ONLY battle.turn from 2 -> 3 (with matching Turn-3 intents) passes ALL other save-validator guards,
+    // confirming that minInterruptTurn === 3 is genuinely the sole guard rejecting forgedUnmaskedTurn2Int.
+    const unmaskedTurn3Control: RunState = {
+      ...forgedUnmaskedTurn2Int,
+      battle: {
+        ...forgedUnmaskedTurn2Int.battle!,
+        turn: 3,
+        enemyIntents: buildEnemyIntents(
+          forgedUnmaskedTurn2Int.battle!.enemies,
+          forgedUnmaskedTurn2Int.party.members[forgedUnmaskedTurn2Int.party.activeIndex],
+          3,
+          CONTENT_PACK,
+          forgedUnmaskedTurn2Int.battle!.skillCooldowns,
+          forgedUnmaskedTurn2Int.party.members.filter((m) => m.hp > 0).length,
+          forgedUnmaskedTurn2Int.party.members,
+          10000,
+          forgedUnmaskedTurn2Int.battle!.bossState,
+        ),
+      },
+    };
+    assertSaveAccepted(
+      unmaskedTurn3Control,
+      '2A unmasking proof: identical forged interrupt at turn=3 passes all non-minInterruptTurn guards',
+    );
 
     // 2B. Post-battle explore save: forged boss_charge_interrupted selfDamage > stats.damageDealt / maxBacklash AND forged boss_ultimate_unleashed totalDamage > stats.damageTaken MUST be rejected!
     const ck3 = prepareFloor3BossCheckpoint(null, 'f3_abyss');

@@ -49,6 +49,7 @@ import type {
   PatrolLanternNode,
   Point,
   Rarity,
+  RelicDef,
   RunState,
   SanctuaryNode,
   SecretRoomNode,
@@ -470,8 +471,122 @@ export function getEncounterStatusPillLabel(
   return chasing ? `追击 · 距${dist}` : `镇守 · 距${dist}`;
 }
 
-export const SKILL_DEF_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
-  CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
+function deepFreeze<T>(value: T, seen?: WeakSet<object>): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  const obj = value as unknown as object;
+  if (ArrayBuffer.isView(obj) || obj instanceof Map || obj instanceof Set) {
+    return value;
+  }
+  const visited = seen ?? new WeakSet<object>();
+  if (visited.has(obj)) {
+    return value;
+  }
+  visited.add(obj);
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i += 1) {
+      deepFreeze(obj[i], visited);
+    }
+  } else {
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i += 1) {
+      deepFreeze((obj as Record<string, unknown>)[keys[i]!], visited);
+    }
+  }
+  if (!Object.isFrozen(obj)) {
+    Object.freeze(obj);
+  }
+  return value;
+}
+
+const rejectReadonlySetMutation = (): never => {
+  throw new TypeError('Cannot mutate readonly Set');
+};
+
+const rejectReadonlyMapMutation = (): never => {
+  throw new TypeError('Cannot mutate readonly Map');
+};
+
+const NATIVE_SET_ALGEBRA_METHODS: ReadonlyArray<
+  readonly [string, (this: Set<unknown>, other: unknown) => unknown]
+> = (
+  [
+    'union',
+    'intersection',
+    'difference',
+    'symmetricDifference',
+    'isSubsetOf',
+    'isSupersetOf',
+    'isDisjointFrom',
+  ] as const
+).flatMap((name) => {
+  const fn = (Set.prototype as unknown as Record<string, unknown>)[name];
+  return typeof fn === 'function'
+    ? ([[name, fn as (this: Set<unknown>, other: unknown) => unknown]] as const)
+    : [];
+});
+
+function createImmutableReadonlySet<T>(values: Iterable<T>): ReadonlySet<T> {
+  const backing = new Set<T>();
+  for (const v of values) {
+    backing.add(deepFreeze(v));
+  }
+  const exposed = Object.create(Set.prototype) as Set<T>;
+  const descriptors: PropertyDescriptorMap = {
+    size: { get: () => backing.size },
+    has: { value: (v: T) => backing.has(v) },
+    values: { value: () => backing.values() },
+    keys: { value: () => backing.keys() },
+    entries: { value: () => backing.entries() },
+    forEach: {
+      value: (cb: (v: T, v2: T, set: Set<T>) => void, thisArg?: unknown) => {
+        backing.forEach((v) => cb.call(thisArg, v, v, exposed));
+      },
+    },
+    [Symbol.iterator]: { value: () => backing.values() },
+    add: { value: rejectReadonlySetMutation },
+    delete: { value: rejectReadonlySetMutation },
+    clear: { value: rejectReadonlySetMutation },
+  };
+  for (let i = 0; i < NATIVE_SET_ALGEBRA_METHODS.length; i += 1) {
+    const [name, fn] = NATIVE_SET_ALGEBRA_METHODS[i]!;
+    descriptors[name] = { value: (other: unknown) => fn.call(backing as Set<unknown>, other) };
+  }
+  Object.defineProperties(exposed, descriptors);
+  return Object.freeze(exposed);
+}
+
+function createImmutableReadonlyMap<K, V>(entries: Iterable<readonly [K, V]>): ReadonlyMap<K, V> {
+  const backing = new Map<K, V>();
+  for (const [k, v] of entries) {
+    backing.set(deepFreeze(k), deepFreeze(v));
+  }
+  const exposed = Object.create(Map.prototype) as Map<K, V>;
+  Object.defineProperties(exposed, {
+    size: { get: () => backing.size },
+    get: { value: (k: K) => backing.get(k) },
+    has: { value: (k: K) => backing.has(k) },
+    values: { value: () => backing.values() },
+    keys: { value: () => backing.keys() },
+    entries: { value: () => backing.entries() },
+    forEach: {
+      value: (cb: (v: V, k: K, map: Map<K, V>) => void, thisArg?: unknown) => {
+        backing.forEach((v, k) => cb.call(thisArg, v, k, exposed));
+      },
+    },
+    [Symbol.iterator]: { value: () => backing.entries() },
+    set: { value: rejectReadonlyMapMutation },
+    delete: { value: rejectReadonlyMapMutation },
+    clear: { value: rejectReadonlyMapMutation },
+    getOrInsert: { value: rejectReadonlyMapMutation },
+    getOrInsertComputed: { value: rejectReadonlyMapMutation },
+  });
+  return Object.freeze(exposed);
+}
+
+export const SKILL_DEF_BY_ID: ReadonlyMap<string, SkillDef> = createImmutableReadonlyMap(
+  CONTENT_PACK.skills.map((sk) => [sk.id, sk] as const),
 );
 export interface SkillDetonateHighlightMeta {
   readonly isAoe: boolean;
@@ -491,7 +606,7 @@ export interface SkillDetonateHighlightMeta {
     readonly isOffensive: boolean;
   } | null;
 }
-export const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = new Map(
+export const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = createImmutableReadonlyMap(
   CONTENT_PACK.skills.map((sk) => {
     const effects = Array.isArray(sk.effects) ? sk.effects : [];
     let baseDamageHitsBeforeDetonate = 0;
@@ -555,7 +670,7 @@ export const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDeton
     ] as const;
   }),
 );
-export const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
+export const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = createImmutableReadonlySet(
   CONTENT_PACK.skills
     .filter(
       (sk) =>
@@ -577,35 +692,67 @@ export interface BackSnipeUnitCastCheckLike {
   >;
 }
 
+const MAX_BACK_SNIPE_STATUS_SCAN = 64;
+
 function readStatusStacksForBackSnipeCastCheck(
   unit: BackSnipeUnitCastCheckLike | null | undefined,
   statusId: string,
 ): number {
-  if (unit == null) {
+  if (unit == null || typeof unit !== 'object') {
     return 0;
   }
-  if (statusId === 'weakness') {
-    return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
-      ? Math.min(5, Math.floor(unit.weakness))
-      : 0;
-  }
-  if (!Array.isArray(unit.statuses)) {
-    return 0;
-  }
-  let total = 0;
-  for (let i = 0; i < unit.statuses.length; i += 1) {
-    const st = unit.statuses[i];
-    if (
-      st != null &&
-      st.id === statusId &&
-      typeof st.stacks === 'number' &&
-      Number.isFinite(st.stacks) &&
-      st.stacks > 0
-    ) {
-      total = Math.min(99, total + Math.floor(st.stacks));
+  try {
+    if (statusId === 'weakness') {
+      const rawWeakness: unknown = unit.weakness;
+      return typeof rawWeakness === 'number' && Number.isFinite(rawWeakness) && rawWeakness > 0
+        ? Math.min(5, Math.floor(rawWeakness))
+        : 0;
     }
+    const rawStatuses: unknown = unit.statuses;
+    if (!Array.isArray(rawStatuses)) {
+      return 0;
+    }
+    const rawLen: unknown = rawStatuses.length;
+    const scanLen =
+      typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+        ? Math.min(MAX_BACK_SNIPE_STATUS_SCAN, Math.floor(rawLen))
+        : 0;
+    let total = 0;
+    for (let i = 0; i < scanLen; i += 1) {
+      let st: { readonly id?: unknown; readonly stacks?: unknown } | null | undefined;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(rawStatuses, i)) {
+          continue;
+        }
+        st = rawStatuses[i] as
+          | { readonly id?: unknown; readonly stacks?: unknown }
+          | null
+          | undefined;
+      } catch {
+        continue;
+      }
+      if (st == null || typeof st !== 'object') {
+        continue;
+      }
+      try {
+        if (st.id !== statusId) {
+          continue;
+        }
+        const stStacks = st.stacks;
+        if (typeof stStacks === 'number' && Number.isFinite(stStacks) && stStacks > 0) {
+          total = Math.min(99, total + Math.floor(stStacks));
+          if (total >= 99) {
+            break;
+          }
+        }
+      } catch {
+        continue;
+      }
+    }
+    return total;
+  } catch {
+    return 0;
   }
-  return total;
 }
 
 export function isActiveBackSnipeSkillCastableNow(
@@ -614,89 +761,107 @@ export function isActiveBackSnipeSkillCastableNow(
   skillCooldowns: Readonly<Record<string, number>> | null | undefined,
   firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null,
 ): boolean {
-  if (def.trigger !== 'active') {
-    return false;
-  }
-  if (
-    skillCooldowns != null &&
-    typeof skillCooldowns === 'object' &&
-    !Array.isArray(skillCooldowns) &&
-    typeof activeMember.uid === 'string' &&
-    activeMember.uid.length > 0
-  ) {
-    const cdKey = `${activeMember.uid}:${def.id}`;
-    if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
-      const rawCd = skillCooldowns[cdKey];
-      if (
-        rawCd !== undefined &&
-        rawCd !== null &&
-        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
-      ) {
-        return false;
+  try {
+    if (
+      activeMember == null ||
+      typeof activeMember !== 'object' ||
+      def == null ||
+      typeof def !== 'object'
+    ) {
+      return false;
+    }
+    if (def.trigger !== 'active') {
+      return false;
+    }
+    const rawUid: unknown = activeMember.uid;
+    if (
+      skillCooldowns != null &&
+      typeof skillCooldowns === 'object' &&
+      !Array.isArray(skillCooldowns) &&
+      typeof rawUid === 'string' &&
+      rawUid.length > 0
+    ) {
+      const rawDefId: unknown = def.id;
+      if (typeof rawDefId === 'string' && rawDefId.length > 0) {
+        const cdKey = `${rawUid}:${rawDefId}`;
+        if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+          const rawCd: unknown = skillCooldowns[cdKey];
+          if (
+            rawCd !== undefined &&
+            rawCd !== null &&
+            (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+          ) {
+            return false;
+          }
+        }
       }
     }
-  }
 
-  const rawCost: unknown = def.cost;
-  if (rawCost === null || typeof rawCost !== 'object' || Array.isArray(rawCost)) {
-    return true;
-  }
-  const costObj = rawCost as Record<string, unknown>;
-  const costType = costObj['type'];
-  if (costType === 'none' || costType === 'cooldown') {
-    return true;
-  }
-  const rawCostAmount = costObj['amount'];
-  const costAmount =
-    typeof rawCostAmount === 'number' && Number.isFinite(rawCostAmount) && rawCostAmount > 0
-      ? Math.floor(rawCostAmount)
-      : 0;
-  if (costAmount <= 0) {
-    return true;
-  }
-  const rawCostStatusId = costObj['statusId'];
-  const costStatusId = typeof rawCostStatusId === 'string' ? rawCostStatusId.trim() : '';
-  const rawCostFrom = costObj['from'];
-  const costFrom = rawCostFrom === 'self' || rawCostFrom === 'target' ? rawCostFrom : undefined;
-  switch (costType) {
-    case 'charge':
-      return (
-        typeof activeMember.charge === 'number' &&
-        Number.isFinite(activeMember.charge) &&
-        activeMember.charge >= costAmount
-      );
-    case 'stacks': {
-      if (costStatusId.length > 0 && costFrom !== undefined) {
-        const holder = costFrom === 'self' ? activeMember : firstLivingBackEnemy;
-        return readStatusStacksForBackSnipeCastCheck(holder, costStatusId) >= costAmount;
-      }
-      return (
-        typeof activeMember.charge === 'number' &&
-        Number.isFinite(activeMember.charge) &&
-        activeMember.charge >= costAmount
-      );
-    }
-    case 'hp_pct': {
-      if (
-        typeof activeMember.maxHp !== 'number' ||
-        !Number.isFinite(activeMember.maxHp) ||
-        activeMember.maxHp <= 0 ||
-        typeof activeMember.hp !== 'number' ||
-        !Number.isFinite(activeMember.hp) ||
-        activeMember.hp <= 0
-      ) {
-        return false;
-      }
-      const clampedBp = Math.min(10000, costAmount);
-      const hpCost = Math.max(1, Math.floor((activeMember.maxHp * clampedBp) / 10000));
-      return activeMember.hp > hpCost;
-    }
-    default:
+    const rawCost: unknown = def.cost;
+    if (rawCost === null || typeof rawCost !== 'object' || Array.isArray(rawCost)) {
       return true;
+    }
+    const costObj = rawCost as Record<string, unknown>;
+    const costType = costObj['type'];
+    if (costType === 'none' || costType === 'cooldown') {
+      return true;
+    }
+    const rawCostAmount = costObj['amount'];
+    const costAmount =
+      typeof rawCostAmount === 'number' && Number.isFinite(rawCostAmount) && rawCostAmount > 0
+        ? Math.floor(rawCostAmount)
+        : 0;
+    if (costAmount <= 0) {
+      return true;
+    }
+    const rawCostStatusId = costObj['statusId'];
+    const costStatusId = typeof rawCostStatusId === 'string' ? rawCostStatusId.trim() : '';
+    const rawCostFrom = costObj['from'];
+    const costFrom = rawCostFrom === 'self' || rawCostFrom === 'target' ? rawCostFrom : undefined;
+    switch (costType) {
+      case 'charge': {
+        const rawCharge: unknown = activeMember.charge;
+        return typeof rawCharge === 'number' && Number.isFinite(rawCharge) && rawCharge >= costAmount;
+      }
+      case 'stacks': {
+        if (costStatusId.length > 0 && costFrom !== undefined) {
+          const holder = costFrom === 'self' ? activeMember : firstLivingBackEnemy;
+          return readStatusStacksForBackSnipeCastCheck(holder, costStatusId) >= costAmount;
+        }
+        const rawCharge: unknown = activeMember.charge;
+        return typeof rawCharge === 'number' && Number.isFinite(rawCharge) && rawCharge >= costAmount;
+      }
+      case 'hp_pct': {
+        const rawMaxHp: unknown = activeMember.maxHp;
+        const rawHp: unknown = activeMember.hp;
+        if (
+          typeof rawMaxHp !== 'number' ||
+          !Number.isFinite(rawMaxHp) ||
+          rawMaxHp <= 0 ||
+          typeof rawHp !== 'number' ||
+          !Number.isFinite(rawHp) ||
+          rawHp <= 0
+        ) {
+          return false;
+        }
+        const safeHp = Math.floor(rawHp);
+        if (safeHp <= 0) {
+          return false;
+        }
+        const safeMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(rawMaxHp)));
+        const clampedBp = Math.min(10000, costAmount);
+        const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / 10000));
+        return safeHp > hpCost;
+      }
+      default:
+        return true;
+    }
+  } catch {
+    return false;
   }
 }
 
-export const ON_TURN_END_SKILL_IDS: ReadonlySet<string> = new Set(
+export const ON_TURN_END_SKILL_IDS: ReadonlySet<string> = createImmutableReadonlySet(
   CONTENT_PACK.skills.filter((sk) => sk.trigger === 'on_turn_end').map((sk) => sk.id),
 );
 export const ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
@@ -728,9 +893,9 @@ export const ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID: ReadonlyMap<string, num
       map.set(sk.id, preDmgVulnCount);
     }
   }
-  return map;
+  return createImmutableReadonlyMap(map);
 })();
-export const NON_ACTIVE_SKILL_IDS: ReadonlySet<string> = new Set([
+export const NON_ACTIVE_SKILL_IDS: ReadonlySet<string> = createImmutableReadonlySet([
   ...CONTENT_PACK.skills.filter((sk) => sk.trigger !== 'active').map((sk) => sk.id),
   'echo_discharge',
 ]);
@@ -751,9 +916,11 @@ export const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => 
       map.set(sk.id, pierceHits);
     }
   }
-  return map;
+  return createImmutableReadonlyMap(map);
 })();
-export const RELIC_DEF_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const));
+export const RELIC_DEF_BY_ID: ReadonlyMap<string, RelicDef> = createImmutableReadonlyMap(
+  CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const),
+);
 
 export const BATTLE_BACK_SPRITE_SIZE = 84;
 export const ENCOUNTER_FLOOR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
@@ -805,22 +972,23 @@ export const ALTAR_SPENT_PIP_INK = withAlpha(PALETTE.inkDeep, 0.88);
 export const ALTAR_SPENT_PIP_VIS = withAlpha(PALETTE.textMuted, 0.88);
 export const ALTAR_SPENT_PIP_EXP = withAlpha(PALETTE.textMuted, 0.8);
 export const ALTAR_PROMPT_PILL_BG = withAlpha(PALETTE.bgAbyss, 0.94);
-export const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> = {
-  up: { dx: 0, dy: -1 },
-  down: { dx: 0, dy: 1 },
-  left: { dx: -1, dy: 0 },
-  right: { dx: 1, dy: 0 },
-};
-export const DASH_CORRODE_RING: number[] = [7, 5];
-export const DASH_SEAL_SLOW: number[] = [4, 4];
-export const DASH_RETICLE_WIDE: number[] = [6, 4];
-export const DASH_STAIRS_LOCKED: number[] = [5, 3];
-export const DASH_SANCTUARY_SPENT: number[] = [4, 3];
-export const DASH_VAULT_OPENED: number[] = [3, 3];
-export const DASH_ALTAR_SPENT: number[] = [4, 3];
-export const DASH_ENCOUNTER_DISENGAGED: number[] = [4, 3];
-export const DASH_WARMUP: number[] = [5, 4];
-export const DASH_EMPTY: number[] = [];
+export const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> =
+  deepFreeze({
+    up: { dx: 0, dy: -1 },
+    down: { dx: 0, dy: 1 },
+    left: { dx: -1, dy: 0 },
+    right: { dx: 1, dy: 0 },
+  });
+export const DASH_CORRODE_RING: readonly number[] = deepFreeze([7, 5]);
+export const DASH_SEAL_SLOW: readonly number[] = deepFreeze([4, 4]);
+export const DASH_RETICLE_WIDE: readonly number[] = deepFreeze([6, 4]);
+export const DASH_STAIRS_LOCKED: readonly number[] = deepFreeze([5, 3]);
+export const DASH_SANCTUARY_SPENT: readonly number[] = deepFreeze([4, 3]);
+export const DASH_VAULT_OPENED: readonly number[] = deepFreeze([3, 3]);
+export const DASH_ALTAR_SPENT: readonly number[] = deepFreeze([4, 3]);
+export const DASH_ENCOUNTER_DISENGAGED: readonly number[] = deepFreeze([4, 3]);
+export const DASH_WARMUP: readonly number[] = deepFreeze([5, 4]);
+export const DASH_EMPTY: readonly number[] = deepFreeze([]);
 
 export interface BootSaveNoticeOptions {
   readonly metaMigratedFromVersion?: 1;
@@ -1262,7 +1430,7 @@ const COMBAT_ONLY_WHISPER_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
   'boss_element_shifted',
 ]);
 
-export const PLAYER_REJECTED_ACTION_REASONS: ReadonlySet<string> = new Set([
+export const PLAYER_REJECTED_ACTION_REASONS: ReadonlySet<string> = createImmutableReadonlySet([
   'insufficient_charge',
   'insufficient_stacks',
   'insufficient_hp',
@@ -4167,14 +4335,36 @@ export interface PrimaryFoeStatusChip {
   readonly color: string;
 }
 
-const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], readonly string[]>();
+interface CachedAffixIdsEntry {
+  readonly result: readonly string[];
+  readonly items: readonly object[];
+}
+
+interface CachedPrimaryFoeStatusChipsEntry {
+  readonly result: readonly PrimaryFoeStatusChip[];
+  readonly items: readonly object[];
+}
+
+const EMPTY_CACHE_PROBE_ITEMS: readonly object[] = Object.freeze([]);
+const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], CachedAffixIdsEntry>();
 const EMPTY_PRIMARY_FOE_STATUS_CHIPS: readonly PrimaryFoeStatusChip[] = Object.freeze([]);
 const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
   readonly StatusEffectView[],
-  readonly PrimaryFoeStatusChip[]
+  CachedPrimaryFoeStatusChipsEntry
 >();
 
 const MAX_CACHED_SCENE_LIST_SCAN = 64;
+
+function areSceneCacheItemsAlive(items: readonly object[]): boolean {
+  try {
+    for (let i = 0; i < items.length; i += 1) {
+      Object.getPrototypeOf(items[i]!);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefined): readonly string[] {
   let rawLen: unknown;
@@ -4191,10 +4381,14 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
   }
   const cached = AFFIX_IDS_CACHE.get(affixes);
   if (cached !== undefined) {
-    return cached;
+    if (cached.items.length === 0 || areSceneCacheItemsAlive(cached.items)) {
+      return cached.result;
+    }
+    AFFIX_IDS_CACHE.delete(affixes);
   }
   const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
   let ids: string[] | null = null;
+  let probeItems: object[] | null = null;
   for (let i = 0; i < scanLen; i += 1) {
     let rawItem: unknown;
     try {
@@ -4219,6 +4413,10 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
         ids = [];
       }
       ids.push(id);
+      if (probeItems === null) {
+        probeItems = [];
+      }
+      probeItems.push(rawItem as object);
     }
   }
   try {
@@ -4229,7 +4427,12 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
     return EMPTY_STRING_ARRAY;
   }
   const result: readonly string[] = ids !== null ? Object.freeze(ids) : EMPTY_STRING_ARRAY;
-  AFFIX_IDS_CACHE.set(affixes, result);
+  if (probeItems === null || areSceneCacheItemsAlive(probeItems)) {
+    AFFIX_IDS_CACHE.set(affixes, {
+      result,
+      items: probeItems !== null ? probeItems : EMPTY_CACHE_PROBE_ITEMS,
+    });
+  }
   return result;
 }
 
@@ -4250,10 +4453,14 @@ export function getCachedPrimaryFoeStatusChips(
   }
   const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
   if (cached !== undefined) {
-    return cached;
+    if (cached.items.length === 0 || areSceneCacheItemsAlive(cached.items)) {
+      return cached.result;
+    }
+    PRIMARY_FOE_STATUS_CHIPS_CACHE.delete(statuses);
   }
   const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
   let chips: PrimaryFoeStatusChip[] | null = null;
+  let probeItems: object[] | null = null;
   for (let i = 0; i < scanLen; i += 1) {
     let rawItem: unknown;
     try {
@@ -4306,6 +4513,10 @@ export function getCachedPrimaryFoeStatusChips(
       chips = [];
     }
     chips.push(Object.freeze({ text, color }));
+    if (probeItems === null) {
+      probeItems = [];
+    }
+    probeItems.push(rawItem as object);
   }
   try {
     if (!Array.isArray(statuses)) {
@@ -4316,7 +4527,12 @@ export function getCachedPrimaryFoeStatusChips(
   }
   const result: readonly PrimaryFoeStatusChip[] =
     chips !== null ? Object.freeze(chips) : EMPTY_PRIMARY_FOE_STATUS_CHIPS;
-  PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, result);
+  if (probeItems === null || areSceneCacheItemsAlive(probeItems)) {
+    PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, {
+      result,
+      items: probeItems !== null ? probeItems : EMPTY_CACHE_PROBE_ITEMS,
+    });
+  }
   return result;
 }
 
@@ -4410,14 +4626,14 @@ export const DISENGAGED_ENCOUNTER_SPRITE_ALPHA = 0.48;
 
 export function safeSetLineDash(
   ctx: CanvasRenderingContext2D | null | undefined,
-  segments: number[],
+  segments: readonly number[],
 ): void {
   if (ctx == null) {
     return;
   }
   try {
     if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(segments);
+      ctx.setLineDash(segments as number[]);
     }
   } catch {
     // Degrade cleanly on minimal or throwing canvas mocks so finally blocks always restore ctx.
@@ -4872,10 +5088,14 @@ export function drawBattleDuelingDais(
   }
 }
 
-export const UNSAFE_CODEX_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const UNSAFE_CODEX_KEYS: ReadonlySet<string> = createImmutableReadonlySet([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
-export const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
-  CONTENT_PACK.species.map((sp) => [sp.id, sp.name]),
+export const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = createImmutableReadonlyMap(
+  CONTENT_PACK.species.map((sp) => [sp.id, sp.name] as const),
 );
 
 export function buildPreRunSettlementBaseline(
@@ -8230,4 +8450,300 @@ export function formatSuppressedEliteTrialWalkWhisper(tick: unknown): string {
       ? `#${Math.trunc(tick)} `
       : '';
   return `${prefix}已暂离精锐试炼坛 · 按 [E] 或点击脚下古坛可重开`;
+}
+
+const MAX_EMPTY_INTERACT_NODES_SCAN = 256;
+const MAX_EMPTY_INTERACT_EVENTS_SCAN = 64;
+
+function hasBareExploreInteractEvent(rawEvents: unknown): boolean {
+  const events = readSafeBoundedArray(rawEvents);
+  if (events === null) {
+    return false;
+  }
+  const scanCount = getSafeBoundedScanCount(events, MAX_EMPTY_INTERACT_EVENTS_SCAN);
+  let hasInteracted = false;
+  for (let i = 0; i < scanCount; i += 1) {
+    let hasOwn = false;
+    let ev: unknown;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(events, i);
+      if (!hasOwn) {
+        continue;
+      }
+      ev = events[i];
+    } catch {
+      return false;
+    }
+    if (!isSafeNonArrayObject(ev) || readSafeSceneProp(ev, 'type') !== 'interacted') {
+      return false;
+    }
+    hasInteracted = true;
+  }
+  return hasInteracted;
+}
+
+function hasAnyPendingExploreOfferForInteract(state: RunState): boolean {
+  const pendingShrine = readSafeSceneProp(state, 'pendingShrineOffer');
+  if (pendingShrine === SCENE_PROP_READ_FAILED || pendingShrine != null) {
+    return true;
+  }
+  const rewardMode = readSafeSceneProp(state, 'battleRewardMode');
+  if (rewardMode === SCENE_PROP_READ_FAILED) {
+    return true;
+  }
+  if (rewardMode === true) {
+    const pendingReward = readSafeSceneProp(state, 'pendingBattleReward');
+    if (pendingReward === SCENE_PROP_READ_FAILED || pendingReward != null) {
+      return true;
+    }
+  }
+  return (
+    hasPendingModeStringOrFailed(state, 'sanctuaryMode', 'pendingSanctuaryId') ||
+    hasPendingModeStringOrFailed(state, 'vaultMode', 'pendingVaultId') ||
+    hasPendingModeStringOrFailed(state, 'altarMode', 'pendingAltarId') ||
+    hasPendingModeStringOrFailed(state, 'eliteTrialMode', 'pendingEliteTrialId')
+  );
+}
+
+function hasMatchingPoiAtPos(
+  rawList: unknown,
+  px: number,
+  py: number,
+  predicate: (node: Record<string, unknown>) => boolean,
+): boolean {
+  const list = readSafeBoundedArray(rawList);
+  if (list === null) {
+    return false;
+  }
+  const scanCount = getSafeBoundedScanCount(list, MAX_EMPTY_INTERACT_NODES_SCAN);
+  for (let i = 0; i < scanCount; i += 1) {
+    const item = readOwnArrayElementSafe(list, i);
+    if (!isSafeNonArrayObject(item)) {
+      continue;
+    }
+    const pos = readSafePointCoords(readSafeSceneProp(item, 'pos'));
+    if (pos === null || pos.x !== px || pos.y !== py) {
+      continue;
+    }
+    if (predicate(item)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `(px, py)` holds an already-spent/resolved explore landmark
+ * (claimed shrine, used sanctuary/altar, opened vault, resolved elite trial, revealed
+ * & claimed secret room, kindled/embers 1F courtyard hearth, or lit/spent 2F stele brazier).
+ * Fails closed (`false`) on null/malformed/revoked-Proxy inputs and bounds every array scan.
+ */
+export function hasSpentExploreLandmarkAtPos(
+  state: RunState | null | undefined,
+  px: number,
+  py: number,
+): boolean {
+  if (!isSafeNonArrayObject(state) || !Number.isInteger(px) || !Number.isInteger(py)) {
+    return false;
+  }
+  const dungeon = readSafeSceneProp(state, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return false;
+  }
+  if (
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'shrines'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'claimed') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'sanctuaryMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'sanctuaries'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'used') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'vaultMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'vaults'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'opened') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'altarMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'altars'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'used') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'eliteTrialMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'eliteTrials'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'resolved') === true,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'secretRoomMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'secretRooms'),
+      px,
+      py,
+      (n) =>
+        readSafeSceneProp(n, 'revealed') === true &&
+        readSafeSceneProp(n, 'claimed') === true,
+    )
+  ) {
+    return true;
+  }
+  if (readSafeSceneProp(state, 'floorThemeMode') === true) {
+    const floorTheme = readSafeSceneProp(state, 'floorTheme');
+    if (isSafeNonArrayObject(floorTheme)) {
+      const ruleId = readSafeSceneProp(floorTheme, 'ruleId');
+      if (
+        ruleId === 'standard_lantern' &&
+        hasMatchingPoiAtPos(
+          readSafeSceneProp(floorTheme, 'courtyardHearths'),
+          px,
+          py,
+          (n) => {
+            const st = readSafeSceneProp(n, 'state');
+            return st === 'kindled' || st === 'embers';
+          },
+        )
+      ) {
+        return true;
+      }
+      if (
+        ruleId === 'stele_mist' &&
+        hasMatchingPoiAtPos(
+          readSafeSceneProp(floorTheme, 'steleBraziers'),
+          px,
+          py,
+          (n) => {
+            const st = readSafeSceneProp(n, 'state');
+            return st === 'lit' || st === 'spent';
+          },
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Formats a concise 1-line explore whisper when pressing `[E]` / `[Enter]` on an empty
+ * explore tile or already-spent landmark.
+ */
+export function formatExploreEmptyInteractWhisper(
+  options:
+    | {
+        readonly tick?: unknown;
+        readonly spentPoi: boolean;
+        readonly stairsUnlocked: boolean;
+      }
+    | null
+    | undefined,
+): string {
+  const safeOptions = isSafeNonArrayObject(options) ? options : null;
+  const rawTick = safeOptions !== null ? readSafeSceneProp(safeOptions, 'tick') : undefined;
+  const spentPoi =
+    safeOptions !== null && readSafeSceneProp(safeOptions, 'spentPoi') === true;
+  const stairsUnlocked =
+    safeOptions !== null && readSafeSceneProp(safeOptions, 'stairsUnlocked') === true;
+  const prefix =
+    typeof rawTick === 'number' && Number.isFinite(rawTick) && Math.trunc(rawTick) > 0
+      ? `#${Math.trunc(rawTick)} `
+      : '';
+  if (spentPoi) {
+    return stairsUnlocked
+      ? `${prefix}此处古迹已启闭 · 循小地图石阶可下潜`
+      : `${prefix}此处古迹已启闭，无须再探`;
+  }
+  return stairsUnlocked
+    ? `${prefix}此处无可交互地标 · 循小地图石阶可前往下层`
+    : `${prefix}此处无可交互地标，请移至古坛、宝库或石阶处按 [E]`;
+}
+
+/**
+ * Resolves a concise transient whisper when `{ type: 'interact' }` in `explore` phase
+ * emits a bare `'interacted'` event on an empty tile or already-spent POI.
+ * Returns `null` for non-explore phases, pending offers, stairs tiles, real POI activations,
+ * `action_ignored` steps, or malformed/revoked-Proxy inputs.
+ */
+export function resolveExploreEmptyInteractWhisper(
+  prevState: RunState | null | undefined,
+  nextState: RunState | null | undefined,
+): string | null {
+  if (!isSafeNonArrayObject(prevState) || !isSafeNonArrayObject(nextState)) {
+    return null;
+  }
+  if (
+    readSafeSceneProp(prevState, 'phase') !== 'explore' ||
+    readSafeSceneProp(nextState, 'phase') !== 'explore'
+  ) {
+    return null;
+  }
+  const prevBattle = readSafeSceneProp(prevState, 'battle');
+  const nextBattle = readSafeSceneProp(nextState, 'battle');
+  if (
+    (prevBattle !== null && prevBattle !== undefined) ||
+    (nextBattle !== null && nextBattle !== undefined)
+  ) {
+    return null;
+  }
+  if (hasAnyPendingExploreOfferForInteract(nextState)) {
+    return null;
+  }
+  if (!hasBareExploreInteractEvent(readSafeSceneProp(nextState, 'lastEvents'))) {
+    return null;
+  }
+  const dungeon = readSafeSceneProp(nextState, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return null;
+  }
+  const playerPos = readSafePointCoords(readSafeSceneProp(dungeon, 'playerPos'));
+  if (playerPos === null) {
+    return null;
+  }
+  const rawStairsPos = readSafeSceneProp(dungeon, 'stairsPos');
+  if (rawStairsPos === SCENE_PROP_READ_FAILED) {
+    return null;
+  }
+  if (rawStairsPos != null) {
+    if (!isSafeNonArrayObject(rawStairsPos)) {
+      return null;
+    }
+    const stairsPos = readSafePointCoords(rawStairsPos);
+    if (stairsPos === null || (stairsPos.x === playerPos.x && stairsPos.y === playerPos.y)) {
+      return null;
+    }
+  }
+  const stairsUnlocked = readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
+  const spentPoi = hasSpentExploreLandmarkAtPos(nextState, playerPos.x, playerPos.y);
+  const tick = readSafeSceneProp(nextState, 'tick');
+  return formatExploreEmptyInteractWhisper({ tick, spentPoi, stairsUnlocked });
 }
