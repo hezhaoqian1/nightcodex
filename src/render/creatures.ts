@@ -376,11 +376,70 @@ const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGen
   },
 };
 
+const MAX_CREATURE_AFFIXES = 16;
+const MAX_PREWARM_SPECS = 256;
+const MAX_PREWARM_SIZES = 16;
+const MAX_SPECIES_CACHE_KEY_LEN = 128;
+const MAX_RENDER_CANVAS_SIZE = 1024;
+
+function isSafeCreatureRecord(val: unknown): val is Record<string, unknown> {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeCreatureArray(val: unknown): val is readonly unknown[] {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function safeCreatureBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const len = arr.length;
+    if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) {
+      return 0;
+    }
+    return len > cap ? cap : Math.floor(len);
+  } catch {
+    return 0;
+  }
+}
+
+function safeCreatureHasIndex(arr: readonly unknown[], idx: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, idx);
+  } catch {
+    return false;
+  }
+}
+
+function safeCreatureProp<T>(obj: unknown, key: string, fallback: T): T {
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch {
+    return fallback;
+  }
+}
+
 function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   const safeSpeciesId = typeof speciesId === 'string' ? speciesId : '';
-  const cached = SPECIES_GENOME_CACHE.get(safeSpeciesId);
-  if (cached !== undefined) {
-    return cached;
+  const cacheableKey = safeSpeciesId.length <= MAX_SPECIES_CACHE_KEY_LEN;
+  if (cacheableKey) {
+    const cached = SPECIES_GENOME_CACHE.get(safeSpeciesId);
+    if (cached !== undefined) {
+      return cached;
+    }
   }
   const seed = hashVisualSeed(safeSpeciesId);
   const rng = createVisualRng(seed);
@@ -397,9 +456,10 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   const baseFlankVariant = toStyleIndex4(archRng());
   const basePoiseTilt = (rng() - 0.5) * 0.08;
 
-  const override = Object.prototype.hasOwnProperty.call(SPECIES_GENOME_OVERRIDES, safeSpeciesId)
-    ? SPECIES_GENOME_OVERRIDES[safeSpeciesId]
-    : undefined;
+  const override =
+    cacheableKey && Object.prototype.hasOwnProperty.call(SPECIES_GENOME_OVERRIDES, safeSpeciesId)
+      ? SPECIES_GENOME_OVERRIDES[safeSpeciesId]
+      : undefined;
 
   const genome: SpeciesVisualGenome = {
     phase,
@@ -415,13 +475,15 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
       override !== undefined && override.flankVariant !== undefined ? override.flankVariant : baseFlankVariant,
     poiseTilt: override !== undefined && override.poiseTilt !== undefined ? override.poiseTilt : basePoiseTilt,
   };
-  if (SPECIES_GENOME_CACHE.size >= MAX_SPECIES_GENOME_CACHE) {
-    const oldestKey = SPECIES_GENOME_CACHE.keys().next().value;
-    if (oldestKey !== undefined) {
-      SPECIES_GENOME_CACHE.delete(oldestKey);
+  if (cacheableKey) {
+    if (SPECIES_GENOME_CACHE.size >= MAX_SPECIES_GENOME_CACHE) {
+      const oldestKey = SPECIES_GENOME_CACHE.keys().next().value;
+      if (oldestKey !== undefined) {
+        SPECIES_GENOME_CACHE.delete(oldestKey);
+      }
     }
+    SPECIES_GENOME_CACHE.set(safeSpeciesId, genome);
   }
-  SPECIES_GENOME_CACHE.set(safeSpeciesId, genome);
   return genome;
 }
 
@@ -2573,7 +2635,9 @@ function drawAffixPips(
   affixes: readonly string[] | undefined,
   m: RenderMetrics,
 ): void {
-  if (m.undiscovered || m.size < 64 || !Array.isArray(affixes) || affixes.length === 0) return;
+  if (m.undiscovered || m.size < 64 || !isSafeCreatureArray(affixes)) return;
+  const affixLimit = safeCreatureBoundedLength(affixes, MAX_CREATURE_AFFIXES);
+  if (affixLimit === 0) return;
 
   const pipRadius = Math.max(3.4, m.r * 0.098);
   const borderWidth = Math.max(1.05, m.fineStroke * 0.92);
@@ -2581,8 +2645,9 @@ function drawAffixPips(
   safeSetLineJoin(ctx, 'round');
   try {
     let drawn = 0;
-    for (let i = 0; i < affixes.length && drawn < 2; i++) {
-      const affixId = affixes[i];
+    for (let i = 0; i < affixLimit && drawn < 2; i++) {
+      if (!safeCreatureHasIndex(affixes, i)) continue;
+      const affixId = safeCreatureProp<unknown>(affixes, String(i), undefined);
       if (typeof affixId !== 'string') continue;
 
       const meta = getAffixVisualMeta(affixId);
@@ -5356,13 +5421,20 @@ function buildCreatureAffixKey(
   undiscovered: boolean,
   size: number,
 ): string {
-  if (undiscovered || size < 64 || !Array.isArray(affixes) || affixes.length === 0) {
+  if (undiscovered || size < 64 || !isSafeCreatureArray(affixes)) {
+    return '0';
+  }
+  const affixLimit = safeCreatureBoundedLength(affixes, MAX_CREATURE_AFFIXES);
+  if (affixLimit === 0) {
     return '0';
   }
   let first: string | undefined;
   let second: string | undefined;
-  for (let i = 0; i < affixes.length; i += 1) {
-    const item = affixes[i];
+  for (let i = 0; i < affixLimit; i += 1) {
+    if (!safeCreatureHasIndex(affixes, i)) {
+      continue;
+    }
+    const item = safeCreatureProp<unknown>(affixes, String(i), undefined);
     if (typeof item !== 'string') {
       continue;
     }
@@ -5528,7 +5600,12 @@ function renderCreatureLayers(
     }
   }
 
-  if (!m.undiscovered && m.size >= 64 && Array.isArray(spec.affixes) && spec.affixes.length > 0) {
+  if (
+    !m.undiscovered &&
+    m.size >= 64 &&
+    isSafeCreatureArray(spec.affixes) &&
+    safeCreatureBoundedLength(spec.affixes, MAX_CREATURE_AFFIXES) > 0
+  ) {
     drawAffixPips(ctx, spec.affixes, m);
   }
 }
@@ -5893,7 +5970,10 @@ function drawCreatureDirect(
       // Standard render path (or fallback vector flash path if offscreen canvas is unavailable)
       const needsBodyIsolation =
         m.isBoss ||
-        (!m.undiscovered && m.size >= 64 && Array.isArray(spec.affixes) && spec.affixes.length > 0);
+        (!m.undiscovered &&
+          m.size >= 64 &&
+          isSafeCreatureArray(spec.affixes) &&
+          safeCreatureBoundedLength(spec.affixes, MAX_CREATURE_AFFIXES) > 0);
       renderCreatureLayers(
         ctx,
         spec,
@@ -5920,6 +6000,30 @@ function drawCreatureDirect(
   }
 }
 
+interface MutableCreatureSpecSnapshot {
+  speciesId: string;
+  clan: CreatureRenderSpec['clan'];
+  element: CreatureRenderSpec['element'];
+  isBoss: boolean;
+  facing: 'left' | 'right';
+  undiscovered: boolean;
+  hitFlash: number;
+  affixes: readonly string[] | undefined;
+}
+
+const SCRATCH_DRAW_SPEC_AFFIXES: string[] = [];
+const SCRATCH_DRAW_SPEC: MutableCreatureSpecSnapshot = {
+  speciesId: '',
+  clan: 'corrode',
+  element: 'metal',
+  isBoss: false,
+  facing: 'right',
+  undiscovered: false,
+  hitFlash: 0,
+  affixes: undefined,
+};
+let scratchDrawSpecInUse = false;
+
 /**
  * Draws a procedural layered ink-and-jade creature centered at `(cx, cy)` inside a `size x size` box.
  * Uses a bounded OffscreenCanvas LRU bitmap cache for eligible static (<= 84px) and quantized
@@ -5936,8 +6040,7 @@ export function drawCreature(
 ): void {
   if (
     !hasCreatureDrawPrimitives(ctx) ||
-    !spec ||
-    typeof spec !== 'object' ||
+    !isSafeCreatureRecord(spec) ||
     !Number.isFinite(size) ||
     size <= 0 ||
     !Number.isFinite(cx) ||
@@ -5960,13 +6063,84 @@ export function drawCreature(
     typeof timeSec === 'number' && Number.isFinite(timeSec) && Number.isFinite(timeSec * 4)
       ? timeSec
       : 0;
+  // R69-B9D (Audit R158-P50-1): Single-read snapshot of all spec fields into zero-alloc scratch
+  // (or fresh object on re-entrancy) so cache hits, cache misses, and direct draws never re-read
+  // hostile getters or revoked Proxies.
+  const rawHitFlash = safeCreatureProp<unknown>(spec, 'hitFlash', 0);
   const flash =
-    typeof spec.hitFlash === 'number' && Number.isFinite(spec.hitFlash)
-      ? Math.max(0, Math.min(1, spec.hitFlash))
+    typeof rawHitFlash === 'number' && Number.isFinite(rawHitFlash)
+      ? Math.max(0, Math.min(1, rawHitFlash))
       : 0;
+  const rawSpeciesId = safeCreatureProp<unknown>(spec, 'speciesId', '');
+  const safeSpeciesId = typeof rawSpeciesId === 'string' ? rawSpeciesId : '';
+  const safeClan = resolveSafeClan(safeCreatureProp<CreatureRenderSpec['clan']>(spec, 'clan', 'corrode'));
+  const safeElement = resolveSafeElement(safeCreatureProp<CreatureRenderSpec['element']>(spec, 'element', 'metal'));
+  const isBossBool = Boolean(safeCreatureProp<unknown>(spec, 'isBoss', false));
+  const facingVal: 'left' | 'right' =
+    safeCreatureProp<unknown>(spec, 'facing', 'right') === 'left' ? 'left' : 'right';
+  const undiscovered = Boolean(safeCreatureProp<unknown>(spec, 'undiscovered', false));
+  const rawAffixes = safeCreatureProp<unknown>(spec, 'affixes', undefined);
 
+  const ownsScratchSpec = !scratchDrawSpecInUse;
+  if (ownsScratchSpec) {
+    scratchDrawSpecInUse = true;
+    SCRATCH_DRAW_SPEC_AFFIXES.length = 0;
+  }
+  const affixSink = ownsScratchSpec ? SCRATCH_DRAW_SPEC_AFFIXES : [];
+  try {
+    if (!undiscovered && size >= 64 && isSafeCreatureArray(rawAffixes)) {
+      const aLimit = safeCreatureBoundedLength(rawAffixes, MAX_CREATURE_AFFIXES);
+      for (let i = 0; i < aLimit && affixSink.length < 2; i += 1) {
+        if (!safeCreatureHasIndex(rawAffixes, i)) continue;
+        const item = safeCreatureProp<unknown>(rawAffixes, String(i), undefined);
+        if (typeof item === 'string') {
+          affixSink.push(item);
+        }
+      }
+    }
+    const safeSpec: CreatureRenderSpec = ownsScratchSpec
+      ? ((SCRATCH_DRAW_SPEC.speciesId = safeSpeciesId),
+        (SCRATCH_DRAW_SPEC.clan = safeClan),
+        (SCRATCH_DRAW_SPEC.element = safeElement),
+        (SCRATCH_DRAW_SPEC.isBoss = isBossBool),
+        (SCRATCH_DRAW_SPEC.facing = facingVal),
+        (SCRATCH_DRAW_SPEC.undiscovered = undiscovered),
+        (SCRATCH_DRAW_SPEC.hitFlash = flash),
+        (SCRATCH_DRAW_SPEC.affixes = affixSink.length > 0 ? affixSink : undefined),
+        SCRATCH_DRAW_SPEC)
+      : {
+          speciesId: safeSpeciesId,
+          clan: safeClan,
+          element: safeElement,
+          isBoss: isBossBool,
+          facing: facingVal,
+          undiscovered,
+          hitFlash: flash,
+          affixes: affixSink.length > 0 ? affixSink : undefined,
+        };
+    drawCreatureWithSnapshot(ctx, safeSpec, cx, cy, size, safeTime, flash, safeSpeciesId);
+  } finally {
+    if (ownsScratchSpec) {
+      SCRATCH_DRAW_SPEC_AFFIXES.length = 0;
+      SCRATCH_DRAW_SPEC.affixes = undefined;
+      scratchDrawSpecInUse = false;
+    }
+  }
+}
+
+function drawCreatureWithSnapshot(
+  ctx: CanvasRenderingContext2D,
+  spec: CreatureRenderSpec,
+  cx: number,
+  cy: number,
+  size: number,
+  safeTime: number,
+  flash: number,
+  safeSpeciesId: string,
+): void {
   if (
     flash > 0 ||
+    safeSpeciesId.length > MAX_SPECIES_CACHE_KEY_LEN ||
     size > MAX_CREATURE_CACHE_SIZE ||
     (safeTime !== 0 && size > MAX_CREATURE_ANIM_CACHE_SIZE) ||
     typeof OffscreenCanvas !== 'function'
@@ -6026,14 +6200,17 @@ export function drawCreature(
     renderTime = (animBucket / CREATURE_ANIM_STEPS) * CREATURE_ANIM_HALF_PERIOD_SEC;
   }
 
-  const safeSpeciesId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
-  const safeClan = resolveSafeClan(spec.clan);
-  const safeElement = resolveSafeElement(spec.element);
-  const isBoss = spec.isBoss ? 1 : 0;
-  const isLeft = spec.facing === 'left' ? 1 : 0;
-  const undiscovered = Boolean(spec.undiscovered);
+  const safeClan = resolveSafeClan(safeCreatureProp<CreatureRenderSpec['clan']>(spec, 'clan', 'corrode'));
+  const safeElement = resolveSafeElement(safeCreatureProp<CreatureRenderSpec['element']>(spec, 'element', 'metal'));
+  const isBoss = safeCreatureProp<unknown>(spec, 'isBoss', false) ? 1 : 0;
+  const isLeft = safeCreatureProp<unknown>(spec, 'facing', 'right') === 'left' ? 1 : 0;
+  const undiscovered = Boolean(safeCreatureProp<unknown>(spec, 'undiscovered', false));
   const renderSizeKey = Math.round(renderSize * 2);
-  const affixKey = buildCreatureAffixKey(spec.affixes, undiscovered, renderSize);
+  const affixKey = buildCreatureAffixKey(
+    safeCreatureProp<readonly string[] | undefined>(spec, 'affixes', undefined),
+    undiscovered,
+    renderSize,
+  );
   const key = `${safeSpeciesId.length}:${safeSpeciesId}|${safeClan}|${safeElement}|${isBoss}|${isLeft}|${undiscovered ? 1 : 0}|${renderSizeKey}|${lodTier}|${animBucket}|${scaleFactor}|${affixKey}`;
 
   const cached = CREATURE_BITMAP_CACHE.get(key);
@@ -6220,7 +6397,10 @@ export function renderCreatureToCanvas(
   size: number,
   timeSec = 0,
 ): HTMLCanvasElement {
-  const pixelSize = Number.isFinite(size) && size > 0 ? Math.max(1, Math.round(size)) : 0;
+  const pixelSize =
+    Number.isFinite(size) && size > 0
+      ? Math.min(MAX_RENDER_CANVAS_SIZE, Math.max(1, Math.round(size)))
+      : 0;
   const canvas = document.createElement('canvas');
   canvas.width = pixelSize;
   canvas.height = pixelSize;
@@ -6232,7 +6412,7 @@ export function renderCreatureToCanvas(
     throw new Error('Failed to acquire 2D rendering context for creature canvas.');
   }
 
-  if (pixelSize > 0) {
+  if (pixelSize > 0 && isSafeCreatureRecord(spec)) {
     try {
       drawCreature(ctx, spec, pixelSize / 2, pixelSize / 2, pixelSize, timeSec);
     } finally {
@@ -6258,13 +6438,20 @@ export function prewarmCreatureRenderer(
   sizes: readonly number[] = [64],
   targetCtx?: CanvasRenderingContext2D | null,
 ): number {
-  if (!Array.isArray(specs) || !Array.isArray(sizes) || specs.length === 0 || sizes.length === 0) {
+  if (!isSafeCreatureArray(specs) || !isSafeCreatureArray(sizes)) {
+    return 0;
+  }
+  const specsLimit = safeCreatureBoundedLength(specs, MAX_PREWARM_SPECS);
+  const sizesLimit = safeCreatureBoundedLength(sizes, MAX_PREWARM_SIZES);
+  if (specsLimit === 0 || sizesLimit === 0) {
     return 0;
   }
 
   const validSizes: number[] = [];
-  for (const s of sizes) {
-    if (Number.isFinite(s) && s > 0 && Number.isFinite(s * 2)) {
+  for (let i = 0; i < sizesLimit; i += 1) {
+    if (!safeCreatureHasIndex(sizes, i)) continue;
+    const s = safeCreatureProp<unknown>(sizes, String(i), Number.NaN);
+    if (typeof s === 'number' && Number.isFinite(s) && s > 0 && Number.isFinite(s * 2)) {
       validSizes.push(s);
     }
   }
@@ -6272,17 +6459,50 @@ export function prewarmCreatureRenderer(
     return 0;
   }
 
-  // Warm deterministic species genomes ONCE per unique speciesId (independent of size).
+  // Snapshot bounded valid specs once so downstream passes never re-read sparse/revoked inputs.
+  const validSpecs: CreatureRenderSpec[] = [];
   const seenSpecies = new Set<string>();
-  for (const spec of specs) {
-    if (!spec || typeof spec !== 'object') {
+  for (let i = 0; i < specsLimit; i += 1) {
+    if (!safeCreatureHasIndex(specs, i)) continue;
+    const rawSpec = safeCreatureProp<unknown>(specs, String(i), null);
+    if (!isSafeCreatureRecord(rawSpec)) {
       continue;
     }
-    const safeId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
-    if (!seenSpecies.has(safeId)) {
+    const rawId = safeCreatureProp<unknown>(rawSpec, 'speciesId', '');
+    const safeId = typeof rawId === 'string' ? rawId : '';
+    const safeClan = resolveSafeClan(safeCreatureProp<CreatureRenderSpec['clan']>(rawSpec, 'clan', 'corrode'));
+    const safeElement = resolveSafeElement(safeCreatureProp<CreatureRenderSpec['element']>(rawSpec, 'element', 'metal'));
+    const safeBoss = Boolean(safeCreatureProp<unknown>(rawSpec, 'isBoss', false));
+    const safeFacing = safeCreatureProp<unknown>(rawSpec, 'facing', 'right') === 'left' ? 'left' : 'right';
+    const rawAffixes = safeCreatureProp<unknown>(rawSpec, 'affixes', undefined);
+    let safeAffixes: string[] | undefined;
+    if (isSafeCreatureArray(rawAffixes)) {
+      const aLimit = safeCreatureBoundedLength(rawAffixes, MAX_CREATURE_AFFIXES);
+      const list: string[] = [];
+      for (let j = 0; j < aLimit; j += 1) {
+        if (!safeCreatureHasIndex(rawAffixes, j)) continue;
+        const a = safeCreatureProp<unknown>(rawAffixes, String(j), undefined);
+        if (typeof a === 'string') list.push(a);
+      }
+      if (list.length > 0) safeAffixes = list;
+    }
+    validSpecs.push({
+      speciesId: safeId,
+      clan: safeClan,
+      element: safeElement,
+      isBoss: safeBoss,
+      facing: safeFacing,
+      hitFlash: 0,
+      undiscovered: false,
+      ...(safeAffixes !== undefined ? { affixes: safeAffixes } : {}),
+    });
+    if (safeId.length <= MAX_SPECIES_CACHE_KEY_LEN && !seenSpecies.has(safeId)) {
       seenSpecies.add(safeId);
       deriveSpeciesGenome(safeId);
     }
+  }
+  if (validSpecs.length === 0) {
+    return 0;
   }
 
   // Direct targetCtx prewarm: populate gradientCacheByCtx on the live context without
@@ -6312,22 +6532,17 @@ export function prewarmCreatureRenderer(
       targetCtx.beginPath();
       targetCtx.rect(0, 0, 0, 0);
       targetCtx.clip();
-      for (const spec of specs) {
-        if (!spec || typeof spec !== 'object') {
-          continue;
-        }
-        const safeId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
-        const safeClan = resolveSafeClan(spec.clan);
-        const safeElement = resolveSafeElement(spec.element);
-        const warmSpec =
-          spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
+      for (const spec of validSpecs) {
+        const safeId = spec.speciesId;
+        const safeClan = spec.clan;
+        const safeElement = spec.element;
         for (const size of validSizes) {
           const key = `${safeId.length}:${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}|${size}`;
           if (seen.has(key)) {
             continue;
           }
           seen.add(key);
-          drawCreatureDirect(targetCtx, warmSpec, 0, 0, size, 0);
+          drawCreatureDirect(targetCtx, spec, 0, 0, size, 0);
           warmed += 1;
         }
       }
@@ -6402,20 +6617,16 @@ export function prewarmCreatureRenderer(
     }
     ctx = rawCtx;
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
-    for (const spec of specs) {
-      if (!spec || typeof spec !== 'object') {
-        continue;
-      }
-      const safeId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
-      const safeClan = resolveSafeClan(spec.clan);
-      const safeElement = resolveSafeElement(spec.element);
+    for (const spec of validSpecs) {
+      const safeId = spec.speciesId;
+      const safeClan = spec.clan;
+      const safeElement = spec.element;
       const key = `${safeId.length}:${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}`;
       if (seen.has(key)) {
         continue;
       }
       seen.add(key);
-      const warmSpec =
-        spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
+      const warmSpec = spec;
       const clearRectFn = ctx.clearRect;
       if (typeof clearRectFn === 'function') {
         clearRectFn.call(ctx, 0, 0, dim, dim);

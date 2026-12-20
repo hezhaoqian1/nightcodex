@@ -8649,8 +8649,8 @@
 .nc-altar-card > .nc-altar-meta {
   border-left: none;
   border-right: none;
-  border-top: 1px solid rgba(183, 154, 232, 0.60);
-  border-bottom: 1px solid rgba(183, 154, 232, 0.60);
+  border-top: 1px solid rgba(183, 154, 232, 0.76);
+  border-bottom: 1px solid rgba(183, 154, 232, 0.76);
   border-radius: 0;
   background: rgba(14, 20, 34, 0.54);
 }
@@ -8773,7 +8773,7 @@
 }
 
 .nc-altar-options > .nc-altar-option--offer > .nc-altar-cta {
-  border-top-color: rgba(183, 154, 232, 0.60);
+  border-top-color: rgba(183, 154, 232, 0.76);
   background: rgba(43, 27, 54, 0.44);
 }
 
@@ -10262,7 +10262,7 @@
   padding: 8px 18px 9px;
   border-radius: var(--nc-radius);
   background: linear-gradient(180deg, rgba(46, 25, 36, 0.42) 0%, rgba(18, 25, 43, 0.08) 100%);
-  border-bottom: 1px solid rgba(226, 164, 79, 0.68);
+  border-bottom: 1px solid rgba(226, 164, 79, 0.84);
 }
 
 .nc-settlement-card--victory > .nc-settlement-header {
@@ -14779,7 +14779,7 @@
 
 .nc-basecamp-loadout-section .nc-basecamp-loadout-chips > .nc-btn.nc-basecamp-loadout-chip.nc-basecamp-loadout-chip--locked {
   border-style: dashed;
-  border-color: rgba(112, 128, 158, 0.76);
+  border-color: rgba(130, 148, 184, 0.86);
   background: rgba(9, 13, 22, 0.92);
   color: var(--nc-text-muted);
   font-weight: 400;
