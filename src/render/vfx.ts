@@ -739,6 +739,7 @@ type CanvasNoArgVoidFn = () => void;
 interface CalloutDrawBatch {
   useTransformReset: boolean;
   setTransform: CanvasSetTransform6Fn | null;
+  outerSaveRestored: boolean;
   baseA: number; baseB: number; baseC: number;
   baseD: number; baseE: number; baseF: number;
   baseAlpha: number;
@@ -1129,6 +1130,10 @@ function traceChamferedRect(
   halfW: number,
   halfH: number,
   chamfer: number,
+  beginPath: CanvasRenderingContext2D['beginPath'],
+  moveTo: CanvasRenderingContext2D['moveTo'],
+  lineTo: CanvasRenderingContext2D['lineTo'],
+  closePath: CanvasRenderingContext2D['closePath'],
 ): void {
   if (
     !Number.isFinite(halfW) ||
@@ -1140,16 +1145,16 @@ function traceChamferedRect(
     return;
   }
   const c = clamp(chamfer, 0, Math.min(halfW, halfH) * 0.45);
-  ctx.beginPath();
-  ctx.moveTo(-halfW + c, -halfH);
-  ctx.lineTo(halfW - c, -halfH);
-  ctx.lineTo(halfW, -halfH + c);
-  ctx.lineTo(halfW, halfH - c);
-  ctx.lineTo(halfW - c, halfH);
-  ctx.lineTo(-halfW + c, halfH);
-  ctx.lineTo(-halfW, halfH - c);
-  ctx.lineTo(-halfW, -halfH + c);
-  ctx.closePath();
+  beginPath.call(ctx);
+  moveTo.call(ctx, -halfW + c, -halfH);
+  lineTo.call(ctx, halfW - c, -halfH);
+  lineTo.call(ctx, halfW, -halfH + c);
+  lineTo.call(ctx, halfW, halfH - c);
+  lineTo.call(ctx, halfW - c, halfH);
+  lineTo.call(ctx, -halfW + c, halfH);
+  lineTo.call(ctx, -halfW, halfH - c);
+  lineTo.call(ctx, -halfW, -halfH + c);
+  closePath.call(ctx);
 }
 
 function tracePlainHitContactNotch(
@@ -1405,6 +1410,29 @@ function hasVfxCanvasContext(
   }
 }
 
+function traceRectPathSafe(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): boolean {
+  const beginPath = readCtxMethodSafe(ctx, 'beginPath');
+  const moveTo = beginPath !== null ? readCtxMethodSafe(ctx, 'moveTo') : null;
+  const lineTo = moveTo !== null ? readCtxMethodSafe(ctx, 'lineTo') : null;
+  const closePath = lineTo !== null ? readCtxMethodSafe(ctx, 'closePath') : null;
+  if (beginPath === null || moveTo === null || lineTo === null || closePath === null) {
+    return false;
+  }
+  beginPath.call(ctx);
+  moveTo.call(ctx, x, y);
+  lineTo.call(ctx, x + w, y);
+  lineTo.call(ctx, x + w, y + h);
+  lineTo.call(ctx, x, y + h);
+  closePath.call(ctx);
+  return true;
+}
+
 function fillRectSafe(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1412,25 +1440,19 @@ function fillRectSafe(
   w: number,
   h: number,
 ): void {
-  try {
-    const fn = ctx.fillRect;
-    if (typeof fn === 'function') {
+  const fn = readCtxMethodSafe(ctx, 'fillRect');
+  if (fn !== null) {
+    try {
       fn.call(ctx, x, y, w, h);
       return;
+    } catch {
+      // Fall back to path fill when optional fillRect call throws.
     }
-  } catch {
-    // Fall back to path fill when optional fillRect getter/call throws.
   }
-  if (!hasVfxPathOps(ctx)) {
-    return;
+  const fillFn = readCtxMethodSafe(ctx, 'fill');
+  if (fillFn !== null && traceRectPathSafe(ctx, x, y, w, h)) {
+    (fillFn as CanvasNoArgVoidFn).call(ctx);
   }
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x + w, y);
-  ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x, y + h);
-  ctx.closePath();
-  ctx.fill();
 }
 
 function strokeRectSafe(
@@ -1440,25 +1462,19 @@ function strokeRectSafe(
   w: number,
   h: number,
 ): void {
-  try {
-    const fn = ctx.strokeRect;
-    if (typeof fn === 'function') {
+  const fn = readCtxMethodSafe(ctx, 'strokeRect');
+  if (fn !== null) {
+    try {
       fn.call(ctx, x, y, w, h);
       return;
+    } catch {
+      // Fall back to path stroke when optional strokeRect call throws.
     }
-  } catch {
-    // Fall back to path stroke when optional strokeRect getter/call throws.
   }
-  if (!hasVfxPathOps(ctx)) {
-    return;
+  const strokeFn = readCtxMethodSafe(ctx, 'stroke');
+  if (strokeFn !== null && traceRectPathSafe(ctx, x, y, w, h)) {
+    (strokeFn as CanvasNoArgVoidFn).call(ctx);
   }
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x + w, y);
-  ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x, y + h);
-  ctx.closePath();
-  ctx.stroke();
 }
 
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
@@ -2367,7 +2383,7 @@ export class BattleVfxDirector {
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
   private readonly calloutDrawBatch: CalloutDrawBatch = {
-    useTransformReset: false, setTransform: null,
+    useTransformReset: false, setTransform: null, outerSaveRestored: false,
     baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
     baseAlpha: 1, baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0,
     activeFont: null, activeFontApplied: false, activeGlobalAlpha: Number.NaN,
@@ -6633,6 +6649,7 @@ export class BattleVfxDirector {
       (layer === 'all' || layer === 'overlay') &&
       (hasFullLayerContext || canDrawArcFreeOverlayPass);
 
+    this.calloutDrawBatch.outerSaveRestored = false;
     ctx.save();
     try {
       if (drawWorldPass) {
@@ -6697,6 +6714,7 @@ export class BattleVfxDirector {
           }
           batch.useTransformReset = useTransformReset;
           batch.setTransform = useTransformReset ? setTransformFn : null;
+          batch.outerSaveRestored = false;
           batch.baseAlpha = readBaseAlpha(ctx);
           batch.drawnCount = 0;
           batch.activeFont = null;
@@ -6751,7 +6769,13 @@ export class BattleVfxDirector {
             batch.setTransform = null;
             batch.ctxToken = 0;
             writeBaseAlphaSafe(ctx, batch.baseAlpha);
-            if (isolateBatchForBoss) ctx.restore();
+            if (isolateBatchForBoss) {
+              if (batch.outerSaveRestored) {
+                batch.outerSaveRestored = false;
+              } else {
+                ctx.restore();
+              }
+            }
           }
         }
 
@@ -6767,7 +6791,11 @@ export class BattleVfxDirector {
         }
       }
     } finally {
-      ctx.restore();
+      if (this.calloutDrawBatch.outerSaveRestored) {
+        this.calloutDrawBatch.outerSaveRestored = false;
+      } else {
+        ctx.restore();
+      }
     }
   }
 
@@ -13678,17 +13706,18 @@ export class BattleVfxDirector {
           ctx.lineCap = 'round';
           const rOuter = r * 0.92;
           const rInner = r * 0.56;
-          if (readCtxMethodSafe(ctx, 'arc') !== null) {
+          const waterArc = readCtxMethodSafe(ctx, 'arc');
+          if (waterArc !== null) {
             const aOut = Math.PI * 0.36;
             const aIn = Math.PI * 0.28;
             ctx.moveTo(Math.cos(-aOut) * rOuter, Math.sin(-aOut) * rOuter);
-            ctx.arc(0, 0, rOuter, -aOut, aOut);
+            waterArc.call(ctx, 0, 0, rOuter, -aOut, aOut);
             ctx.moveTo(Math.cos(Math.PI - aOut) * rOuter, Math.sin(Math.PI - aOut) * rOuter);
-            ctx.arc(0, 0, rOuter, Math.PI - aOut, Math.PI + aOut);
+            waterArc.call(ctx, 0, 0, rOuter, Math.PI - aOut, Math.PI + aOut);
             ctx.moveTo(Math.cos(-aIn) * rInner, Math.sin(-aIn) * rInner);
-            ctx.arc(0, 0, rInner, -aIn, aIn);
+            waterArc.call(ctx, 0, 0, rInner, -aIn, aIn);
             ctx.moveTo(Math.cos(Math.PI - aIn) * rInner, Math.sin(Math.PI - aIn) * rInner);
-            ctx.arc(0, 0, rInner, Math.PI - aIn, Math.PI + aIn);
+            waterArc.call(ctx, 0, 0, rInner, Math.PI - aIn, Math.PI + aIn);
           } else {
             ctx.moveTo(rOuter * 0.45, -rOuter * 0.82);
             ctx.lineTo(rOuter, 0);
@@ -14656,7 +14685,7 @@ export class BattleVfxDirector {
     } else if (el === 'water') {
       // 2 concentric broken ripple arc pairs (arc segments with safe polygonal fallback)
       ctx.lineCap = 'round';
-      const hasArc = readCtxMethodSafe(ctx, 'arc') !== null;
+      const accentArc = readCtxMethodSafe(ctx, 'arc');
       const r1 = outerR * 0.98;
       const r2 = Math.min(r1 * 0.74, innerR * 1.18);
       const baseA1 = 0.25 + u * 0.35;
@@ -14670,8 +14699,8 @@ export class BattleVfxDirector {
         const a0 = baseA1 + pair * Math.PI;
         const a1 = a0 + sweep1;
         ctx.moveTo(Math.cos(a0) * r1, Math.sin(a0) * r1);
-        if (hasArc) {
-          ctx.arc(0, 0, r1, a0, a1);
+        if (accentArc !== null) {
+          accentArc.call(ctx, 0, 0, r1, a0, a1);
         } else {
           for (let seg = 1; seg <= 6; seg++) {
             const a = a0 + (sweep1 * seg) / 6;
@@ -14692,8 +14721,8 @@ export class BattleVfxDirector {
         const a0 = baseA2 + pair * Math.PI;
         const a1 = a0 + sweep2;
         ctx.moveTo(Math.cos(a0) * r2, Math.sin(a0) * r2);
-        if (hasArc) {
-          ctx.arc(0, 0, r2, a0, a1);
+        if (accentArc !== null) {
+          accentArc.call(ctx, 0, 0, r2, a0, a1);
         } else {
           for (let seg = 1; seg <= 6; seg++) {
             const a = a0 + (sweep2 * seg) / 6;
@@ -16439,27 +16468,54 @@ export class BattleVfxDirector {
     ctx.stroke();
 
     // 5. Full-mode horizontal ground landing settle ring once ribbon reaches the landing half (t >= 0.32)
-    if (
-      t >= 0.32 &&
-      (readCtxMethodSafe(ctx, 'ellipse') !== null || readCtxMethodSafe(ctx, 'arc') !== null)
-    ) {
-      const isBackLanding = isBackRowX(sourceX);
-      const rowScale = isBackLanding ? 0.74 : 1;
-      const maxSettleRx = isBackLanding ? 44 : 64;
-      const settleT = clamp((t - 0.32) / 0.68, 0, 1);
-      const settleEase = easeOutCubic(settleT);
-      const settleRx = Math.min(maxSettleRx, (28 + 34 * settleEase) * rowScale);
-      const settleRy = settleRx * 0.34;
-      const settleY = sourceY + Math.round(34 * rowScale);
-      const settleEnv =
-        settleT < 0.18 ? 0.45 + 0.55 * (settleT / 0.18) : 1 - (settleT - 0.18) / 0.82;
-      const settleAlpha = alpha * settleEnv * 0.88;
-      if (settleAlpha > 0.01 && Number.isFinite(settleRx) && Number.isFinite(settleRy)) {
-        ctx.beginPath();
-        traceEllipseSafe(ctx, sourceX, settleY, settleRx, settleRy);
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, settleAlpha);
-        ctx.lineWidth = Math.max(1.2, (2.4 - 0.8 * settleT) * rowScale);
-        ctx.stroke();
+    if (t >= 0.32) {
+      const settleEllipse = readCtxMethodSafe(ctx, 'ellipse');
+      const settleArc = settleEllipse === null ? readCtxMethodSafe(ctx, 'arc') : null;
+      if (settleEllipse !== null || settleArc !== null) {
+        const isBackLanding = isBackRowX(sourceX);
+        const rowScale = isBackLanding ? 0.74 : 1;
+        const maxSettleRx = isBackLanding ? 44 : 64;
+        const settleT = clamp((t - 0.32) / 0.68, 0, 1);
+        const settleEase = easeOutCubic(settleT);
+        const settleRx = Math.min(maxSettleRx, (28 + 34 * settleEase) * rowScale);
+        const settleRy = settleRx * 0.34;
+        const settleY = sourceY + Math.round(34 * rowScale);
+        const settleEnv =
+          settleT < 0.18 ? 0.45 + 0.55 * (settleT / 0.18) : 1 - (settleT - 0.18) / 0.82;
+        const settleAlpha = alpha * settleEnv * 0.88;
+        if (settleAlpha > 0.01 && Number.isFinite(settleRx) && Number.isFinite(settleRy)) {
+          const settleBegin = readCtxMethodSafe(ctx, 'beginPath');
+          const settleStroke = settleBegin !== null ? readCtxMethodSafe(ctx, 'stroke') : null;
+          if (settleBegin !== null && settleStroke !== null) {
+            const safeRx = Math.max(0.001, settleRx);
+            const safeRy = Math.max(0.001, settleRy);
+            let traced = false;
+            if (settleEllipse !== null) {
+              settleBegin.call(ctx);
+              settleEllipse.call(ctx, sourceX, settleY, safeRx, safeRy, 0, 0, Math.PI * 2);
+              traced = true;
+            } else if (settleArc !== null) {
+              const scaleY = safeRy / safeRx;
+              if (Number.isFinite(scaleY)) {
+                settleBegin.call(ctx);
+                ctx.save();
+                try {
+                  ctx.translate(sourceX, settleY);
+                  ctx.scale(1, scaleY);
+                  settleArc.call(ctx, 0, 0, safeRx, 0, Math.PI * 2);
+                } finally {
+                  ctx.restore();
+                }
+                traced = true;
+              }
+            }
+            if (traced) {
+              ctx.strokeStyle = withAlpha(PALETTE.jadeBright, settleAlpha);
+              ctx.lineWidth = Math.max(1.2, (2.4 - 0.8 * settleT) * rowScale);
+              (settleStroke as CanvasNoArgVoidFn).call(ctx);
+            }
+          }
+        }
       }
     }
     } finally {
@@ -17063,7 +17119,7 @@ export class BattleVfxDirector {
             grad = null;
           }
           ctx.fillStyle = grad ?? withAlpha(PALETTE.bgAbyss, vignetteAlpha * 0.55);
-          ctx.fillRect(0, 0, width, height);
+          fillRectSafe(ctx, 0, 0, width, height);
         }
       } finally {
         writeBaseAlphaSafe(ctx, vignetteBaseAlpha);
@@ -17106,12 +17162,12 @@ export class BattleVfxDirector {
 
       // 86% bgAbyss ink band
       ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.86);
-      ctx.fillRect(bandLeft, bandTop, bandWidth, bandHeight);
+      fillRectSafe(ctx, bandLeft, bandTop, bandWidth, bandHeight);
 
       // Crisp 1px amberPrimary top & bottom hairlines
       ctx.fillStyle = PALETTE.amberPrimary;
-      ctx.fillRect(bandLeft, bandTop, bandWidth, 1);
-      ctx.fillRect(bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
+      fillRectSafe(ctx, bandLeft, bandTop, bandWidth, 1);
+      fillRectSafe(ctx, bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
 
       // Clip watermark, seal badge, and boss title cleanly inside the unfolding ink band
       try {
@@ -17135,7 +17191,8 @@ export class BattleVfxDirector {
       const cx = width * 0.5;
       const astrolabeBegin = readCtxMethodSafe(ctx, 'beginPath');
       const astrolabeArc = astrolabeBegin !== null ? readCtxMethodSafe(ctx, 'arc') : null;
-      if (astrolabeBegin !== null && astrolabeArc !== null) {
+      const astrolabeStroke = astrolabeArc !== null ? readCtxMethodSafe(ctx, 'stroke') : null;
+      if (astrolabeBegin !== null && astrolabeArc !== null && astrolabeStroke !== null) {
         ctx.save();
         try {
           ctx.translate(cx, bandCenterY);
@@ -17144,7 +17201,7 @@ export class BattleVfxDirector {
           ctx.lineWidth = 1.2;
           astrolabeBegin.call(ctx);
           astrolabeArc.call(ctx, 0, 0, bandHeight * 0.44, 0, Math.PI * 2);
-          ctx.stroke();
+          (astrolabeStroke as CanvasNoArgVoidFn).call(ctx);
         } finally {
           ctx.restore();
         }
@@ -17190,7 +17247,7 @@ export class BattleVfxDirector {
       const badgeLeft = Math.round(cx - badgeW * 0.5);
 
       ctx.fillStyle = PALETTE.dangerCoral;
-      ctx.fillRect(badgeLeft, Math.round(badgeY - badgeH * 0.5), badgeW, badgeH);
+      fillRectSafe(ctx, badgeLeft, Math.round(badgeY - badgeH * 0.5), badgeW, badgeH);
       ctx.strokeStyle = PALETTE.amberBright;
       ctx.lineWidth = 1;
       strokeRectSafe(
@@ -17382,7 +17439,9 @@ export class BattleVfxDirector {
         batch.useTransformReset = false;
         batch.setTransform = null;
         ctx.restore();
+        batch.outerSaveRestored = true;
         ctx.save();
+        batch.outerSaveRestored = false;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         batch.activeFont = null;
@@ -17481,15 +17540,19 @@ export class BattleVfxDirector {
         const boxW = textW + padX * 2;
         const boxH = fontSize + 14;
         ctx.fillStyle = CALLOUT_BANNER_BG_FILL;
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
+        fillRectSafe(ctx, -boxW * 0.5, -boxH * 0.5, boxW, boxH);
         ctx.fillStyle = PALETTE.amberPrimary;
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
-        ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
+        fillRectSafe(ctx, -boxW * 0.5, -boxH * 0.5, boxW, 1);
+        fillRectSafe(ctx, -boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
       } else {
         const pillHalfW = pillInnerW * 0.5 + pillPadX;
         const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
         const pillChamfer = isMinor ? 3 : 4;
-        const hasPathOps = hasVfxPathOps(ctx);
+        const pillBegin = readCtxMethodSafe(ctx, 'beginPath');
+        const pillMove = pillBegin !== null ? readCtxMethodSafe(ctx, 'moveTo') : null;
+        const pillLine = pillMove !== null ? readCtxMethodSafe(ctx, 'lineTo') : null;
+        const pillClose = pillLine !== null ? readCtxMethodSafe(ctx, 'closePath') : null;
+        const pillFill = pillClose !== null ? readCtxMethodSafe(ctx, 'fill') : null;
 
         if (isSubtleMinor) {
           // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
@@ -17506,10 +17569,26 @@ export class BattleVfxDirector {
             : isMinor
               ? CALLOUT_PILL_BG_MINOR_FILL
               : CALLOUT_PILL_BG_MAJOR_FILL;
-        if (hasPathOps && readCtxMethodSafe(ctx, 'fill') !== null) {
-          traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
-          ctx.fill();
-          if (readCtxMethodSafe(ctx, 'stroke') !== null) {
+        if (
+          pillBegin !== null &&
+          pillMove !== null &&
+          pillLine !== null &&
+          pillClose !== null &&
+          pillFill !== null
+        ) {
+          traceChamferedRect(
+            ctx,
+            pillHalfW,
+            pillHalfH,
+            pillChamfer,
+            pillBegin,
+            pillMove,
+            pillLine,
+            pillClose,
+          );
+          (pillFill as CanvasNoArgVoidFn).call(ctx);
+          const pillStroke = readCtxMethodSafe(ctx, 'stroke');
+          if (pillStroke !== null) {
             let rimStroke: string;
             if (isLevelUpMinor) {
               rimStroke = CALLOUT_LEVELUP_RIM_STROKE;
@@ -17538,7 +17617,7 @@ export class BattleVfxDirector {
             ctx.lineJoin = 'miter';
             ctx.strokeStyle = rimStroke;
             ctx.lineWidth = pillRimW;
-            ctx.stroke();
+            (pillStroke as CanvasNoArgVoidFn).call(ctx);
             if (isMinor || isEchoDamage) {
               const insetX = Math.max(0, pillHalfW - pillChamfer);
               const insetY = Math.max(0, pillHalfH - 0.5);
@@ -17557,14 +17636,14 @@ export class BattleVfxDirector {
                 accentStroke = minorAccentStroke;
               }
               ctx.lineCap = 'butt';
-              ctx.beginPath();
-              ctx.moveTo(-insetX, -insetY);
-              ctx.lineTo(insetX, -insetY);
-              ctx.moveTo(-insetX, insetY);
-              ctx.lineTo(insetX, insetY);
+              pillBegin.call(ctx);
+              pillMove.call(ctx, -insetX, -insetY);
+              pillLine.call(ctx, insetX, -insetY);
+              pillMove.call(ctx, -insetX, insetY);
+              pillLine.call(ctx, insetX, insetY);
               ctx.strokeStyle = accentStroke;
               ctx.lineWidth = pillRimW;
-              ctx.stroke();
+              (pillStroke as CanvasNoArgVoidFn).call(ctx);
             }
           }
         } else {
@@ -17595,11 +17674,12 @@ export class BattleVfxDirector {
         // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
         const emblemBegin = readCtxMethodSafe(ctx, 'beginPath');
         const emblemArc = emblemBegin !== null ? readCtxMethodSafe(ctx, 'arc') : null;
-        if (emblemBegin !== null && emblemArc !== null) {
+        const emblemFill = emblemArc !== null ? readCtxMethodSafe(ctx, 'fill') : null;
+        if (emblemBegin !== null && emblemArc !== null && emblemFill !== null) {
           emblemBegin.call(ctx);
           emblemArc.call(ctx, emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
           ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
-          ctx.fill();
+          (emblemFill as CanvasNoArgVoidFn).call(ctx);
         }
 
         drawElementEmblem(

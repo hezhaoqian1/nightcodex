@@ -44,12 +44,14 @@ interface MockCanvasOptions {
   readonly matrix?: Matrix2D;
   readonly omitTransformAccess?: boolean;
   readonly setTransformThrowOnCall?: number; // 1-indexed; 1 = throw on 1st call, 2 = throw on 2nd call, etc.
+  readonly throwSaveOnCall?: number; // 1-indexed; throws BEFORE incrementing saveDepth/stack
   readonly throwOnTextCall?: {
     readonly op: 'fillText' | 'strokeText';
     readonly onCall: number;
   };
   readonly omitProps?: readonly string[];
   readonly throwingGetters?: readonly string[];
+  readonly toctouGetters?: Readonly<Record<string, number>>; // prop -> number of valid reads before throwing
 }
 
 interface MockCanvasRecorder {
@@ -57,6 +59,8 @@ interface MockCanvasRecorder {
   readonly textDraws: RecordedTextDraw[];
   readonly fillRectCount: () => number;
   readonly strokeCount: () => number;
+  readonly arcCount: () => number;
+  readonly ellipseCount: () => number;
   readonly setTransformCalls: () => number;
   readonly getSaveDepth: () => number;
   readonly getMinSaveDepth: () => number;
@@ -82,9 +86,12 @@ function createMatrixRecorder(opts: MockCanvasOptions = {}): MockCanvasRecorder 
   let saveDepth = 0;
   let minSaveDepth = 0;
   let saveCount = 0;
+  let saveAttemptCount = 0;
   let restoreCount = 0;
   let fillRectCalls = 0;
   let strokeCalls = 0;
+  let arcCalls = 0;
+  let ellipseCalls = 0;
   let setTransformCallCount = 0;
   let fillTextCallCount = 0;
   let strokeTextCallCount = 0;
@@ -170,6 +177,10 @@ function createMatrixRecorder(opts: MockCanvasOptions = {}): MockCanvasRecorder 
       textBaseline = v;
     },
     save(): void {
+      saveAttemptCount += 1;
+      if (opts.throwSaveOnCall !== undefined && saveAttemptCount === opts.throwSaveOnCall) {
+        throw new Error(`injected ctx.save failure #${saveAttemptCount}`);
+      }
       saveDepth += 1;
       saveCount += 1;
       stack.push(snap());
@@ -236,8 +247,12 @@ function createMatrixRecorder(opts: MockCanvasOptions = {}): MockCanvasRecorder 
     lineTo: noop,
     quadraticCurveTo: noop,
     bezierCurveTo: noop,
-    arc: noop,
-    ellipse: noop,
+    arc(): void {
+      arcCalls += 1;
+    },
+    ellipse(): void {
+      ellipseCalls += 1;
+    },
     rect: noop,
     clip: noop,
     fill: noop,
@@ -331,11 +346,29 @@ function createMatrixRecorder(opts: MockCanvasOptions = {}): MockCanvasRecorder 
     });
   }
 
+  for (const [prop, allowReads] of Object.entries(opts.toctouGetters ?? {})) {
+    const baseVal = raw[prop];
+    let reads = 0;
+    Object.defineProperty(raw, prop, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        reads += 1;
+        if (reads > allowReads) {
+          throw new Error(`TOCTOU getter exploded on ctx.${prop} read #${reads}`);
+        }
+        return baseVal;
+      },
+    });
+  }
+
   return {
     ctx: raw as unknown as CanvasRenderingContext2D,
     textDraws,
     fillRectCount: () => fillRectCalls,
     strokeCount: () => strokeCalls,
+    arcCount: () => arcCalls,
+    ellipseCount: () => ellipseCalls,
     setTransformCalls: () => setTransformCallCount,
     getSaveDepth: () => saveDepth,
     getMinSaveDepth: () => minSaveDepth,
@@ -658,5 +691,193 @@ describe('[R167-5][P1] Uncaught throwing ctx.* getters in world swap ribbon and 
     ).toBe(true);
     expect(recAllThrowEllipse.getSaveDepth()).toBe(0);
     expect(recAllThrowEllipse.getMinSaveDepth()).toBe(0);
+  });
+});
+
+describe('[R167-R2] Red-team hardening: save-stack underflow guard, single-read TOCTOU elimination, and swap settle ring arc fallback', () => {
+  it('1. [P1] never underflows saveDepth below 0 when ctx.save() throws during setTransform catch recovery (with or without boss_intro)', () => {
+    for (const withBossIntro of [false, true]) {
+      // Without boss_intro: save #1 = draw(), save #2 = catch re-push, save #3 = per-callout fallback save
+      // With boss_intro: save #1 = draw(), save #2 = isolateBatchForBoss, save #3 = catch re-push, save #4 = per-callout fallback save
+      const throwCalls = withBossIntro ? [2, 3, 4] : [2, 3];
+      for (const throwSaveOnCall of throwCalls) {
+        const dir = new BattleVfxDirector({ maxVisibleCallouts: 16 });
+        if (withBossIntro) {
+          dir.trigger(
+            makeEvent('r167_r2_boss_save', 'boss_intro', {
+              sourceId: null,
+              targetId: null,
+              value: null,
+              label: '镇庭古兽',
+            }),
+          );
+          for (let step = 0; step < 8; step += 1) {
+            dir.update(0.05);
+          }
+        }
+        seedThreeHitCallouts(dir);
+
+        const rec = createMatrixRecorder({
+          setTransformThrowOnCall: 1,
+          throwSaveOnCall,
+        });
+        const initialSnap = rec.getStateSnapshot();
+
+        expect(
+          () => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay'),
+          `withBossIntro=${withBossIntro} throwSaveOnCall=${throwSaveOnCall}`,
+        ).toThrow(`injected ctx.save failure #${throwSaveOnCall}`);
+        expect(
+          rec.getSaveDepth(),
+          `saveDepth must unwind to 0 (withBossIntro=${withBossIntro}, throwSaveOnCall=${throwSaveOnCall})`,
+        ).toBe(0);
+        expect(
+          rec.getMinSaveDepth(),
+          `minSaveDepth must never underflow below 0 (withBossIntro=${withBossIntro}, throwSaveOnCall=${throwSaveOnCall})`,
+        ).toBe(0);
+        expect(rec.getSaveCount()).toBe(rec.getRestoreCount());
+        expect(rec.getStateSnapshot()).toEqual(initialSnap);
+
+        // Verify subsequent clean draw still works without stale outerSaveRestored state
+        const cleanRec = createMatrixRecorder();
+        expect(() => dir.draw(cleanRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+        expect(cleanRec.getSaveDepth()).toBe(0);
+        expect(cleanRec.getMinSaveDepth()).toBe(0);
+        expect(cleanRec.getSaveCount()).toBe(cleanRec.getRestoreCount());
+      }
+    }
+  });
+
+  it('2. [P2] eliminates TOCTOU double-reads on arc, beginPath, moveTo, fill, stroke, and fillRect getters across world and overlay paths', () => {
+    // (a) Overlay callouts (major + minor with rails + banner + element emblem) + boss_intro under flipping TOCTOU getters
+    const buildOverlayDir = (): BattleVfxDirector => {
+      const dir = new BattleVfxDirector({ maxVisibleCallouts: 16 });
+      dir.trigger(
+        makeEvent('r167_r2_boss_toctou', 'boss_intro', {
+          sourceId: null,
+          targetId: null,
+          value: null,
+          label: '玄甲灵主',
+        }),
+      );
+      for (let step = 0; step < 9; step += 1) {
+        dir.update(0.05);
+      }
+      dir.trigger(makeEvent('r167_r2_hit_el', 'hit', { value: 64, targetId: 'foe_1' }), {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+      });
+      dir.trigger(
+        makeEvent('r167_r2_minor', 'weakness_add', { value: 1, label: '印+1', targetId: 'foe_2' }),
+        { targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0]! },
+      );
+      dir.trigger(makeEvent('r167_r2_banner', 'bind_success', { value: null }), {
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dir.update(0.03);
+      return dir;
+    };
+
+    // Flip each optional/probed getter right after capability probe or initial read (allowReads = 1..4)
+    for (const prop of ['arc', 'beginPath', 'moveTo', 'lineTo', 'closePath', 'fill', 'stroke', 'fillRect'] as const) {
+      for (const allowReads of [1, 2, 3, 4]) {
+        const dir = buildOverlayDir();
+        const rec = createMatrixRecorder({ toctouGetters: { [prop]: allowReads } });
+        expect(
+          () => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay'),
+          `overlay TOCTOU ctx.${prop} allowReads=${allowReads} must not throw`,
+        ).not.toThrow();
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.getMinSaveDepth()).toBe(0);
+        expect(rec.getSaveCount()).toBe(rec.getRestoreCount());
+      }
+    }
+
+    // (b) World calm water hit-tick (drawCalmElementalHitTick) & water defeat_ring (drawDefeatElementalAccent) TOCTOU on ctx.arc
+    // hasVfxCanvasContext reads ctx.arc once (read #1), drawCalmElementalHitTick / drawDefeatElementalAccent reads ctx.arc once (read #2) -> must NOT re-read on read #3!
+    const calmWaterDir = new BattleVfxDirector({
+      reducedMotion: true,
+      reducedStimulus: false,
+      maxParticles: 0,
+    });
+    calmWaterDir.trigger(
+      makeEvent('r167_r2_calm_water', 'hit', { value: 28, targetId: 'foe_1' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+      },
+    );
+    calmWaterDir.update(0.04);
+    // 1 read in hasVfxCanvasContext + 6 reads in vfxElements.ts + 1 single read in drawCalmElementalHitTick
+    // (which invokes its captured waterArc 4 times without re-reading ctx.arc; unfixed code required 12 reads)
+    const calmRec = createMatrixRecorder({ toctouGetters: { arc: 8 } });
+    expect(() => calmWaterDir.draw(calmRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world')).not.toThrow();
+    expect(calmRec.arcCount()).toBeGreaterThanOrEqual(4);
+    expect(calmRec.getSaveDepth()).toBe(0);
+    expect(calmRec.getMinSaveDepth()).toBe(0);
+
+    const waterDefeatDir = new BattleVfxDirector({ maxParticles: 0 });
+    waterDefeatDir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'water' });
+    waterDefeatDir.update(0.08);
+    // Read #1 = hasVfxCanvasContext(world), Read #2 = drawDefeatElementalAccent -> 4 arc calls from 1 captured ref
+    const defeatRec = createMatrixRecorder({ toctouGetters: { arc: 2 } });
+    expect(() =>
+      waterDefeatDir.draw(defeatRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world'),
+    ).not.toThrow();
+    expect(defeatRec.arcCount()).toBe(4);
+    expect(defeatRec.getSaveDepth()).toBe(0);
+    expect(defeatRec.getMinSaveDepth()).toBe(0);
+  });
+
+  it('3. [P2] swap landing settle ring (t >= 0.32) actually falls back to scaled ctx.arc when ctx.ellipse throws and reads ctx.ellipse only once', () => {
+    const makeSwapDir = (elapsedSec: number): BattleVfxDirector => {
+      const dir = new BattleVfxDirector({
+        reducedMotion: false,
+        reducedStimulus: false,
+        maxParticles: 0,
+      });
+      dir.trigger(
+        makeEvent('r167_r2_swap_settle', 'swap', {
+          sourceId: 'ally_2',
+          targetId: 'ally_1',
+          value: null,
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0]!,
+          targetPos: BATTLE_STAGE_SLOTS.allyFront,
+          element: 'wood',
+        },
+      );
+      dir.update(elapsedSec);
+      return dir;
+    };
+
+    // Baseline before landing half (t = 0.08 / 0.34 ~= 0.235 < 0.32): settle ring not drawn yet
+    const earlyDir = makeSwapDir(0.08);
+    const earlyRec = createMatrixRecorder({ throwingGetters: ['ellipse'] });
+    expect(() => earlyDir.draw(earlyRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world')).not.toThrow();
+    expect(earlyRec.arcCount()).toBe(0);
+
+    // Landing half (t = 0.16 / 0.34 ~= 0.47 >= 0.32): throwing ctx.ellipse MUST fall back to scaled ctx.arc and stroke the settle ring
+    const lateDir = makeSwapDir(0.16);
+    const lateRec = createMatrixRecorder({ throwingGetters: ['ellipse'] });
+    expect(() => lateDir.draw(lateRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world')).not.toThrow();
+    expect(lateRec.arcCount(), 'settle ring must actually invoke ctx.arc fallback when ctx.ellipse throws').toBeGreaterThan(0);
+    expect(lateRec.strokeCount()).toBeGreaterThan(earlyRec.strokeCount());
+    expect(lateRec.getSaveDepth()).toBe(0);
+    expect(lateRec.getMinSaveDepth()).toBe(0);
+    expect(lateRec.getSaveCount()).toBe(lateRec.getRestoreCount());
+
+    // Single-read TOCTOU: ctx.ellipse returns valid fn on read #1 (settle ring), throws on read #2 (never re-read by settle ring)
+    const toctouDir = makeSwapDir(0.16);
+    const toctouRec = createMatrixRecorder({ toctouGetters: { ellipse: 1 } });
+    expect(() =>
+      toctouDir.draw(toctouRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world'),
+    ).not.toThrow();
+    expect(toctouRec.ellipseCount()).toBe(1);
+    expect(toctouRec.getSaveDepth()).toBe(0);
+    expect(toctouRec.getMinSaveDepth()).toBe(0);
   });
 });
