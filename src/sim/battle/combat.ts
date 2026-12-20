@@ -1669,7 +1669,7 @@ function evaluateBondCondition(
     if (meta.kind === 'throwing') return false; if (meta.kind === 'array') {
       if (targetEnemy === null) return false;
       let targetUid: unknown;
-      try { targetUid = targetEnemy.uid; } catch { return false; }
+      try { targetUid = targetEnemy.uid; } catch { return false; } if (typeof targetUid !== 'string' || targetUid.length === 0 || isUnsafeBattleKey(targetUid)) return false;
       for (let i = 0; i < meta.scanLength; i += 1) {
         const slot = readSafeOwnElement(brokenEnemyUids as readonly unknown[], i);
         if (slot.ok && slot.present && slot.value === targetUid) return true;
@@ -3809,8 +3809,8 @@ function resolveSpeedOrderedBattleTurn(
   } = battle;
   void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevHostilityReliefByUid; void _prevBossState;
   const rawSerializedOnce = serializeTriggeredOnceKeys(pruneTriggeredOnceKeysToParticipants(triggeredOnceKeys, nextParty.members, enemies)); const serializedOnceKeys = rawSerializedOnce !== undefined ? markSimOwnedPlainRef(rawSerializedOnce as string[]) : undefined;
-  const serializedBrokenEnemyUids = preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids);
-  const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid); const serializedHostilityReliefByUid = serializeHostilityReliefByUid(hostilityReliefByUid, enemies);
+  const serializedBrokenEnemyUids = preserveLegacyShieldFallback ? undefined : (serializeBrokenEnemyUids(brokenEnemyUids) ?? (enemyShieldBroken ? markSimOwnedPlainRef([] as string[]) : undefined));
+  const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : (serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid) ?? (enemyAdvantageHits > 0 ? markSimOwnedPlainRef({} as Record<string, number>) : undefined)); const serializedHostilityReliefByUid = serializeHostilityReliefByUid(hostilityReliefByUid, enemies);
   const nextBattle: BattleState = {
     ...battleBase,
     turn: nextTurn,
@@ -4307,10 +4307,10 @@ export function handleBattleSwitch(
     const rawSwitchOnce = serializeTriggeredOnceKeys(switchTriggeredOnceKeys); const serializedSwitchOnceKeys = rawSwitchOnce !== undefined ? markSimOwnedPlainRef(rawSwitchOnce as string[]) : undefined;
     const serializedSwitchBrokenUids = preserveLegacySwitchShieldFallback
       ? undefined
-      : serializeBrokenEnemyUids(switchBrokenEnemyUids);
+      : (serializeBrokenEnemyUids(switchBrokenEnemyUids) ?? (enemyShieldBroken ? markSimOwnedPlainRef([] as string[]) : undefined));
     const serializedSwitchAdvantageHits = preserveLegacySwitchAdvantageFallback
       ? undefined
-      : serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid); const serializedSwitchHostilityRelief = serializeHostilityReliefByUid(switchHostilityReliefByUid, enemies);
+      : (serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid) ?? (enemyAdvantageHits > 0 ? markSimOwnedPlainRef({} as Record<string, number>) : undefined)); const serializedSwitchHostilityRelief = serializeHostilityReliefByUid(switchHostilityReliefByUid, enemies);
     return cloneCombatRunStateWithOverrides(state, {
       tick: nextTick,
       rngState, floorHostility,
@@ -7069,19 +7069,20 @@ function sanitizeBattleTrackProp(
   prop: 'triggeredOnceKeys' | 'brokenEnemyUids' | 'enemyAdvantageHitsByUid',
   ov: Record<string, unknown>,
 ): boolean {
-  const emptyVal = prop === 'triggeredOnceKeys' ? undefined : prop === 'brokenEnemyUids' ? [] : {};
+  const mkEmpty = (): unknown =>
+    prop === 'triggeredOnceKeys' ? undefined : markSimOwnedPlainRef(prop === 'brokenEnemyUids' ? [] : {});
   let desc: PropertyDescriptor | undefined;
   try {
     desc = Object.getOwnPropertyDescriptor(b, prop);
     if (desc === undefined && !(prop in b)) return false;
   } catch {
-    ov[prop] = emptyVal;
+    ov[prop] = mkEmpty();
     return true;
   }
   const isAcc = desc === undefined || 'get' in desc || 'set' in desc;
   let raw: unknown;
   try { raw = isAcc ? b[prop] : desc!.value; } catch {
-    ov[prop] = emptyVal;
+    ov[prop] = mkEmpty();
     return true;
   }
   if (raw === undefined) {
@@ -7102,18 +7103,28 @@ function sanitizeBattleTrackProp(
     return true;
   }
   const s = initSafeBattleKeySet(raw, prop === 'brokenEnemyUids');
-  if (cleanProp && isIntactSimOwnedArrayShell(raw, s.size)) {
+  if (cleanProp && (prop !== 'triggeredOnceKeys' || s.size > 0) && isIntactSimOwnedArrayShell(raw, s.size)) {
     const arr = raw as readonly unknown[];
     let ok = true;
     for (let i = 0; i < s.size; i += 1) {
-      const sl = readSafeOwnElement(arr, i, true);
-      if (!sl.ok || !sl.present || !sl.isDataProp || typeof sl.value !== 'string' || !s.has(sl.value)) { ok = false; break; }
+      let d: PropertyDescriptor | undefined;
+      try { d = Object.getOwnPropertyDescriptor(arr, i); } catch { ok = false; break; }
+      if (!d || !('value' in d) || d.enumerable !== true || typeof d.value !== 'string' || !s.has(d.value)) { ok = false; break; }
     }
     if (ok) return false;
   }
   const out = [...s];
   ov[prop] = prop === 'triggeredOnceKeys' && out.length === 0 ? undefined : markSimOwnedPlainRef(out);
   return true;
+}
+
+export function sanitizeBattleTrackingFieldsState(b: BattleState): BattleState {
+  const trackOv: Record<string, unknown> = {};
+  const trackDirty =
+    (sanitizeBattleTrackProp(b, 'triggeredOnceKeys', trackOv) ? 1 : 0) |
+    (sanitizeBattleTrackProp(b, 'brokenEnemyUids', trackOv) ? 2 : 0) |
+    (sanitizeBattleTrackProp(b, 'enemyAdvantageHitsByUid', trackOv) ? 4 : 0);
+  return trackDirty !== 0 ? cloneBattleWithOverrides(b, trackOv) : b;
 }
 
 function sanitizeBattleActionEntryState(state: RunState): RunState {

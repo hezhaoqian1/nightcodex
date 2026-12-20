@@ -29,6 +29,7 @@ import {
   applyPostBattleRecovery,
   resolveBossVictoryRewards,
   resolveEliteTrialVictoryRewards,
+  sanitizeBattleTrackingFieldsState,
   sumHealEventsSince,
 } from './battle/combat';
 import {
@@ -6706,17 +6707,55 @@ function handleDescend(
 
 export function createRun(seed: number, loadout: Loadout): RunState {
   const normalizedSeed = normalizeSeed(seed);
-  if (loadout.starterParty.length < 1 || loadout.starterParty.length > 3) {
-    throw new RangeError(
-      `loadout.starterParty must contain between 1 and 3 creatures, received: ${String(loadout.starterParty.length)}`,
-    );
+  if (loadout == null || typeof loadout !== 'object') {
+    throw new RangeError('loadout must be a non-null object');
   }
-
-  for (const spec of loadout.starterParty) {
-    const trimmed = spec.speciesId.trim();
+  let rawStarterParty: unknown;
+  try {
+    if (Array.isArray(loadout)) throw new RangeError('loadout must be a non-null object');
+    rawStarterParty = loadout.starterParty;
+  } catch (err) {
+    if (err instanceof RangeError) throw err;
+    throw new RangeError('loadout.starterParty is unreadable');
+  }
+  const spMeta = readSafeArrayMeta(rawStarterParty, 3);
+  if (spMeta.kind !== 'array' || spMeta.truncated || spMeta.rawLength < 1 || spMeta.rawLength > 3) {
+    throw new RangeError('loadout.starterParty must contain between 1 and 3 creatures');
+  }
+  const starterSpecs: {
+    readonly speciesId: string;
+    readonly affixesReadable: boolean;
+    readonly rawAffixes: unknown;
+  }[] = [];
+  const spArr = rawStarterParty as readonly unknown[];
+  for (let i = 0; i < spMeta.rawLength; i += 1) {
+    const slot = readSafeOwnElement(spArr, i);
+    if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+      throw new RangeError('loadout.starterParty entries must be valid creature specs');
+    }
+    let rawSpeciesId: unknown;
+    try {
+      if (Array.isArray(slot.value)) {
+        throw new RangeError('loadout.starterParty entries must be valid creature specs');
+      }
+      rawSpeciesId = (slot.value as StarterCreatureSpec).speciesId;
+    } catch (err) {
+      if (err instanceof RangeError) throw err;
+      throw new RangeError('loadout.starterParty entries must have a valid non-empty speciesId');
+    }
+    const trimmed = typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
     if (trimmed.length === 0 || isUnsafeCodexKey(trimmed)) {
       throw new RangeError('loadout.starterParty entries must have a valid non-empty speciesId');
     }
+    let rawAffixes: unknown;
+    let affixesReadable = true;
+    try {
+      rawAffixes = (slot.value as StarterCreatureSpec).affixes;
+    } catch {
+      rawAffixes = undefined;
+      affixesReadable = false;
+    }
+    starterSpecs.push({ speciesId: trimmed, affixesReadable, rawAffixes });
   }
 
   const difficulty = resolveDifficultyProfile(loadout.difficultyId, loadout.content);
@@ -6738,32 +6777,22 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   );
   const cursor = createRngCursor(createRngState(normalizedSeed));
   const members: CreatureInstance[] = [];
-  for (let i = 0; i < loadout.starterParty.length; i += 1) {
-    const spec = loadout.starterParty[i];
-    if (spec !== undefined) {
-      const uidSeed = cursor.nextUint32();
-      let rawSpecAffixes: unknown;
-      let specAffixesReadable = true;
-      try {
-        rawSpecAffixes = spec.affixes;
-      } catch {
-        rawSpecAffixes = undefined;
-        specAffixesReadable = false;
-      }
-      const resolvedAffixes: readonly string[] =
-        loadout.rollStarterAffixes === true && specAffixesReadable && rawSpecAffixes === undefined
-          ? rollDeterministicAffixes(loadout.content, () => cursor.nextUint32())
-          : sanitizeAffixes(rawSpecAffixes as readonly string[] | undefined);
-      members.push(
-        createStarterCreature(
-          { speciesId: spec.speciesId, affixes: resolvedAffixes },
-          uidSeed,
-          i,
-          loadout.content,
-          carriedCodexBonusBp,
-        ),
-      );
-    }
+  for (let i = 0; i < starterSpecs.length; i += 1) {
+    const spec = starterSpecs[i]!;
+    const uidSeed = cursor.nextUint32();
+    const resolvedAffixes: readonly string[] =
+      loadout.rollStarterAffixes === true && spec.affixesReadable && spec.rawAffixes === undefined
+        ? rollDeterministicAffixes(loadout.content, () => cursor.nextUint32())
+        : sanitizeAffixes(spec.rawAffixes as readonly string[] | undefined);
+    members.push(
+      createStarterCreature(
+        { speciesId: spec.speciesId, affixes: resolvedAffixes },
+        uidSeed,
+        i,
+        loadout.content,
+        carriedCodexBonusBp,
+      ),
+    );
   }
 
   const safeRelicContent = sanitizeRelicContentPack(loadout.content);
@@ -7244,6 +7273,10 @@ function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): R
   }
   if (isValidBattleObjectSafe(next.battle)) {
     next = sanitizeBattleEnemiesState(next, undefined, true).state;
+    const cleanBattle = sanitizeBattleTrackingFieldsState(next.battle!);
+    if (cleanBattle !== next.battle) {
+      next = cloneRunStateWithOverrides(next, { battle: cleanBattle });
+    }
   }
   const sanitizedHostility = sanitizeFloorHostility(next.floorHostility);
   const outputHostilitySanitized = !Object.is(next.floorHostility, sanitizedHostility);

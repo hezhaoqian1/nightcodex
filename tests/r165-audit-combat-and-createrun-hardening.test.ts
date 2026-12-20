@@ -927,3 +927,277 @@ describe('[R165-3][P1] src/sim/index.ts createRun codex & affix DoS + hostile Pr
     expect(Object.keys(simApi).sort()).toEqual(['createRun', 'stateHash', 'step']);
   });
 });
+
+describe('[R165 R2 Red-Team Regressions] P1-1..3 + P2-4', () => {
+  const shieldBrokenSpeciesId = findSpeciesWithCondition('shield_broken');
+  const advantageHitsSpeciesId = findSpeciesWithCondition('advantage_hits');
+
+  it('[P1-1] createRun rejects revoked Proxy loadout/starterParty/spec and sparse holes with RangeError, and reads starterParty & speciesId strictly ONCE (zero TOCTOU)', () => {
+    // 1. Revoked Proxy / non-object / sparse hole / >3 length must throw RangeError (never raw TypeError)
+    const revLoadout = makeRevokedProxy<Loadout>({ starterParty: STARTERS });
+    const revStarterParty = makeRevokedProxy([{ speciesId: 'echo_eave' }]);
+    const revSpec = makeRevokedProxy({ speciesId: 'echo_eave' });
+    const sparseParty = new Array<{ readonly speciesId: string }>(2);
+    sparseParty[1] = { speciesId: 'echo_eave' };
+    const sparse20M = makeGuardedSparseArray<{ readonly speciesId: string }>(20_000_000, 4, {
+      0: { speciesId: 'echo_eave' },
+    });
+
+    expect(() => createRun(165301, null as unknown as Loadout)).toThrow(RangeError);
+    expect(() => createRun(165301, [] as unknown as Loadout)).toThrow(RangeError);
+    expect(() => createRun(165301, revLoadout)).toThrow(RangeError);
+    expect(() =>
+      createRun(165301, { starterParty: revStarterParty, content: CONTENT_PACK }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createRun(165301, { starterParty: [revSpec], content: CONTENT_PACK }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createRun(165301, { starterParty: sparseParty, content: CONTENT_PACK }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createRun(165301, { starterParty: sparse20M.arr, content: CONTENT_PACK }),
+    ).toThrow(RangeError);
+    expect(sparse20M.getOverCapReads()).toBe(0);
+
+    // 2. TOCTOU on loadout.starterParty (read #2 returning 20M sparse or [] must NEVER happen)
+    for (const secondValue of [sparse20M.arr, [] as readonly { readonly speciesId: string }[]]) {
+      let partyReads = 0;
+      const toctouLoadout: Record<string, unknown> = { maxFloors: 5, content: CONTENT_PACK };
+      Object.defineProperty(toctouLoadout, 'starterParty', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          partyReads += 1;
+          if (partyReads === 1) return [{ speciesId: 'echo_eave' }];
+          return secondValue;
+        },
+      });
+      const run = createRun(165302, toctouLoadout as unknown as Loadout);
+      expect(partyReads).toBe(1);
+      expect(run.party.members).toHaveLength(1);
+      expect(run.party.members[0]!.speciesId).toBe('echo_eave');
+      expect(() => stateHash(run)).not.toThrow();
+    }
+
+    // 3. TOCTOU on spec.speciesId (read #2 returning '__proto__' or '' must NEVER bypass validation)
+    for (const poisonedId of ['__proto__', '']) {
+      let idReads = 0;
+      const toctouSpec: Record<string, unknown> = {};
+      Object.defineProperty(toctouSpec, 'speciesId', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          idReads += 1;
+          return idReads === 1 ? 'echo_eave' : poisonedId;
+        },
+      });
+      const run = createRun(165303, {
+        starterParty: [toctouSpec as unknown as { readonly speciesId: string }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      expect(idReads).toBe(1);
+      expect(run.party.members[0]!.speciesId).toBe('echo_eave');
+      expect(Object.prototype.hasOwnProperty.call(run.codex.entries, '__proto__')).toBe(false);
+      expect(() => stateHash(run)).not.toThrow();
+    }
+  });
+
+  it('[P1-2] prevents Turn-2 legacy fallback bypass after Turn-1 switch_active/use_skill when brokenEnemyUids or enemyAdvantageHitsByUid was empty/corrupted', () => {
+    // 1. shield_broken: enemyShieldBroken=true + revoked/empty brokenEnemyUids must NOT bypass on Turn 2
+    for (const turn1 of [
+      { label: 'switch_active(living)', input: { type: 'switch_active', memberIndex: 1 } as Input, faintActive: false },
+      { label: 'switch_active(fainted_active)', input: { type: 'switch_active', memberIndex: 1 } as Input, faintActive: true },
+    ]) {
+      const base = makeBattleRunState({
+        seed: 165310,
+        faintActive: turn1.faintActive,
+        enemySpeciesId: shieldBrokenSpeciesId,
+      });
+      const sTurn1 = step(
+        {
+          ...base,
+          battle: {
+            ...base.battle!,
+            enemyShieldBroken: true,
+            brokenEnemyUids: makeRevokedProxy<string[]>([]),
+          },
+        },
+        turn1.input,
+        CONTENT_PACK,
+      );
+      expect(sTurn1.battle, `${turn1.label} battle alive`).not.toBeNull();
+      expect(sTurn1.battle!.brokenEnemyUids, `${turn1.label} preserves empty brokenEnemyUids`).toEqual([]);
+      expect(sTurn1.battle!.pactFactors.conditionMet, `${turn1.label} pactFactors.conditionMet`).toBe(false);
+
+      const sTurn2 = step(sTurn1, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+      expect(
+        sTurn2.lastEvents.some(
+          (e) => e.type === 'action_ignored' && e.reason === 'pact_condition_not_met',
+        ),
+        `${turn1.label} Turn-2 attempt_pact must remain blocked`,
+      ).toBe(true);
+    }
+
+    // 2. advantage_hits: enemyAdvantageHits=3 + revoked/empty enemyAdvantageHitsByUid must NOT bypass on Turn 2
+    for (const turn1 of [
+      { label: 'switch_active(living)', input: { type: 'switch_active', memberIndex: 1 } as Input, faintActive: false },
+      { label: 'switch_active(fainted_active)', input: { type: 'switch_active', memberIndex: 1 } as Input, faintActive: true },
+    ]) {
+      const base = makeBattleRunState({
+        seed: 165311,
+        faintActive: turn1.faintActive,
+        enemySpeciesId: advantageHitsSpeciesId,
+      });
+      const sTurn1 = step(
+        {
+          ...base,
+          battle: {
+            ...base.battle!,
+            enemyAdvantageHits: 3,
+            enemyAdvantageHitsByUid: makeRevokedProxy<Record<string, number>>({}),
+          },
+        },
+        turn1.input,
+        CONTENT_PACK,
+      );
+      expect(sTurn1.battle, `${turn1.label} adv battle alive`).not.toBeNull();
+      expect(sTurn1.battle!.enemyAdvantageHitsByUid, `${turn1.label} preserves empty enemyAdvantageHitsByUid`).toEqual({});
+      expect(sTurn1.battle!.pactFactors.conditionMet, `${turn1.label} adv pactFactors.conditionMet`).toBe(false);
+
+      const sTurn2 = step(sTurn1, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+      expect(
+        sTurn2.lastEvents.some(
+          (e) => e.type === 'action_ignored' && e.reason === 'pact_condition_not_met',
+        ),
+        `${turn1.label} Turn-2 adv attempt_pact must remain blocked`,
+      ).toBe(true);
+    }
+
+    // 3. Control: normal battle with enemyShieldBroken=false & enemyAdvantageHits=0 still omits both keys
+    const normal = makeBattleRunState({ seed: 165312 });
+    const afterSwitch = step(normal, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterSwitch.battle!.brokenEnemyUids).toBeUndefined();
+    expect(afterSwitch.battle!.enemyAdvantageHitsByUid).toBeUndefined();
+  });
+
+  it('[P1-3] sanitizeStepOutput cleans battle tracking fields on ignored switch_active, blocked flee, and ignored non-battle actions in battle', () => {
+    const s0 = makeBattleRunState({ seed: 165320 });
+    const stepped = step(s0, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const activeIdx = stepped.party.activeIndex;
+    const cases: readonly { readonly label: string; readonly input: Input; readonly allowEvade?: boolean; readonly isBoss?: boolean }[] = [
+      { label: 'ignored switch_active(already_active)', input: { type: 'switch_active', memberIndex: activeIdx } },
+      { label: 'ignored switch_active(out_of_bounds)', input: { type: 'switch_active', memberIndex: 99 } },
+      { label: 'blocked flee(allowEvade=false)', input: { type: 'flee' }, allowEvade: false },
+      { label: 'blocked flee(boss)', input: { type: 'flee' }, isBoss: true },
+      { label: 'ignored wait in battle', input: { type: 'wait' } },
+      { label: 'ignored move in battle', input: { type: 'move', dir: 'right' } },
+      { label: 'ignored interact in battle', input: { type: 'interact' } },
+      { label: 'ignored descend in battle', input: { type: 'descend' } },
+    ];
+
+    for (const tc of cases) {
+      // Variant A: throwing getters directly on intact sim-owned-enemies battle
+      const throwingBattle: Record<string, unknown> = {
+        ...stepped.battle!,
+        ...(tc.allowEvade === false ? { allowEvade: false } : {}),
+        ...(tc.isBoss === true ? { isBoss: true } : {}),
+      };
+      for (const prop of ['triggeredOnceKeys', 'brokenEnemyUids', 'enemyAdvantageHitsByUid']) {
+        Object.defineProperty(throwingBattle, prop, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            throw new Error(`BOOM_${prop}`);
+          },
+        });
+      }
+      let outA!: RunState;
+      expect(() => {
+        outA = step({ ...stepped, battle: throwingBattle as unknown as BattleState }, tc.input, CONTENT_PACK);
+      }, `${tc.label} throwing getters`).not.toThrow();
+      expect(() => stateHash(outA), `${tc.label} stateHash throwing getters`).not.toThrow();
+
+      // Variant B: revoked Proxies on tracking fields
+      let outB!: RunState;
+      expect(() => {
+        outB = step(
+          {
+            ...stepped,
+            battle: {
+              ...stepped.battle!,
+              ...(tc.allowEvade === false ? { allowEvade: false } : {}),
+              ...(tc.isBoss === true ? { isBoss: true } : {}),
+              triggeredOnceKeys: makeRevokedProxy<string[]>([]),
+              brokenEnemyUids: makeRevokedProxy<string[]>([]),
+              enemyAdvantageHitsByUid: makeRevokedProxy<Record<string, number>>({}),
+            },
+          },
+          tc.input,
+          CONTENT_PACK,
+        );
+      }, `${tc.label} revoked proxies`).not.toThrow();
+      expect(() => stateHash(outB), `${tc.label} stateHash revoked proxies`).not.toThrow();
+    }
+  });
+
+  it('[P2-4] never double-invokes redefined accessor on sim-owned array, normalizes caller-emptied triggeredOnceKeys to undefined, and rejects unsafe targetUid in shield_broken', () => {
+    // 1. Redefined accessor getter on a sim-owned triggeredOnceKeys array must be invoked STRICTLY ONCE
+    const s0 = makeBattleRunState({ seed: 165330 });
+    const s1 = step(
+      {
+        ...s0,
+        battle: { ...s0.battle!, triggeredOnceKeys: ['relic:r165_p2_keep:0'] },
+      },
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(s1.battle!.triggeredOnceKeys).toEqual(['relic:r165_p2_keep:0']);
+    let elemReads = 0;
+    Object.defineProperty(s1.battle!.triggeredOnceKeys!, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        elemReads += 1;
+        return 'relic:r165_p2_keep:0';
+      },
+    });
+    const s2 = step(s1, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(elemReads).toBe(1);
+    expect(() => stateHash(s2)).not.toThrow();
+
+    // 2. Caller-emptied sim-owned triggeredOnceKeys (arr.length = 0) normalizes to undefined
+    const sEmptied = step(
+      {
+        ...s0,
+        battle: { ...s0.battle!, triggeredOnceKeys: ['relic:r165_p2_empty:0'] },
+      },
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    (sEmptied.battle!.triggeredOnceKeys as string[]).length = 0;
+    const afterWait = step(sEmptied, { type: 'wait' }, CONTENT_PACK);
+    expect(afterWait.battle!.triggeredOnceKeys).toBeUndefined();
+
+    // 3. evaluateBondCondition shield_broken rejects unsafe targetUid ('__proto__', 'constructor', 'prototype')
+    const base = makeBattleRunState({ seed: 165331, enemySpeciesId: shieldBrokenSpeciesId });
+    for (const unsafeUid of ['__proto__', 'constructor', 'prototype']) {
+      const evilEnemy: CreatureInstance = { ...base.battle!.enemies[0]!, uid: unsafeUid };
+      const factors = computePactFactors(
+        evilEnemy,
+        base.party,
+        0,
+        false,
+        true,
+        1,
+        CONTENT_PACK,
+        0,
+        0,
+        [unsafeUid],
+        undefined,
+      );
+      expect(factors.conditionMet, `shield_broken must reject unsafe uid ${unsafeUid}`).toBe(false);
+    }
+  });
+});
