@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { resolveBossBattleTacticalHint, unitHasWeaknessSkill } from '../src/scenes/sceneHelpers';
 import {
