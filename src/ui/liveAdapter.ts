@@ -2454,15 +2454,18 @@ export function computeEnemyBondProgress(
   }
 }
 
+const EMPTY_AFFIX_VIEW_LIST: readonly AffixView[] = Object.freeze([]);
+const EMPTY_STATUS_EFFECT_VIEW_LIST: readonly StatusEffectView[] = Object.freeze([]);
+
 function projectAffix(affixId: string, index: ContentIndex): AffixView {
   const def = index.affixesById.get(affixId);
   if (!def) {
-    return {
+    return Object.freeze({
       id: affixId,
       name: affixId,
       summary: '词条详情待内容包载入',
-      polarity: 'positive',
-    };
+      polarity: 'positive' as const,
+    });
   }
   const stat = def.statMod;
   const finiteStat = (v: number | undefined): number =>
@@ -2494,12 +2497,12 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
       ? 'tradeoff'
       : 'cursed'
     : 'positive';
-  return {
+  return Object.freeze({
     id: def.id,
     name: def.name,
     summary: def.description,
     polarity,
-  };
+  });
 }
 
 const STATUS_DISPLAY: Readonly<
@@ -2580,11 +2583,11 @@ function readUnitStatusStacks(
 function projectStatuses(
   statuses: readonly StatusEffectState[] | undefined,
 ): readonly StatusEffectView[] {
-  const out: StatusEffectView[] = [];
   const scanLen = readBoundedArrayScanLen(statuses);
   if (scanLen === 0) {
-    return out;
+    return EMPTY_STATUS_EFFECT_VIEW_LIST;
   }
+  const out: StatusEffectView[] = [];
   const safeStatuses = statuses as readonly unknown[];
   for (let i = 0; i < scanLen; i += 1) {
     if (!hasOwnIndexSafe(safeStatuses, i)) {
@@ -2619,18 +2622,20 @@ function projectStatuses(
       continue;
     }
     const meta = resolveStatusDisplay(id);
-    out.push({
-      id,
-      shortLabel: meta.shortLabel,
-      stacks,
-      duration:
-        typeof rawDuration === 'number' && Number.isFinite(rawDuration)
-          ? Math.max(0, Math.floor(rawDuration))
-          : 0,
-      tone: meta.tone,
-    });
+    out.push(
+      Object.freeze({
+        id,
+        shortLabel: meta.shortLabel,
+        stacks,
+        duration:
+          typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+            ? Math.max(0, Math.floor(rawDuration))
+            : 0,
+        tone: meta.tone,
+      }),
+    );
   }
-  return out;
+  return out.length === 0 ? EMPTY_STATUS_EFFECT_VIEW_LIST : Object.freeze(out);
 }
 
 function computeSelfHpCostDeltaBp(
@@ -20238,19 +20243,19 @@ function computeUnitSwitchForecast(
 function projectUnitAffixesSafe(
   unit: CreatureInstance,
   index: ContentIndex,
-): ReturnType<typeof projectAffix>[] {
+): readonly AffixView[] {
   const rawAff = readPropSafe(unit, 'affixes');
   const affLen = readBoundedArrayScanLen(rawAff, MAX_ENEMY_ON_HIT_PARTY_SCAN);
-  if (affLen === 0) return [];
+  if (affLen === 0) return EMPTY_AFFIX_VIEW_LIST;
   const affArr = rawAff as readonly unknown[];
-  const out: ReturnType<typeof projectAffix>[] = [];
+  const out: AffixView[] = [];
   for (let ai = 0; ai < affLen; ai += 1) {
     const id = readOwnArrayElemSafe(affArr, ai);
     if (typeof id === 'string') {
       out.push(projectAffix(id, index));
     }
   }
-  return out;
+  return out.length === 0 ? EMPTY_AFFIX_VIEW_LIST : Object.freeze(out);
 }
 
 function projectUnit(
@@ -20296,7 +20301,8 @@ function projectUnit(
           partyMembers,
         )
       : [];
-  const statuses = safeHp > 0 ? projectStatuses(unit.statuses) : [];
+  const statuses =
+    safeHp > 0 ? projectStatuses(unit.statuses) : EMPTY_STATUS_EFFECT_VIEW_LIST;
   const clanTelemetry = projectUnitClanTelemetry(unit, side, safeHp);
   const switchForecast =
     side === 'ally' && !isActive && battleForecastState !== undefined && safeHp > 0

@@ -1725,6 +1725,7 @@ function resolveExploreLandmarkActionAtTile(
       return 0;
     }
   };
+  const SCENE_PROP_READ_FAILED = Symbol('scene_prop_read_failed');
   const readScenePropSafe = (obj: unknown, key: string): unknown => {
     try {
       if (obj === null || typeof obj !== 'object') {
@@ -1732,7 +1733,7 @@ function resolveExploreLandmarkActionAtTile(
       }
       return (obj as Record<string, unknown>)[key];
     } catch {
-      return undefined;
+      return SCENE_PROP_READ_FAILED;
     }
   };
   const stairsPos = readScenePropSafe(dungeon, 'stairsPos');
@@ -1763,7 +1764,7 @@ function resolveExploreLandmarkActionAtTile(
       return false;
     }
     const flagVal = readScenePropSafe(node, flagKey);
-    if (wantFlag ? flagVal !== true : Boolean(flagVal)) {
+    if (flagVal === SCENE_PROP_READ_FAILED || (wantFlag ? flagVal !== true : Boolean(flagVal))) {
       return false;
     }
     const pos = readScenePropSafe(node, 'pos');

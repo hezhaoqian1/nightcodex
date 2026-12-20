@@ -6,6 +6,11 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm, SPECIES_BY_ID } from '../src/data/index';
 import type { SpeciesDef as DataSpeciesDef } from '../src/data/types';
 import {
+  getCachedAffixIds,
+  getCachedPrimaryFoeStatusChips,
+  resolveExploreClickAction,
+} from '../src/scenes/exploreSceneHelpers';
+import {
   createRun,
   step,
   type ContentPack,
@@ -844,6 +849,147 @@ describe('[R166-6][P2] Guarded battle foe property reads prevent ViewModel colla
     expect(vmSoleThrowRow.phase).toBe('battle');
     expect(vmSoleThrowRow.party.length).toBe(baseBattle.party.members.length);
     expect(vmSoleThrowRow.battle).not.toBeNull();
+  });
+});
+
+describe('[R167-6][P2] & [R167-7][P2] 60Hz frozen affix/status ViewModel fast-path & fail-closed POI flag getters', () => {
+  it('[R167-6][P2] freezes projectUnitAffixesSafe and projectStatuses outputs (and elements) so ExploreScene 60Hz caches hit immutable fast-path with zero descriptor allocations', () => {
+    const baseBattle = enterFirstBattle(167601);
+    const sampleAffixId = CONTENT_PACK.affixes[0]!.id;
+    const foe0 = baseBattle.battle!.enemies[0]!;
+    const lead0 = baseBattle.party.members[0]!;
+    const stateWithChips: RunState = {
+      ...baseBattle,
+      party: {
+        ...baseBattle.party,
+        members: [
+          {
+            ...lead0,
+            affixes: [sampleAffixId],
+            statuses: [
+              { id: 'corrode', stacks: 2, duration: 2 },
+              { id: 'ember', stacks: 1, duration: 2 },
+            ],
+          },
+          ...baseBattle.party.members.slice(1),
+        ],
+      },
+      battle: {
+        ...baseBattle.battle!,
+        enemies: [
+          {
+            ...foe0,
+            affixes: [sampleAffixId],
+            statuses: [
+              { id: 'corrode', stacks: 2, duration: 2 },
+              { id: 'seal', stacks: 1, duration: 2 },
+            ],
+          },
+          ...baseBattle.battle!.enemies.slice(1),
+        ],
+      },
+    };
+    const vm = projectRunStateToViewModel(stateWithChips, { content: CONTENT_PACK });
+    const leadAffixes = vm.party[0]!.affixes;
+    const leadStatuses = vm.party[0]!.statuses!;
+    const foeAffixes = vm.battle!.foes[0]!.affixes;
+    const foeStatuses = vm.battle!.foes[0]!.statuses!;
+
+    expect(leadAffixes.length).toBeGreaterThan(0);
+    expect(leadStatuses.length).toBeGreaterThan(0);
+    expect(foeAffixes.length).toBeGreaterThan(0);
+    expect(foeStatuses.length).toBeGreaterThan(0);
+
+    // Arrays and elements MUST be frozen so exploreSceneHelpers WeakMap caches enter kind='immutable'
+    expect(Object.isFrozen(leadAffixes)).toBe(true);
+    expect(Object.isFrozen(leadAffixes[0])).toBe(true);
+    expect(Object.isFrozen(leadStatuses)).toBe(true);
+    expect(Object.isFrozen(leadStatuses[0])).toBe(true);
+    expect(Object.isFrozen(foeAffixes)).toBe(true);
+    expect(Object.isFrozen(foeAffixes[0])).toBe(true);
+    expect(Object.isFrozen(foeStatuses)).toBe(true);
+    expect(Object.isFrozen(foeStatuses[0])).toBe(true);
+
+    // Warm up caches once, then verify subsequent 60Hz hits execute 0 Object.getOwnPropertyDescriptor calls
+    const aff1 = getCachedAffixIds(foeAffixes);
+    const chip1 = getCachedPrimaryFoeStatusChips(foeStatuses);
+    const origGopd = Object.getOwnPropertyDescriptor;
+    let gopdCalls = 0;
+    Object.getOwnPropertyDescriptor = ((...args: Parameters<typeof origGopd>) => {
+      gopdCalls += 1;
+      return origGopd(...args);
+    }) as typeof origGopd;
+    try {
+      const aff2 = getCachedAffixIds(foeAffixes);
+      const chip2 = getCachedPrimaryFoeStatusChips(foeStatuses);
+      expect(aff2).toBe(aff1);
+      expect(chip2).toBe(chip1);
+      expect(gopdCalls).toBe(0);
+    } finally {
+      Object.getOwnPropertyDescriptor = origGopd;
+    }
+  });
+
+  it('[R167-7][P2] matchesPoiTile fails closed (returns null) when claimed/used/opened/resolved getters throw on any POI type', () => {
+    const base = createRun(167701, {
+      starterParty: STARTERS,
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      sanctuaryMode: true,
+      vaultMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      secretRoomMode: true,
+    });
+    const px = base.dungeon.playerPos.x;
+    const py = base.dungeon.playerPos.y;
+    const makeThrowingPoi = (flagKey: string, extra?: Record<string, unknown>) => {
+      const node: Record<string, unknown> = {
+        id: `poi_throw_${flagKey}`,
+        pos: { x: px, y: py },
+        ...(extra ?? {}),
+      };
+      Object.defineProperty(node, flagKey, {
+        enumerable: true,
+        get() {
+          throw new Error(`boom-${flagKey}`);
+        },
+      });
+      return node;
+    };
+
+    const cases: readonly { readonly listKey: string; readonly flagKey: string; readonly extra?: Record<string, unknown> }[] = [
+      { listKey: 'shrines', flagKey: 'claimed' },
+      { listKey: 'sanctuaries', flagKey: 'used' },
+      { listKey: 'vaults', flagKey: 'opened' },
+      { listKey: 'altars', flagKey: 'used' },
+      { listKey: 'eliteTrials', flagKey: 'resolved' },
+      { listKey: 'secretRooms', flagKey: 'claimed', extra: { revealed: true } },
+    ];
+
+    for (const c of cases) {
+      const customDungeon: Record<string, unknown> = {
+        ...base.dungeon,
+        stairsUnlocked: false,
+        shrines: [],
+        sanctuaries: [],
+        vaults: [],
+        altars: [],
+        eliteTrials: [],
+        secretRooms: [],
+        [c.listKey]: [makeThrowingPoi(c.flagKey, c.extra)],
+      };
+      const action = resolveExploreClickAction({
+        stageX: px * 32 + 16,
+        stageY: py * 32 + 16,
+        tileSize: 32,
+        originX: 0,
+        originY: 0,
+        canAct: true,
+        dungeon: customDungeon as unknown as RunState['dungeon'],
+      });
+      expect(action, `${c.listKey}.${c.flagKey} throwing getter must fail closed`).toBeNull();
+    }
   });
 });
 
