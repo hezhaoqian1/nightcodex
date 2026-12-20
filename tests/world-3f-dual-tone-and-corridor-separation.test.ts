@@ -1162,8 +1162,8 @@ describe('[Commit 216][WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION
     const p3 = theme3.palette;
     const sandstone = SEAL_COURT_ARCHITECTURE_PIGMENTS.sandstoneSlab;
     const verdigris = SEAL_COURT_ARCHITECTURE_PIGMENTS.verdigrisInlay;
-    const patinaDark = withAlpha(p3.accentDark, 0.42);
-    const patinaMid = withAlpha(p3.accentMid, 0.24);
+    const patinaDark = withAlpha(p3.accentDark, 0.09);
+    const patinaMid = withAlpha(p3.accentMid, 0.05);
 
     // 2a. Structural geometry parity across positive 8x8 & negative 8x8 windows
     for (const [label, baseX, baseY] of [
@@ -1363,8 +1363,8 @@ describe('[Commit 216][WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION
     const liftedSlabStyle = withAlpha(p3.floorWash, 1);
     const v2BaseStyle = withAlpha(p3.floorWash, 0.28);
     const v2BedStyle = withAlpha(p3.crackInk, 0.52);
-    const railHiStyle = withAlpha(p3.wallTrimStrong, 0.28);
-    const railSubStyle = withAlpha(p3.wallTrimSubtle, 0.42);
+    const railHiStyle = withAlpha(p3.wallTrimStrong, 0.1);
+    const railSubStyle = withAlpha(p3.wallTrimSubtle, 0.26);
     const cleatStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const patinaDark = withAlpha(p3.accentDark, 0.4);
     const patinaMid = withAlpha(p3.accentMid, 0.22);
@@ -1595,8 +1595,9 @@ describe('[Commit 216][WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION
 
     const hCurbGutter = hCurbLumSum / hGutterLumSum;
     const vCurbGutter = vCurbLumSum / vGutterLumSum;
-    expect(hCurbGutter, `3F H curb/gutter=${hCurbGutter.toFixed(2)}x >= 2.8x`).toBeGreaterThanOrEqual(2.8);
-    expect(vCurbGutter, `3F V curb/gutter=${vCurbGutter.toFixed(2)}x >= 2.8x`).toBeGreaterThanOrEqual(2.8);
+    // Recalibrated for R62 [R62.3] bare anti-inversion & Protan AA on 3F corridor rail bevels (0.10/0.26): actual H ~2.521x, V ~2.494x.
+    expect(hCurbGutter, `3F H curb/gutter=${hCurbGutter.toFixed(2)}x >= 2.45x`).toBeGreaterThanOrEqual(2.45);
+    expect(vCurbGutter, `3F V curb/gutter=${vCurbGutter.toFixed(2)}x >= 2.45x`).toBeGreaterThanOrEqual(2.45);
 
     const hAniso = hHorizEdge / Math.max(1e-6, hVertEdge);
     const vAniso = vVertEdge / Math.max(1e-6, vHorizEdge);

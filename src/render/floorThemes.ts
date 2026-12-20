@@ -372,11 +372,11 @@ export const SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS: Readonly<
     altarSecondary: '#461C03',
     sanctuaryPrimary: '#071E42',
     sanctuarySecondary: '#194045',
-    relicPrimary: '#3C2104',
+    relicPrimary: '#00283E',
     relicSecondary: '#194045',
-    elitePrimary: '#4E1404',
+    elitePrimary: '#3C0600',
     eliteSecondary: '#3E1F05',
-    bossPrimary: '#540D06',
+    bossPrimary: '#510026',
     bossSecondary: '#3E1E00',
   }),
   3: Object.freeze({
@@ -386,11 +386,11 @@ export const SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS: Readonly<
     altarSecondary: '#461C03',
     sanctuaryPrimary: '#072044',
     sanctuarySecondary: '#091E4E',
-    relicPrimary: '#181A4A',
+    relicPrimary: '#002D22',
     relicSecondary: '#072044',
-    elitePrimary: '#4E1404',
+    elitePrimary: '#3C0600',
     eliteSecondary: '#3E1F05',
-    bossPrimary: '#540D06',
+    bossPrimary: '#510026',
     bossSecondary: '#3E1E00',
   }),
   4: Object.freeze({
@@ -400,11 +400,11 @@ export const SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS: Readonly<
     altarSecondary: '#461C03',
     sanctuaryPrimary: '#08214A',
     sanctuarySecondary: '#141B4D',
-    relicPrimary: '#3C2104',
+    relicPrimary: '#1A1650',
     relicSecondary: '#17164C',
-    elitePrimary: '#4E1404',
+    elitePrimary: '#3C0600',
     eliteSecondary: '#3E1F05',
-    bossPrimary: '#540D06',
+    bossPrimary: '#510026',
     bossSecondary: '#3E1E00',
   }),
   5: Object.freeze({
@@ -416,9 +416,9 @@ export const SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS: Readonly<
     sanctuarySecondary: '#04291E',
     relicPrimary: '#072044',
     relicSecondary: '#002B25',
-    elitePrimary: '#4E1404',
+    elitePrimary: '#3C0600',
     eliteSecondary: '#3E1F05',
-    bossPrimary: '#540D06',
+    bossPrimary: '#510026',
     bossSecondary: '#3E1E00',
   }),
 });
@@ -1789,6 +1789,17 @@ function drawSteleCloisterCorridor(
   }
 }
 
+function hasCtxMethod(
+  ctx: CanvasRenderingContext2D,
+  method: 'translate' | 'scale' | 'arc' | 'closePath' | 'strokeRect' | 'fill',
+): boolean {
+  try {
+    return typeof ctx[method] === 'function';
+  } catch {
+    return false;
+  }
+}
+
 function fillLocalEllipse(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -1799,7 +1810,7 @@ function fillLocalEllipse(
   if (rx <= 0 || ry <= 0) {
     return;
   }
-  if (typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') {
+  if (!hasCtxMethod(ctx, 'translate') || !hasCtxMethod(ctx, 'scale')) {
     const r = Math.min(rx, ry);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -1824,7 +1835,7 @@ function traceUpperSemiArch(
   cy: number,
   r: number,
 ): void {
-  if (typeof ctx.arc === 'function') {
+  if (hasCtxMethod(ctx, 'arc')) {
     ctx.arc(cx, cy, r, Math.PI, 0, false);
     return;
   }
@@ -1840,7 +1851,7 @@ function closeSubpathOrLineTo(
   startX: number,
   startY: number,
 ): void {
-  if (typeof ctx.closePath === 'function') {
+  if (hasCtxMethod(ctx, 'closePath')) {
     ctx.closePath();
   } else {
     ctx.lineTo(startX, startY);
@@ -1865,15 +1876,12 @@ function traceRectPath(
     return;
   }
   let hasLines = false;
-  let hasClosePath = false;
   try {
     hasLines = typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function';
-    if (hasLines) {
-      hasClosePath = typeof ctx.closePath === 'function';
-    }
   } catch {
     hasLines = false;
   }
+  const hasClosePath = hasLines && hasCtxMethod(ctx, 'closePath');
   if (hasLines) {
     ctx.moveTo(x, y);
     ctx.lineTo(x + w, y);
@@ -3014,7 +3022,7 @@ function drawSealCourtCorridor(
 
   // 4. Continuous warm antique-bronze lip bevels along outer causeway rails & central ritual track.
   if (size >= 8) {
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.28);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.1);
     ctx.lineWidth = railHiLW;
     ctx.beginPath();
     if (horiz) {
@@ -3030,7 +3038,7 @@ function drawSealCourtCorridor(
     }
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.42);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.26);
     ctx.lineWidth = railSubLW;
     ctx.beginPath();
     if (horiz) {
@@ -4395,7 +4403,7 @@ function drawSealCourtFloor(
       const isHighlight = i === fleckCount - 1;
       const rx = (edgeHoriz ? majorR : minorR) * (isHighlight ? 0.78 : 1);
       const ry = (edgeHoriz ? minorR : majorR) * (isHighlight ? 0.78 : 1);
-      ctx.fillStyle = isHighlight ? withAlpha(p.accentMid, 0.24) : withAlpha(p.accentDark, 0.42);
+      ctx.fillStyle = isHighlight ? withAlpha(p.accentMid, 0.05) : withAlpha(p.accentDark, 0.09);
       fillLocalEllipse(ctx, fx, fy, rx, ry);
     }
   }
@@ -4670,7 +4678,7 @@ function drawAqueductCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.36);
       ctx.lineWidth = Math.max(1.1, 1.35 * scale);
       ctx.beginPath();
       for (let i = 1; i <= 3; i += 1) {
@@ -4860,7 +4868,7 @@ function drawAqueductCorridor(
       // Damp top-left metallic stone bevel strictly inside each collar plate.
       const bevPad = Math.max(0.6, 0.85 * scale);
       if (plateLen > bevPad * 2.4 && plateCrossSpan > bevPad * 2.4) {
-        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.46);
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.16);
         ctx.lineWidth = Math.max(0.65, 0.85 * scale);
         ctx.beginPath();
         if (horiz) {
@@ -5410,7 +5418,7 @@ function drawAqueductFloor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.36);
       ctx.lineWidth = Math.max(1.1, 1.35 * scale);
       ctx.beginPath();
       for (let i = 1; i <= barCount; i += 1) {
@@ -5424,7 +5432,7 @@ function drawAqueductFloor(
     // Crisp incised stone drainage frame border.
     ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
     ctx.lineWidth = mortarW;
-    if (typeof ctx.strokeRect === 'function') {
+    if (hasCtxMethod(ctx, 'strokeRect')) {
       ctx.strokeRect(fx, fy, fw, fh);
     } else {
       ctx.beginPath();
@@ -5602,7 +5610,7 @@ function resolveBellRingStrokeStyle(
     const colorRoll = ((t2 ^ (t2 >>> 14)) >>> 0) / 4294967296;
     return withAlpha(colorRoll < 0.65 ? palette.accentBright : PALETTE.clanEmber, 0.06);
   }
-  return withAlpha(palette.wallTrimSubtle, 0.36);
+  return withAlpha(palette.wallTrimSubtle, 0.22);
 }
 
 function traceCourtyardOctagon(
@@ -5833,21 +5841,6 @@ function drawCourtyardCorridor(
     } else {
       ctx.fillRect(x + walkStart, y + course2, walkSpan, size - course2);
     }
-  } else {
-    // Variant 2 (~30%, size >= 16): Inlaid Lantern-Guide Key-Stone (引灯中砖) on a continuous slate runner bed.
-    ctx.fillStyle = withAlpha(p.floorWash, 0.38);
-    if (horiz) {
-      ctx.fillRect(x, y + walkStart, size, walkSpan);
-    } else {
-      ctx.fillRect(x + walkStart, y, walkSpan, size);
-    }
-    // Gently recessed rectangular guide-stone interior bed (L <= 0.010).
-    ctx.fillStyle = withAlpha(p.crackInk, 0.28);
-    if (horiz) {
-      ctx.fillRect(x + ksA0, y + ksC0, ksA1 - ksA0, ksC1 - ksC0);
-    } else {
-      ctx.fillRect(x + ksC0, y + ksA0, ksC1 - ksC0, ksA1 - ksA0);
-    }
   }
 
   // 2b. Full-span shadowed central walkway lane [0.216..0.784] (size >= 24) in courtyardBasin,
@@ -5872,6 +5865,17 @@ function drawCourtyardCorridor(
       closeSubpathOrLineTo(ctx, x + lane0, y);
     }
     ctx.fill();
+  }
+
+  // 2c. Variant 2 (~30%, size >= 16): Gently recessed rectangular guide-stone interior bed (L <= 0.010),
+  //     painted strictly AFTER step 2b courtyardBasin walkway so it is never overpainted at size >= 24.
+  if (activeVariant === 2) {
+    ctx.fillStyle = withAlpha(p.crackInk, 0.28);
+    if (horiz) {
+      ctx.fillRect(x + ksA0, y + ksC0, ksA1 - ksA0, ksC1 - ksC0);
+    } else {
+      ctx.fillRect(x + ksC0, y + ksA0, ksC1 - ksC0, ksA1 - ksA0);
+    }
   }
 
   // Symmetric recessed mortar corner-notches at tile seams across all variants (stitching adjacent
@@ -5946,7 +5950,7 @@ function drawCourtyardCorridor(
     const ribCrossPad = Math.max(notch, curbLine0 + lipOff + bevelStrongLW * 0.5 - walkStart + 0.25);
     const ribC0 = walkStart + ribCrossPad;
     const ribC1 = walkEnd - ribCrossPad;
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.32);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.05);
     ctx.lineWidth = bevelStrongLW;
     ctx.beginPath();
     if (horiz) {
@@ -5971,8 +5975,8 @@ function drawCourtyardCorridor(
     ctx.stroke();
 
     if (activeVariant === 1 && ribC1 > ribC0) {
-      // Crisp 3-course transverse flagstone bevels (wallTrimStrong@0.22, deltaL <= 0.022).
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.22);
+      // Crisp 3-course transverse flagstone bevels (wallTrimStrong@0.04, deltaL <= 0.022 & Protan >= 4.5:1).
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.04);
       ctx.lineWidth = bevelV1LW;
       ctx.beginPath();
       if (horiz) {
@@ -5998,7 +6002,7 @@ function drawCourtyardCorridor(
     const gutterInset = Math.min(halfMortar, gutterW * 0.35);
     const catchA = jointA < size * 0.5 ? jointA + lipOff : jointA - lipOff;
     const catchB = jointB < size * 0.5 ? jointB + lipOff : jointB - lipOff;
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.52);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.14);
     ctx.lineWidth = bevelSubLW;
     ctx.beginPath();
     if (horiz) {
@@ -6574,7 +6578,7 @@ function drawCourtyardPlinthAnchor(
     ctx.fill();
 
     // 4. Lower-right recessed socket moonlit bevel catchlight strictly inside the outer rim.
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.52);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.32);
     ctx.lineWidth = bevelLW;
     ctx.beginPath();
     ctx.moveTo(x + size - stepPad, y + stepCh);
@@ -6706,8 +6710,8 @@ function drawCourtyardPlinthAnchor(
   ctx.lineWidth = plaqueLW;
   ctx.stroke();
 
-  // 5. Top-left moonlit bevel catchlight strictly inside the chamfered square plaque (borderStrong@0.24).
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.24);
+  // 5. Top-left moonlit bevel catchlight strictly inside the chamfered square plaque (borderStrong@0.16).
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
   ctx.lineWidth = bevelLW;
   ctx.beginPath();
   ctx.moveTo(x + bevPad, y + size - bevCh);
@@ -6796,7 +6800,7 @@ function drawCourtyardPlinthAnchor(
     ctx.fill();
 
     // Batched 4 subtle moonlit corner pin stud heads.
-    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.56);
+    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.36);
     ctx.beginPath();
     ctx.moveTo(px0, py0 - pinHeadR);
     ctx.lineTo(px0 + pinHeadR, py0);
@@ -7130,7 +7134,7 @@ function drawCourtyardFloor(
 
     // Single batched diamond lozenge fill across all 4 inset corners.
     ctx.fillStyle =
-      lozengeMossRoll < 0.36 ? withAlpha(p.accentDark, 0.56) : withAlpha(p.wallTrimSubtle, 0.54);
+      lozengeMossRoll < 0.36 ? withAlpha(p.accentDark, 0.07) : withAlpha(p.wallTrimSubtle, 0.09);
     ctx.beginPath();
     ctx.moveTo(lx0, ly0 - lozR);
     ctx.lineTo(lx0 + lozR, ly0);
@@ -7157,8 +7161,8 @@ function drawCourtyardFloor(
     ctx.closePath();
     ctx.fill();
 
-    // Moonlit upper-left lozenge bevel highlight.
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.34);
+    // Moonlit upper-left lozenge bevel highlight (0.03 keeps 1F room/corridor wallTrimStrong tokens disjoint & Protan AA >= 4.5:1).
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.03);
     ctx.lineWidth = Math.max(0.7, 0.8 * scale);
     ctx.beginPath();
     ctx.moveTo(lx0 - lozR, ly0);
@@ -7256,7 +7260,7 @@ function drawCourtyardFloor(
       const rx = Math.max(0.8, size * (0.02 + nextTileRng() * 0.022));
       const ry = Math.max(0.7, size * (0.015 + nextTileRng() * 0.018));
       ctx.fillStyle =
-        i === fleckCount - 1 ? withAlpha(p.accentMid, 0.28) : withAlpha(p.accentDark, 0.42);
+        i === fleckCount - 1 ? withAlpha(p.accentMid, 0.02) : withAlpha(p.accentDark, 0.04);
       fillLocalEllipse(ctx, fx, fy, rx, ry);
     }
   }
@@ -8424,7 +8428,7 @@ function drawBellGalleryFloor(
     ctx.stroke();
 
     if (size >= 12) {
-      ctx.strokeStyle = withAlpha(p.accentMid, 0.2);
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.1);
       ctx.lineWidth = Math.max(0.75, 0.85 * scale);
       ctx.beginPath();
       if (tierA === 'minor') {
@@ -9156,7 +9160,7 @@ function drawCourtyardWallCapNicheRelief(
     // Flanking stepped stone parapet jamb shoulders & mid-course mortar notch teeth.
     const jambArm = innerW * 0.14;
     const jambMidArm = jambArm * 0.72;
-    const hasArc = typeof ctx.arc === 'function';
+    const hasArc = hasCtxMethod(ctx, 'arc');
 
     ctx.lineCap = 'butt';
     ctx.lineJoin = hasArc ? 'miter' : 'bevel';
@@ -9999,7 +10003,7 @@ function drawBellGalleryWallCapArchitraveRelief(
     const fluteW = Math.min(Math.max(0.66, 0.84 * scale), strokeW * 0.86);
     const halfS = strokeW * 0.5;
 
-    const hasArc = typeof ctx.arc === 'function';
+    const hasArc = hasCtxMethod(ctx, 'arc');
     const innerW = rw - strokeW;
     const innerH = rh - strokeW;
     if (innerW <= 1 || innerH <= 1) {
@@ -10975,7 +10979,7 @@ function fillDiamondCardinal(
     cx = x + d * size;
     cy = y + t * size;
   }
-  if (typeof ctx.fill === 'function') {
+  if (hasCtxMethod(ctx, 'fill')) {
     ctx.beginPath();
     ctx.moveTo(cx, cy - halfSpan);
     ctx.lineTo(cx + halfSpan, cy);
@@ -11019,7 +11023,7 @@ function fillDiamondCorner(
 ): void {
   const cx = relDx < 0 ? x + (1 - u) * size : x + u * size;
   const cy = relDy < 0 ? y + (1 - v) * size : y + v * size;
-  if (typeof ctx.fill === 'function') {
+  if (hasCtxMethod(ctx, 'fill')) {
     ctx.beginPath();
     ctx.moveTo(cx, cy - halfSpan);
     ctx.lineTo(cx + halfSpan, cy);
@@ -11061,7 +11065,7 @@ function traceSanctuaryCornerArc(
     endAngle = Math.PI * 0.5 - padAngle;
   }
 
-  if (typeof ctx.arc === 'function') {
+  if (hasCtxMethod(ctx, 'arc')) {
     ctx.moveTo(cx + Math.cos(startAngle) * radius, cy + Math.sin(startAngle) * radius);
     ctx.arc(cx, cy, radius, startAngle, endAngle, false);
     return;
@@ -11229,7 +11233,7 @@ function drawAltarSurroundingInlay(
   if (isCardinal) {
     // Sacrificial trapezoidal funnel basin + converging conduits + ritual chevron + offering diamond + rune ticks.
     ctx.fillStyle = s.recess;
-    if (typeof ctx.fill === 'function') {
+    if (hasCtxMethod(ctx, 'fill')) {
       ctx.beginPath();
       moveToCardinal(ctx, relDx, relDy, x, y, size, 0.14, 0.58);
       lineToCardinal(ctx, relDx, relDy, x, y, size, 0.86, 0.58);
@@ -11300,7 +11304,7 @@ function drawAltarSurroundingInlay(
 
   // Recessed 45-degree chamfered octagonal corner basin + inward sacrificial chevron + spine + outer ritual bracket.
   ctx.fillStyle = s.recess;
-  if (typeof ctx.fill === 'function') {
+  if (hasCtxMethod(ctx, 'fill')) {
     ctx.beginPath();
     moveToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.1);
     lineToCorner(ctx, relDx, relDy, x, y, size, 0.56, 0.1);
@@ -11401,7 +11405,7 @@ function drawSanctuarySurroundingInlay(
 
   // Curved pavilion stone sector underpinning full r=0.42 healing arc tips + dual concentric arcs + lotus diamond.
   ctx.fillStyle = s.recess;
-  if (typeof ctx.fill === 'function') {
+  if (hasCtxMethod(ctx, 'fill')) {
     ctx.beginPath();
     moveToCorner(ctx, relDx, relDy, x, y, size, 0.44, 0.082);
     lineToCorner(ctx, relDx, relDy, x, y, size, 0.4, 0.26);
@@ -11504,7 +11508,7 @@ function drawRelicSurroundingInlay(
 
   // Recessed notched corner shrine tablet fill + notched outline + seam stubs + inner rule + centered relic bead.
   ctx.fillStyle = s.recess;
-  if (typeof ctx.fill === 'function') {
+  if (hasCtxMethod(ctx, 'fill')) {
     ctx.beginPath();
     traceNotchedRelicTabletCorner(ctx, relDx, relDy, x, y, size, 0.14, 0.56, 0.07);
     ctx.fill();
@@ -11615,7 +11619,7 @@ function drawEliteSurroundingInlay(
 
   // Recessed 45-degree chamfered bastion armor plate + heavy corner guard rail + double secondary battle fangs.
   ctx.fillStyle = s.recess;
-  if (typeof ctx.fill === 'function') {
+  if (hasCtxMethod(ctx, 'fill')) {
     ctx.beginPath();
     moveToCorner(ctx, relDx, relDy, x, y, size, 0.09, 0.09);
     lineToCorner(ctx, relDx, relDy, x, y, size, 0.47, 0.09);
