@@ -444,6 +444,36 @@ const PHASE_SEED_SEAL_COURT_PLINTH = hashVisualSeed(PHASE_SEED_SEAL_COURT_PLINTH
 const SEAL_COURT_EMBER_PHASE_OFFSETS: readonly number[] = Object.freeze([0.12, 0.62]);
 const SEAL_COURT_EMBER_LANE_X_FRAC: readonly number[] = Object.freeze([-0.28, 0.28]);
 
+/** Valid HTML Canvas2D composite ops hoisted above `tryIncrementalStaticPatch` for zero-alloc O(1) lookup ([WORLD-AUD-64.4]). */
+const VALID_COMPOSITE_OPERATIONS: ReadonlySet<GlobalCompositeOperation> = new Set<GlobalCompositeOperation>([
+  'source-over',
+  'source-in',
+  'source-out',
+  'source-atop',
+  'destination-over',
+  'destination-in',
+  'destination-out',
+  'destination-atop',
+  'lighter',
+  'copy',
+  'xor',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+]);
+
 const STELE_MIST_PERIOD_SEC = 5.4;
 const STELE_MIST_WISPS_PER_EMITTER = 2;
 /**
@@ -15256,6 +15286,26 @@ function writeSafeGlobalAlpha(ctx: CanvasRenderingContext2D, rawAlpha: number): 
   }
 }
 
+function readSafeCompositeOperation(ctx: CanvasRenderingContext2D): GlobalCompositeOperation {
+  try {
+    const op = ctx.globalCompositeOperation;
+    return typeof op === 'string' && VALID_COMPOSITE_OPERATIONS.has(op) ? op : 'source-over';
+  } catch {
+    return 'source-over';
+  }
+}
+
+function writeSafeCompositeOperation(
+  ctx: CanvasRenderingContext2D,
+  op: GlobalCompositeOperation,
+): void {
+  try {
+    ctx.globalCompositeOperation = op;
+  } catch {
+    // Degrade cleanly on minimal/strict canvas mocks with read-only or throwing composite op.
+  }
+}
+
 export function drawSteleBrazierBeacon(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -28633,7 +28683,7 @@ function drawLightPoolsForClip(
       return;
     }
 
-    const prevCompositeOp = ctx.globalCompositeOperation;
+    const prevCompositeOp = readSafeCompositeOperation(ctx);
     ctx.save();
     try {
       if (canClip) {
@@ -28648,7 +28698,7 @@ function drawLightPoolsForClip(
         }
         ctx.clip();
       }
-      ctx.globalCompositeOperation = 'lighter';
+      writeSafeCompositeOperation(ctx, 'lighter');
 
       for (let i = 0; i < activeLanternCells.length; i += 1) {
         let lx = Number.NaN;
@@ -28772,9 +28822,11 @@ function drawLightPoolsForClip(
         }
       }
     } finally {
-      ctx.globalCompositeOperation =
-        typeof prevCompositeOp === 'string' ? prevCompositeOp : 'source-over';
-      ctx.restore();
+      try {
+        writeSafeCompositeOperation(ctx, prevCompositeOp);
+      } finally {
+        ctx.restore();
+      }
     }
   } finally {
     SCRATCH_BEACON_CLIP_CELLS.length = 0;
