@@ -166,6 +166,8 @@ export interface UiLayoutOverflowSample {
     | 'battle_popover_overflow'
     | 'modal_card_overflow'
     | 'codex_grid_overflow_cue_missing'
+    | 'codex_sections_overflow'
+    | 'condition_pill_overflow'
     | 'whisper_bar_modal_bleed'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
@@ -182,9 +184,12 @@ export interface UiLayoutOverflowSample {
  *
  * `synergy_pill_clipped` (horizontal scroll via `overflow-x: auto` is intentional as long as
  * `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught separately by
- * `synergy_overflow_cue_missing`) and `coach_relic_flush_contact` (sub-2px gap warning without
- * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`) are
- * informational. `pact_popover_overflow_uncued` (`[R135-Play-1]`) was promoted to a hard violation
+ * `synergy_overflow_cue_missing`), `coach_relic_flush_contact` (sub-2px gap warning without
+ * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`),
+ * `condition_pill_overflow` (`@mon-core [R156-Play-1]` `.nc-condition-pill` horizontal overflow
+ * diagnostic), and `codex_sections_overflow` (`@mon-core [R154-Play-1]`/`.nc-codex-sections`
+ * horizontal overflow diagnostic) are informational until their upstream UI fixes land.
+ * `pact_popover_overflow_uncued` (`[R135-Play-1]`) was promoted to a hard violation
  * after `@mon-ui R69-B8O` (`ac07d0f6`) closed `[R135-Play-1]`, and `whisper_bar_line_clamp_sliver`
  * (`[QA-Vis-WhisperLineClampSliver][P2]`) was promoted to a hard violation in `R58` after
  * `@mon-ui R69-B9B` (`5ae1d429`) closed the 3rd-line sliver (`R110-vis` `1 -> 0`, `Visual QA R110`
@@ -194,6 +199,8 @@ export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']
   switch (kind) {
     case 'synergy_pill_clipped':
     case 'coach_relic_flush_contact':
+    case 'condition_pill_overflow':
+    case 'codex_sections_overflow':
       return false;
     case 'whisper_bar_line_clamp_sliver':
     case 'whisper_overflow':
@@ -2691,6 +2698,30 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     );
     if (topbarVisible && topbarEl) {
       checkOverflowEl('topbar_overflow', '.nc-topbar', topbarEl, 'x', topbarEl.textContent);
+    }
+    // [R61] Informational horizontal overflow diagnostics tracking @mon-core [R156-Play-1] / [R154-Play-1]
+    // (runs ONLY inside readUiLayoutOverflows, NEVER in readDom(false) — zero forced reflow on Clean 60Hz).
+    const condPillEl = document.querySelector('.nc-binding-bar .nc-condition-pill');
+    if (condPillEl) {
+      checkOverflowEl(
+        'condition_pill_overflow',
+        '.nc-condition-pill',
+        condPillEl,
+        'x',
+        condPillEl.textContent,
+        false,
+      );
+    }
+    const codexSectionsEl = document.querySelector('.nc-codex-modal .nc-codex-sections');
+    if (codexSectionsEl) {
+      checkOverflowEl(
+        'codex_sections_overflow',
+        '.nc-codex-sections',
+        codexSectionsEl,
+        'x',
+        codexSectionsEl.textContent,
+        false,
+      );
     }
     return uiLayoutOverflows;
   };
