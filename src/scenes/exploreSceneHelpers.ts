@@ -7689,27 +7689,43 @@ export function findResolvedEliteTrialChoiceEvent(
 
 /**
  * Records a declined Elite Trial key into a bounded Set (`<= MAX_DECLINED_ELITE_TRIALS_TRACKED`).
+ * Fails closed silently on revoked-Proxy Sets, non-Set values, or throwing Set operations, and
+ * evicts oldest entries (including malformed non-string heads) so size never exceeds the cap.
  */
 export function recordDeclinedEliteTrialKey(
   declinedKeys: Set<string> | null | undefined,
   key: string | null | undefined,
 ): void {
-  if (!(declinedKeys instanceof Set) || typeof key !== 'string' || key.length === 0) {
+  if (typeof key !== 'string' || key.length === 0) {
     return;
   }
-  if (declinedKeys.has(key)) {
-    declinedKeys.delete(key);
-    declinedKeys.add(key);
-    return;
-  }
-  while (declinedKeys.size >= MAX_DECLINED_ELITE_TRIALS_TRACKED) {
-    const oldest = declinedKeys.values().next().value;
-    if (typeof oldest !== 'string') {
-      break;
+  try {
+    if (!(declinedKeys instanceof Set)) {
+      return;
     }
-    declinedKeys.delete(oldest);
+    if (declinedKeys.has(key)) {
+      declinedKeys.delete(key);
+    }
+    let guard = 0;
+    while (declinedKeys.size >= MAX_DECLINED_ELITE_TRIALS_TRACKED && guard < 1024) {
+      guard += 1;
+      const oldest = declinedKeys.values().next();
+      if (oldest.done) {
+        break;
+      }
+      const prevSize = declinedKeys.size;
+      declinedKeys.delete(oldest.value);
+      if (declinedKeys.size >= prevSize) {
+        break;
+      }
+    }
+    if (declinedKeys.size >= MAX_DECLINED_ELITE_TRIALS_TRACKED) {
+      return;
+    }
+    declinedKeys.add(key);
+  } catch {
+    return;
   }
-  declinedKeys.add(key);
 }
 
 /**
@@ -7774,8 +7790,44 @@ export function hasBlockingHigherPriorityExploreOffer(
 }
 
 /**
- * Filters `elite_trial_entered` out of a suppressed move step's events while preserving
- * `moved`, `encounter_moved`, floor-theme bursts, and damage/faint signals.
+ * Returns `true` when `rawEvents` contains a genuine `elite_trial_entered` event
+ * (optionally matching `expectedTrialId`), failing closed on null/malformed/revoked inputs.
+ */
+export function hasEnteredEliteTrialEvent(
+  rawEvents: readonly SimEvent[] | null | undefined,
+  expectedTrialId?: unknown,
+): boolean {
+  const events = readSafeBoundedArray(rawEvents);
+  if (events === null) {
+    return false;
+  }
+  const targetId =
+    typeof expectedTrialId === 'string' && expectedTrialId.trim().length > 0
+      ? expectedTrialId.trim()
+      : null;
+  const scanCount = getSafeBoundedScanCount(events, MAX_ELITE_TRIAL_EVENTS_SCAN);
+  for (let i = 0; i < scanCount; i += 1) {
+    const ev = readOwnArrayElementSafe(events, i);
+    if (!isSafeNonArrayObject(ev)) {
+      continue;
+    }
+    if (readSafeSceneProp(ev, 'type') !== 'elite_trial_entered') {
+      continue;
+    }
+    if (targetId === null) {
+      return true;
+    }
+    if (readSafeTrimmedNonEmptyString(ev, 'eliteTrialId') === targetId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Filters `elite_trial_entered` (and malformed entries with throwing/non-string `type`) out of
+ * a suppressed move step's events while preserving `moved`, `encounter_moved`, floor-theme bursts,
+ * and damage/faint signals.
  */
 export function filterSuppressedEliteTrialMoveEvents(
   rawEvents: readonly SimEvent[] | null | undefined,
@@ -7791,7 +7843,8 @@ export function filterSuppressedEliteTrialMoveEvents(
     if (!isSafeNonArrayObject(ev)) {
       continue;
     }
-    if (readSafeSceneProp(ev, 'type') === 'elite_trial_entered') {
+    const evType = readSafeSceneProp(ev, 'type');
+    if (typeof evType !== 'string' || evType.length === 0 || evType === 'elite_trial_entered') {
       continue;
     }
     filtered.push(ev as unknown as SimEvent);

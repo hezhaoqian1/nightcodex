@@ -295,6 +295,7 @@ import {
   getFiniteGlobalAlpha,
   hasActiveBattleOutroState,
   hasBlockingHigherPriorityExploreOffer,
+  hasEnteredEliteTrialEvent,
   hasNewRelicsSafe,
   hasUrgentExploreMoveEvent,
   hashExploreHoverSteps,
@@ -13464,7 +13465,9 @@ export class ExploreScene extends Phaser.Scene {
 
     const prevActiveBattleActorUid = this.getActiveLivingBattleActorUid(prevState);
     const prevPendingEliteTrialKey =
-      input.type === 'choose_elite_trial' ? resolvePendingEliteTrialDeclineKey(prevState) : null;
+      input.type === 'choose_elite_trial' || input.type === 'move'
+        ? resolvePendingEliteTrialDeclineKey(prevState)
+        : null;
     const steppedState = step(prevState, input, CONTENT_PACK);
     let nextState = steppedState;
     let presentationState = steppedState;
@@ -13486,6 +13489,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     } else if (
       input.type === 'move' &&
+      prevPendingEliteTrialKey === null &&
       declinedSet instanceof Set &&
       declinedSet.size > 0
     ) {
@@ -13493,7 +13497,8 @@ export class ExploreScene extends Phaser.Scene {
       if (
         pendingKey !== null &&
         declinedSet.has(pendingKey) &&
-        !hasBlockingHigherPriorityExploreOffer(steppedState)
+        !hasBlockingHigherPriorityExploreOffer(steppedState) &&
+        hasEnteredEliteTrialEvent(steppedState.lastEvents, steppedState.pendingEliteTrialId)
       ) {
         const autoLeft = step(
           steppedState,

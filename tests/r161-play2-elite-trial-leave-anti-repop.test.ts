@@ -34,6 +34,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
 import {
   loadRunSave,
   saveRunState,
@@ -46,6 +47,7 @@ import {
   findResolvedEliteTrialChoiceEvent,
   formatSuppressedEliteTrialWalkWhisper,
   hasBlockingHigherPriorityExploreOffer,
+  hasEnteredEliteTrialEvent,
   hasUrgentExploreMoveEvent,
   recordDeclinedEliteTrialKey,
   resolveEliteTrialDeclineKeyAtPos,
@@ -811,6 +813,159 @@ describe('[R161-Play-2] Elite Trial [2] 暂离 anti-repop UX & intentional re-op
     expect(scene.suppressedEliteTrialWalkWhisper).toBeNull();
   });
 
+  it('[R2-P1] dispatch(move) while a previously declined Elite Trial is intentionally re-opened leaves modal & pendingEliteTrialId open without auto-leaving or false whisper', () => {
+    const storage = createMemoryStorage();
+    activeEnv = installBrowserEnv('?new=1&seed=16105', storage);
+
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR161Access;
+    activeScene = scene;
+    scene.create();
+
+    const { state, trial } = buildControlledCorridorRun(16105);
+    scene.runState = state;
+    scene.refreshViewModel();
+
+    const playTrialSfxSpy = vi.fn();
+    const playCueSpy = vi.fn();
+    scene.audio = {
+      playCue: playCueSpy,
+      playEliteTrialSfx: playTrialSfxSpy,
+    };
+
+    // 1. Step onto trial (5, 3) -> opens -> [2] 暂离 -> declined key recorded
+    scene.dispatch({ type: 'move', dir: 'right' });
+    expect(scene.runState!.pendingEliteTrialId).toBe(trial.id);
+    expect(scene.eliteTrialModal?.isOpen()).toBe(true);
+    scene.handleEliteTrialChoice('leave');
+    expect(scene.runState!.pendingEliteTrialId).toBeUndefined();
+    expect(scene.eliteTrialModal?.isOpen()).toBe(false);
+    expect(scene.declinedEliteTrialKeys.size).toBe(1);
+
+    // 2. Intentionally re-open via [E] / interact while standing on the altar
+    scene.dispatch({ type: 'interact' });
+    expect(scene.runState!.pendingEliteTrialId).toBe(trial.id);
+    expect(scene.eliteTrialModal?.isOpen()).toBe(true);
+    playTrialSfxSpy.mockClear();
+    playCueSpy.mockClear();
+
+    // 3. Dispatch { type: 'move', dir: 'left' } while intentionally re-opened modal is active
+    // Sim emits action_ignored(pending_elite_trial_choice); scene MUST NOT auto-leave or close modal!
+    scene.dispatch({ type: 'move', dir: 'left' });
+    expect(scene.runState!.dungeon.playerPos).toEqual(trial.pos);
+    expect(scene.runState!.pendingEliteTrialId).toBe(trial.id);
+    expect(scene.eliteTrialModal?.isOpen()).toBe(true);
+    expect(scene.suppressedEliteTrialWalkWhisper).toBeNull();
+    expect(scene.currentVm?.latestEventLine ?? '').not.toContain('已暂离精锐试炼坛');
+    expect(scene.runState!.lastEvents).toEqual([
+      {
+        type: 'action_ignored',
+        inputType: 'move',
+        reason: 'pending_elite_trial_choice',
+      },
+    ]);
+    expect(playTrialSfxSpy).not.toHaveBeenCalled();
+
+    // 4. Subsequent explicit [1] accept still launches the trial battle cleanly
+    scene.handleEliteTrialChoice('accept');
+    expect(scene.runState!.phase).toBe('battle');
+    expect(scene.eliteTrialModal?.isOpen()).toBe(false);
+  });
+
+  it('[R2-P2] recordDeclinedEliteTrialKey handles revoked-Proxy Set and evicts non-string head entries to stay <= MAX_DECLINED_ELITE_TRIALS_TRACKED', () => {
+    // 1. Revoked Proxy Set must not throw
+    const revSet = Proxy.revocable(new Set<string>(), {});
+    revSet.revoke();
+    expect(() => recordDeclinedEliteTrialKey(revSet.proxy, 'trial_revoked')).not.toThrow();
+
+    // 2. Pre-seeded non-string heads (null, undefined, number, object, Symbol) must be evicted properly
+    const mixedSet = new Set<unknown>();
+    mixedSet.add(null);
+    mixedSet.add(undefined);
+    mixedSet.add(42);
+    mixedSet.add({ fake: true });
+    mixedSet.add(Symbol('bad'));
+    for (let i = 0; i < MAX_DECLINED_ELITE_TRIALS_TRACKED; i += 1) {
+      mixedSet.add(`existing_${i}`);
+    }
+    expect(mixedSet.size).toBe(MAX_DECLINED_ELITE_TRIALS_TRACKED + 5);
+
+    recordDeclinedEliteTrialKey(mixedSet as unknown as Set<string>, 'fresh_key');
+    expect(mixedSet.size).toBe(MAX_DECLINED_ELITE_TRIALS_TRACKED);
+    expect(mixedSet.has(null)).toBe(false);
+    expect(mixedSet.has(undefined)).toBe(false);
+    expect(mixedSet.has(42)).toBe(false);
+    expect(mixedSet.has('fresh_key')).toBe(true);
+
+    // Adding more keys continues evicting cleanly without exceeding cap
+    for (let i = 0; i < 10; i += 1) {
+      recordDeclinedEliteTrialKey(mixedSet as unknown as Set<string>, `extra_${i}`);
+      expect(mixedSet.size).toBeLessThanOrEqual(MAX_DECLINED_ELITE_TRIALS_TRACKED);
+    }
+  });
+
+  it('[R2-P2] filterSuppressedEliteTrialMoveEvents drops entries with throwing type getters or non-string/Symbol type', () => {
+    const throwingTypeEv = Object.defineProperty({}, 'type', {
+      enumerable: true,
+      get() {
+        throw new Error('boom type getter');
+      },
+    });
+    const symbolTypeEv = { type: Symbol('fake_event') };
+    const numberTypeEv = { type: 123 };
+    const nullTypeEv = { type: null };
+    const validMoved: SimEvent = {
+      type: 'moved',
+      dir: 'right',
+      from: { x: 4, y: 3 },
+      to: { x: 5, y: 3 },
+      floor: 1,
+    };
+    const enteredEv: SimEvent = {
+      type: 'elite_trial_entered',
+      eliteTrialId: 'elite_trial_f1_0',
+      kind: 'ember_crucible',
+      rewardKind: 'rare_relic',
+      pos: { x: 5, y: 3 },
+    };
+
+    const filtered = filterSuppressedEliteTrialMoveEvents([
+      throwingTypeEv,
+      symbolTypeEv,
+      numberTypeEv,
+      nullTypeEv,
+      enteredEv,
+      validMoved,
+    ] as unknown as readonly SimEvent[]);
+
+    expect(filtered).toEqual([validMoved]);
+
+    // hasEnteredEliteTrialEvent: genuine entered matches, action_ignored / mismatch / throwing / revoked / sparse fail closed
+    expect(hasEnteredEliteTrialEvent([validMoved, enteredEv], 'elite_trial_f1_0')).toBe(true);
+    expect(hasEnteredEliteTrialEvent([validMoved, enteredEv], 'other_trial')).toBe(false);
+    expect(
+      hasEnteredEliteTrialEvent(
+        [{ type: 'action_ignored', inputType: 'move', reason: 'pending_elite_trial_choice' }],
+        'elite_trial_f1_0',
+      ),
+    ).toBe(false);
+    expect(
+      hasEnteredEliteTrialEvent(
+        [throwingTypeEv, symbolTypeEv] as unknown as readonly SimEvent[],
+        'elite_trial_f1_0',
+      ),
+    ).toBe(false);
+    const revEvents = Proxy.revocable([enteredEv], {});
+    revEvents.revoke();
+    expect(hasEnteredEliteTrialEvent(revEvents.proxy, 'elite_trial_f1_0')).toBe(false);
+    const sparseCheck = new Array<SimEvent>(5_000_000);
+    sparseCheck[0] = validMoved;
+    const t0 = performance.now();
+    expect(hasEnteredEliteTrialEvent(sparseCheck, 'elite_trial_f1_0')).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(50);
+  });
+
   it('hardens all pure anti-repop helpers against null, revoked Proxies, sparse 5M arrays (<50ms), higher-priority offers, and bounded Set cap', () => {
     // 1. Bounded Set cap (<= MAX_DECLINED_ELITE_TRIALS_TRACKED = 32)
     const keys = new Set<string>();
@@ -942,6 +1097,13 @@ describe('[R161-Play-2] Elite Trial [2] 暂离 anti-repop UX & intentional re-op
       path.resolve(process.cwd(), 'src/scenes/exploreSceneHelpers.ts'),
       'utf8',
     );
+    const testSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'tests/r161-play2-elite-trial-leave-anti-repop.test.ts'),
+      'utf8',
+    );
+
+    // Protected anchor 0: DEFAULT_MAX_FLOORS
+    expect(sceneSrc).toContain('const DEFAULT_MAX_FLOORS = 5;');
 
     // Protected anchor 1: dispatch -> boundOutroUnitIds.clear() <= 470
     const dispatchIdx = sceneSrc.indexOf('private dispatch(');
@@ -960,20 +1122,23 @@ describe('[R161-Play-2] Elite Trial [2] 暂离 anti-repop UX & intentional re-op
     expect(shrineOpenIdx).toBeGreaterThan(flushIdx);
     expect(shrineOpenIdx - flushIdx).toBeLessThanOrEqual(700);
 
+    // Protected anchor 3: restart/descended -> railSpriteCache.clear() <= 1400
+    const restartDescendIdx = sceneSrc.indexOf("if (input.type === 'restart' || descended)");
+    const railClearIdx = sceneSrc.indexOf('this.railSpriteCache.clear();', restartDescendIdx);
+    expect(restartDescendIdx).toBeGreaterThan(-1);
+    expect(railClearIdx).toBeGreaterThan(restartDescendIdx);
+    expect(railClearIdx - restartDescendIdx).toBeLessThanOrEqual(1400);
+
     for (const [label, src] of [
       ['ExploreScene.ts', sceneSrc],
       ['exploreSceneHelpers.ts', helpersSrc],
+      ['r161-play2-elite-trial-leave-anti-repop.test.ts', testSrc],
     ] as const) {
       expect(src.includes('\u2605'), `${label} must not contain literal star glyph`).toBe(false);
       expect(src, `${label} must not deep-import ../sim/*`).not.toMatch(
         /from\s+['"]\.\.\/sim\/(?!index['"])/,
       );
-      for (const forbidden of ['pokemon', 'poké', 'pikachu', 'palworld', 'digimon']) {
-        expect(
-          src.toLowerCase().includes(forbidden),
-          `${label} must not contain forbidden term ${forbidden}`,
-        ).toBe(false);
-      }
+      expect(findForbiddenTerm(src), `${label} must pass findForbiddenTerm`).toBeNull();
     }
   });
 });
