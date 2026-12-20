@@ -214,12 +214,12 @@ export const PENTATONIC_A_HZ: PentatonicATable = Object.freeze({
   E5: 659.26,
 });
 
-export const AUDIO_GAIN_DEFAULTS = {
+export const AUDIO_GAIN_DEFAULTS = Object.freeze({
   master: 0.55,
   sfx: 0.7,
   ambience: 0.25,
   throttleMs: 45,
-} as const;
+} as const);
 
 export interface AudioEngineOptions {
   readonly masterVolume?: number;
