@@ -4140,6 +4140,8 @@ function assertValidBudgetCeiling(value: unknown, label: string): number {
   return value;
 }
 
+const MAX_BUDGET_CHUNK_ENTRIES = 10_000;
+
 export function snapshotAndValidateReleaseBudgetConfig(budgets: unknown): ReleaseBudgetConfig {
   if (budgets === DEFAULT_RELEASE_BUDGETS) {
     return DEFAULT_RELEASE_BUDGETS;
@@ -4148,42 +4150,51 @@ export function snapshotAndValidateReleaseBudgetConfig(budgets: unknown): Releas
     throw new Error('Invalid budget ceiling config: budgets must be a plain object.');
   }
   const maxTotalJsRawBytes = assertValidBudgetCeiling(
-    budgets['maxTotalJsRawBytes'],
+    safeReadProp(budgets, 'maxTotalJsRawBytes', 'budget ceiling config.maxTotalJsRawBytes'),
     'maxTotalJsRawBytes',
   );
   const maxTotalJsGzipBytes = assertValidBudgetCeiling(
-    budgets['maxTotalJsGzipBytes'],
+    safeReadProp(budgets, 'maxTotalJsGzipBytes', 'budget ceiling config.maxTotalJsGzipBytes'),
     'maxTotalJsGzipBytes',
   );
   const maxTotalCssRawBytes = assertValidBudgetCeiling(
-    budgets['maxTotalCssRawBytes'],
+    safeReadProp(budgets, 'maxTotalCssRawBytes', 'budget ceiling config.maxTotalCssRawBytes'),
     'maxTotalCssRawBytes',
   );
   const maxTotalCssGzipBytes = assertValidBudgetCeiling(
-    budgets['maxTotalCssGzipBytes'],
+    safeReadProp(budgets, 'maxTotalCssGzipBytes', 'budget ceiling config.maxTotalCssGzipBytes'),
     'maxTotalCssGzipBytes',
   );
   const maxUnknownJsChunkRawBytes = assertValidBudgetCeiling(
-    budgets['maxUnknownJsChunkRawBytes'],
+    safeReadProp(
+      budgets,
+      'maxUnknownJsChunkRawBytes',
+      'budget ceiling config.maxUnknownJsChunkRawBytes',
+    ),
     'maxUnknownJsChunkRawBytes',
   );
   const maxUnknownJsChunkGzipBytes = assertValidBudgetCeiling(
-    budgets['maxUnknownJsChunkGzipBytes'],
+    safeReadProp(
+      budgets,
+      'maxUnknownJsChunkGzipBytes',
+      'budget ceiling config.maxUnknownJsChunkGzipBytes',
+    ),
     'maxUnknownJsChunkGzipBytes',
   );
 
-  const rawRequiredChunks = budgets['requiredChunks'];
-  if (!isSafeArray(rawRequiredChunks)) {
-    throw new Error('Invalid budget ceiling config: requiredChunks must be an array.');
-  }
+  const rawRequiredChunks = safeReadProp(
+    budgets,
+    'requiredChunks',
+    'budget ceiling config.requiredChunks',
+  );
+  const requiredChunkEntries = safeReadDenseArray(
+    rawRequiredChunks,
+    'budget ceiling config.requiredChunks',
+    MAX_BUDGET_CHUNK_ENTRIES,
+  );
   const requiredChunks: string[] = [];
-  for (let i = 0; i < rawRequiredChunks.length; i += 1) {
-    if (!(i in rawRequiredChunks)) {
-      throw new Error(
-        `Invalid budget ceiling config: requiredChunks[${i}] (sparse array hole is forbidden).`,
-      );
-    }
-    const name: unknown = rawRequiredChunks[i];
+  for (let i = 0; i < requiredChunkEntries.length; i += 1) {
+    const name: unknown = requiredChunkEntries[i];
     if (typeof name !== 'string' || name.trim().length === 0) {
       throw new Error(
         'Invalid budget ceiling config: requiredChunks entries must be non-empty strings.',
@@ -4192,28 +4203,53 @@ export function snapshotAndValidateReleaseBudgetConfig(budgets: unknown): Releas
     requiredChunks.push(name);
   }
 
-  const rawChunkBudgets = budgets['chunkBudgets'];
+  const rawChunkBudgets = safeReadProp(
+    budgets,
+    'chunkBudgets',
+    'chunk budget config.chunkBudgets',
+  );
   if (!isPlainObject(rawChunkBudgets)) {
     throw new Error('Invalid chunk budget config: chunkBudgets must be a plain object.');
+  }
+  let chunkNames: string[];
+  try {
+    chunkNames = Object.keys(rawChunkBudgets);
+  } catch (err: unknown) {
+    throw new Error(
+      `Invalid chunk budget config: failed enumerating chunkBudgets keys (${formatUnknownError(err)}).`,
+    );
+  }
+  if (chunkNames.length > MAX_BUDGET_CHUNK_ENTRIES) {
+    throw new Error(
+      `Invalid chunk budget config: chunkBudgets key count ${chunkNames.length} exceeds limit ${MAX_BUDGET_CHUNK_ENTRIES}.`,
+    );
   }
   const chunkBudgets: Record<string, ChunkSizeBudget> = Object.create(null) as Record<
     string,
     ChunkSizeBudget
   >;
-  for (const chunkName of Object.keys(rawChunkBudgets)) {
+  for (const chunkName of chunkNames) {
     if (chunkName.trim().length === 0) {
       throw new Error('Invalid chunk budget config: chunkBudgets keys must be non-empty strings.');
     }
-    const entry = rawChunkBudgets[chunkName];
+    const entry = safeReadProp(
+      rawChunkBudgets,
+      chunkName,
+      `chunk budget config.chunkBudgets.${chunkName}`,
+    );
     if (!isPlainObject(entry)) {
       throw new Error(`Invalid chunk budget for "${chunkName}": expected plain object.`);
     }
     const maxRawBytes = assertValidBudgetCeiling(
-      entry['maxRawBytes'],
+      safeReadProp(entry, 'maxRawBytes', `chunk budget config.chunkBudgets.${chunkName}.maxRawBytes`),
       `chunkBudgets.${chunkName}.maxRawBytes`,
     );
     const maxGzipBytes = assertValidBudgetCeiling(
-      entry['maxGzipBytes'],
+      safeReadProp(
+        entry,
+        'maxGzipBytes',
+        `chunk budget config.chunkBudgets.${chunkName}.maxGzipBytes`,
+      ),
       `chunkBudgets.${chunkName}.maxGzipBytes`,
     );
     chunkBudgets[chunkName] = { maxRawBytes, maxGzipBytes };

@@ -199,6 +199,19 @@ npm run inspect:release -- dist --max-budget-pct 95 --sort util
 npm run inspect:release -- .vite/release/handoff-v0.1.0 --require-full --require-smoke --require-screenshots --format markdown
 ```
 
+### 第 4.9 步（推荐）：模块级体积归因与导入链排查（`analyze:release`）
+
+当 `inspect:release --max-budget-pct` 触发水位预警或 `diff:release` 报告分块膨胀时，可直接运行零写盘 `npm run analyze:release` 定位具体热点模块、逻辑子树及最短静/动态导入链（不改动 `dist/`）：
+
+```bash
+# 查看全部分块与 Top 模块/子树归因并执行预算及 10 领域分块归属门禁
+npm run analyze:release -- --fail-on-budget --fail-on-unassigned
+
+# 聚焦单个分块或追踪某模块的最短入口导入链并输出 GFM Markdown
+npm run analyze:release -- --chunk sim-core --top 15
+npm run analyze:release -- --why phaser-core --format markdown
+```
+
 ### 第 5 步：静态托管部署与缓存策略
 
 将校验通过的 `.tar.gz` 解压至任意静态站点根路径（`/`）或版本化子路径（如 `/nightcodex/v0.1.0/`），并推荐立即使用只读 `inspect:release` 钉死期望构建摘要（`aggregateSha256`）复核线上静态目录完整性：

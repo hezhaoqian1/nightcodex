@@ -5013,4 +5013,59 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     }
     expect(regExpConstructions).toBe(0);
   });
+
+  it('Commit 23 R1 P1 #4: snapshotAndValidateReleaseBudgetConfig guards hostile Proxy budgets/chunkBudgets/requiredChunks', async () => {
+    const buildMod = await import('../tools/release/build');
+    const throwingGet = new Proxy(
+      {},
+      {
+        get() {
+          throw new TypeError('budget-get-boom');
+        },
+      },
+    );
+    const throwingOwnKeys = {
+      maxTotalJsRawBytes: 1000,
+      maxTotalJsGzipBytes: 1000,
+      maxTotalCssRawBytes: 1000,
+      maxTotalCssGzipBytes: 1000,
+      maxUnknownJsChunkRawBytes: 1000,
+      maxUnknownJsChunkGzipBytes: 1000,
+      requiredChunks: [],
+      chunkBudgets: new Proxy(
+        {},
+        {
+          ownKeys() {
+            throw new TypeError('budget-ownkeys-boom');
+          },
+        },
+      ),
+    };
+    const hugeRequiredChunks = {
+      maxTotalJsRawBytes: 1000,
+      maxTotalJsGzipBytes: 1000,
+      maxTotalCssRawBytes: 1000,
+      maxTotalCssGzipBytes: 1000,
+      maxUnknownJsChunkRawBytes: 1000,
+      maxUnknownJsChunkGzipBytes: 1000,
+      requiredChunks: new Proxy([], {
+        get(t, p) {
+          if (p === 'length') return 1_000_000_000;
+          return Reflect.get(t, p);
+        },
+      }),
+      chunkBudgets: {},
+    };
+    for (const hostile of [throwingGet, throwingOwnKeys, hugeRequiredChunks]) {
+      expect(() => {
+        try {
+          buildMod.snapshotAndValidateReleaseBudgetConfig(hostile);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid .*budget/i);
+    }
+  });
 });

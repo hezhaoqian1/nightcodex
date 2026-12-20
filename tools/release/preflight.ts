@@ -126,6 +126,7 @@ const FAST_TEST_FILES: readonly string[] = [
   'tests/release-bundle.test.ts',
   'tests/release-doctor.test.ts',
   'tests/release-inspect.test.ts',
+  'tests/release-analyze.test.ts',
   'tests/sim-core.test.ts',
 ];
 
