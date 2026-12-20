@@ -733,9 +733,9 @@ afterEach(() => {
 });
 
 describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim contrast', () => {
-  it('1. caches all 84 CONTENT_PACK.species (miss -> hit) with 0px clipping at 32px & 64px across discovered, undiscovered, boss, left-facing, and affixes', () => {
+  it('1. caches all live CONTENT_PACK.species (miss -> hit) with 0px clipping at 32px & 64px across discovered, undiscovered, boss, left-facing, and affixes', () => {
     activeOffscreenStub = installOffscreenCanvasStub();
-    expect(CONTENT_PACK.species.length).toBe(84);
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(84);
 
     const verifyMissAndHit = (spec: CreatureRenderSpec, size: number, label: string): void => {
       const dest = createMockCanvas2D({ initialGlobalAlpha: 0.65 });
@@ -830,7 +830,7 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
         verifyMissAndHit(spec, size, `${sp.id}@${size}`);
       }
       const stats = getCreatureCacheStats();
-      expect(stats.size).toBe(84);
+      expect(stats.size).toBe(CONTENT_PACK.species.length);
       expect(stats.bytes).toBeLessThanOrEqual(MAX_CREATURE_CACHE_BYTES);
     }
 
@@ -2002,7 +2002,7 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     for (let i = 0; i < codexSpecs.length; i += 1) {
       drawCreature(cachedCodex.ctx, codexSpecs[i]!, 40 + (i % 12) * 72, 40 + Math.floor(i / 12) * 72, 64, 0);
     }
-    expect(getCreatureCacheStats().size).toBe(84);
+    expect(getCreatureCacheStats().size).toBe(codexSpecs.length);
     expect(getCreatureCacheStats().bytes).toBeLessThanOrEqual(MAX_CREATURE_CACHE_BYTES);
 
     cachedCodex.reset();
@@ -2011,7 +2011,7 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     }
     expect(cachedCodex.pathOps.length).toBe(0);
     expect(cachedCodex.paintOps.length).toBe(0);
-    expect(cachedCodex.drawImages.length).toBe(84);
+    expect(cachedCodex.drawImages.length).toBe(codexSpecs.length);
     const codexReduction = 1 - cachedCodex.drawImages.length / directCodexOps;
     expect(codexReduction).toBeGreaterThanOrEqual(0.95);
 

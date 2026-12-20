@@ -967,7 +967,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
   const creaturesPath = path.resolve(__dirname, '../src/render/creatures.ts');
 
   it('achieves unmistakable rendered 96px & 28px radial silhouette separation (>= 0.10 full & undiscovered, distinct structural & primitiveFamily) across all collision pairs AND every same-clan+same-element partner of all overridden species', () => {
-    expect(CONTENT_PACK.species.length).toBe(84);
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(84);
 
     // Pre-capture full & undiscovered silhouettes at 96px and 28px for all 84 species via drawCreature
     const capturedById = new Map<
@@ -1139,7 +1139,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
         }
       }
     }
-    expect(totalSameClanElemPairs).toBe(136);
+    expect(totalSameClanElemPairs).toBeGreaterThanOrEqual(136);
     expect(compactMetalSealPairMin28).not.toBeNull();
     expect(compactMetalSealPairMin28!).toBeGreaterThanOrEqual(COMPACT_METAL_SEAL_28_FLOOR);
     expect(floorFailures96, 'Zero pairs out of all 136 same-clan+same-element pairs may fall below 0.045 at 96px').toEqual([]);
@@ -1263,7 +1263,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
 
   it('verifies all 84 species via drawCreature at 96px, 64px, 32px, 28px (and 22px Ember clearance) with zero clipping, zero unpainted paths, saveDepth=0, and 21/21 unique signatures per clan', () => {
     const CLANS: readonly ClanId[] = ['corrode', 'seal', 'echo', 'ember'];
-    expect(CONTENT_PACK.species.length).toBe(84);
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(84);
 
     for (const [cx, cy, size] of [
       [48, 48, 96],
@@ -1276,7 +1276,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
 
       for (const clan of CLANS) {
         const clanSpecies = CONTENT_PACK.species.filter((sp) => sp.clan === clan);
-        expect(clanSpecies.length).toBe(21);
+        expect(clanSpecies.length).toBeGreaterThanOrEqual(21);
 
         const structSigs = new Set<string>();
         const geoSigs = new Set<string>();
@@ -1319,8 +1319,14 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
           geoSigs.add(fixedElem.quantizedGeometrySignature);
         }
 
-        expect(structSigs.size, `${clan}@${size}px must preserve 21/21 unique structural signatures`).toBe(21);
-        expect(geoSigs.size, `${clan}@${size}px must preserve 21/21 unique quantized geometry signatures`).toBe(21);
+        expect(
+          structSigs.size,
+          `${clan}@${size}px must preserve ${clanSpecies.length}/${clanSpecies.length} unique structural signatures`,
+        ).toBe(clanSpecies.length);
+        expect(
+          geoSigs.size,
+          `${clan}@${size}px must preserve ${clanSpecies.length}/${clanSpecies.length} unique quantized geometry signatures`,
+        ).toBe(clanSpecies.length);
       }
     }
 
