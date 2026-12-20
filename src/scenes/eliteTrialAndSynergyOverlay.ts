@@ -112,9 +112,11 @@ function detachNodeSafely(
     const targetParent = (parent ?? fallbackContainer ?? null) as {
       readonly removeChild?: (child: Node) => unknown;
     } | null;
-    if (targetParent !== null && typeof targetParent.removeChild === 'function') {
+    if (targetParent !== null) {
       try {
-        targetParent.removeChild(node);
+        if (typeof targetParent.removeChild === 'function') {
+          targetParent.removeChild(node);
+        }
       } catch {
         // Ignore restricted DOM teardown errors.
       }
@@ -224,19 +226,11 @@ const SYNERGY_TAG_COPY: Readonly<Record<RelicSynergyTag, SynergyTagCopy>> = {
   },
 };
 
-/**
- * Pure read-only display projection of active 2-piece / 3-piece relic synergies.
- * Mirrors sim tag-counting rules strictly via `src/sim/index` public types without deep-importing `src/sim/*`.
- */
-export function collectActiveRelicSynergies(
-  relics: readonly RelicInstance[],
+function collectSynergiesFromRelicIds(
+  seenRelicIds: ReadonlySet<string>,
   content?: ContentPack | null,
 ): readonly ActiveRelicSynergy[] {
-  if (!isSafeArray(relics)) {
-    return [];
-  }
-  const ownedLimit = safeArrayScanLimit(relics, MAX_OWNED_RELICS_SCAN);
-  if (ownedLimit < 2) {
+  if (seenRelicIds.size < 2) {
     return [];
   }
   const contentRelics = safeReadProp(content, 'relics');
@@ -245,25 +239,6 @@ export function collectActiveRelicSynergies(
   }
   const contentLimit = safeArrayScanLimit(contentRelics, MAX_CONTENT_RELICS_SCAN);
   if (contentLimit === 0) {
-    return [];
-  }
-
-  const seenRelicIds = new Set<string>();
-  for (let i = 0; i < ownedLimit; i += 1) {
-    const relic = safeReadArrayElement(relics, i);
-    if (typeof relic !== 'object' || relic === null) {
-      continue;
-    }
-    if (safeReadProp(relic, 'active') !== true) {
-      continue;
-    }
-    const relicId = safeReadProp(relic, 'id');
-    if (typeof relicId !== 'string' || relicId.length === 0 || seenRelicIds.has(relicId)) {
-      continue;
-    }
-    seenRelicIds.add(relicId);
-  }
-  if (seenRelicIds.size < 2) {
     return [];
   }
 
@@ -330,6 +305,40 @@ export function collectActiveRelicSynergies(
   return activeTiers;
 }
 
+/**
+ * Pure read-only display projection of active 2-piece / 3-piece relic synergies.
+ * Mirrors sim tag-counting rules strictly via `src/sim/index` public types without deep-importing `src/sim/*`.
+ */
+export function collectActiveRelicSynergies(
+  relics: readonly RelicInstance[],
+  content?: ContentPack | null,
+): readonly ActiveRelicSynergy[] {
+  if (!isSafeArray(relics)) {
+    return [];
+  }
+  const ownedLimit = safeArrayScanLimit(relics, MAX_OWNED_RELICS_SCAN);
+  if (ownedLimit < 2) {
+    return [];
+  }
+
+  const seenRelicIds = new Set<string>();
+  for (let i = 0; i < ownedLimit; i += 1) {
+    const relic = safeReadArrayElement(relics, i);
+    if (typeof relic !== 'object' || relic === null) {
+      continue;
+    }
+    if (safeReadProp(relic, 'active') !== true) {
+      continue;
+    }
+    const relicId = safeReadProp(relic, 'id');
+    if (typeof relicId !== 'string' || relicId.length === 0 || seenRelicIds.has(relicId)) {
+      continue;
+    }
+    seenRelicIds.add(relicId);
+  }
+  return collectSynergiesFromRelicIds(seenRelicIds, content);
+}
+
 function resolveTrialKindCopy(kind: string): TrialKindCopy {
   if (typeof kind === 'string' && Object.prototype.hasOwnProperty.call(TRIAL_KIND_COPY, kind)) {
     return TRIAL_KIND_COPY[kind as EliteTrialKind];
@@ -362,10 +371,11 @@ interface ResolvedEliteTrialSnapshot {
 
 function resolvePendingEliteTrialNode(
   state: RunState | null | undefined,
+  rawPhase: unknown,
 ): ResolvedEliteTrialSnapshot | null {
   if (
     state == null ||
-    safeReadProp(state, 'phase') !== 'explore' ||
+    rawPhase !== 'explore' ||
     safeReadProp(state, 'eliteTrialMode') !== true
   ) {
     return null;
@@ -404,30 +414,41 @@ function resolvePendingEliteTrialNode(
   return null;
 }
 
-function buildRelicSig(
+interface OwnedRelicSynergySnapshot {
+  readonly sig: string;
+  readonly seenRelicIds: ReadonlySet<string> | null;
+}
+
+const EMPTY_RELIC_SYNERGY_SNAPSHOT: OwnedRelicSynergySnapshot = Object.freeze({
+  sig: '',
+  seenRelicIds: null,
+});
+
+function extractOwnedRelicSynergySnapshot(
   state: RunState | null | undefined,
   content: ContentPack | null | undefined,
   hidden: boolean,
-): string {
+  rawPhase: unknown,
+): OwnedRelicSynergySnapshot {
   if (hidden || state == null || content == null) {
-    return '';
+    return EMPTY_RELIC_SYNERGY_SNAPSHOT;
   }
   if (safeReadProp(state, 'relicSynergyMode') !== true) {
-    return '';
+    return EMPTY_RELIC_SYNERGY_SNAPSHOT;
   }
-  const rawPhase = safeReadProp(state, 'phase');
   if (typeof rawPhase !== 'string' || rawPhase === 'gameover' || rawPhase === 'victory') {
-    return '';
+    return EMPTY_RELIC_SYNERGY_SNAPSHOT;
   }
   const relics = safeReadProp(state, 'relics');
   if (!isSafeArray(relics)) {
-    return '';
+    return EMPTY_RELIC_SYNERGY_SNAPSHOT;
   }
   const limit = safeArrayScanLimit(relics, MAX_OWNED_RELICS_SCAN);
   if (limit < 2) {
-    return '';
+    return EMPTY_RELIC_SYNERGY_SNAPSHOT;
   }
   let sig = `${rawPhase}:`;
+  const seenRelicIds = new Set<string>();
   for (let i = 0; i < limit; i += 1) {
     const r = safeReadArrayElement(relics, i);
     if (typeof r !== 'object' || r === null) {
@@ -439,9 +460,12 @@ function buildRelicSig(
     const id = safeReadProp(r, 'id');
     if (typeof id === 'string') {
       sig += `${id},`;
+      if (id.length > 0 && !seenRelicIds.has(id)) {
+        seenRelicIds.add(id);
+      }
     }
   }
-  return sig;
+  return { sig, seenRelicIds };
 }
 
 function formatSynergyChipText(
@@ -582,14 +606,17 @@ export function mountEliteTrialAndSynergyOverlay(
 ): EliteTrialAndSynergyOverlayController {
   let doc: Document | null = null;
   let win: Window | null = null;
+  let hasCreateElement = false;
   try {
     doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
     win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    hasCreateElement = doc !== null && typeof doc.createElement === 'function';
   } catch {
     doc = null;
     win = null;
+    hasCreateElement = false;
   }
-  if (container == null || doc === null || typeof doc.createElement !== 'function') {
+  if (container == null || doc === null || !hasCreateElement) {
     return {
       update: () => {},
       isEliteTrialOpen: () => false,
@@ -687,6 +714,7 @@ export function mountEliteTrialAndSynergyOverlay(
 
   let openTrialSig = '';
   let synergySig = '';
+  let lastSynergyContent: ContentPack | undefined;
   let keyListenerAttached = false;
   let acceptListenerAttached = false;
   let leaveListenerAttached = false;
@@ -873,17 +901,20 @@ export function mountEliteTrialAndSynergyOverlay(
         return;
       }
 
+      const rawPhase = state != null ? safeReadProp(state, 'phase') : undefined;
+
       // A. Elite Trial choice modal
-      const pendingNode = hidden ? null : resolvePendingEliteTrialNode(state);
-      const rawFloor = safeReadProp(state, 'floor');
-      const floorNum =
-        typeof rawFloor === 'number' && Number.isFinite(rawFloor)
-          ? Math.max(1, Math.floor(rawFloor))
-          : 1;
-      const nextTrialSig =
-        pendingNode !== null
-          ? `${floorNum}|${pendingNode.id}|${pendingNode.kind}|${pendingNode.rewardKind}`
-          : '';
+      const pendingNode = hidden ? null : resolvePendingEliteTrialNode(state, rawPhase);
+      let floorNum = 1;
+      let nextTrialSig = '';
+      if (pendingNode !== null) {
+        const rawFloor = safeReadProp(state, 'floor');
+        floorNum =
+          typeof rawFloor === 'number' && Number.isFinite(rawFloor)
+            ? Math.max(1, Math.floor(rawFloor))
+            : 1;
+        nextTrialSig = `${floorNum}|${pendingNode.id}|${pendingNode.kind}|${pendingNode.rewardKind}`;
+      }
       if (nextTrialSig !== openTrialSig) {
         const wasOpen = openTrialSig.length > 0;
         openTrialSig = nextTrialSig;
@@ -928,25 +959,24 @@ export function mountEliteTrialAndSynergyOverlay(
       }
 
       // B. Active Relic Synergy HUD Pill
-      const nextSynergySig = buildRelicSig(state, content, hidden);
-      if (nextSynergySig !== synergySig) {
+      const synergySnapshot = extractOwnedRelicSynergySnapshot(state, content, hidden, rawPhase);
+      const nextSynergySig = synergySnapshot.sig;
+      const contentChanged = nextSynergySig.length > 0 && content !== lastSynergyContent;
+      if (nextSynergySig !== synergySig || contentChanged) {
         synergySig = nextSynergySig;
-        if (nextSynergySig.length === 0 || state == null) {
+        lastSynergyContent = nextSynergySig.length > 0 ? content : undefined;
+        if (nextSynergySig.length === 0 || synergySnapshot.seenRelicIds === null) {
           synergyHost.style.display = 'none';
           synergyHost.setAttribute('data-relic-synergy-hud', 'empty');
           synergyHost.textContent = '';
         } else {
-          const rawRelics = safeReadProp(state, 'relics');
-          const activeTiers = collectActiveRelicSynergies(
-            rawRelics as readonly RelicInstance[],
-            content,
-          );
+          const activeTiers = collectSynergiesFromRelicIds(synergySnapshot.seenRelicIds, content);
           if (activeTiers.length === 0) {
             synergyHost.style.display = 'none';
             synergyHost.setAttribute('data-relic-synergy-hud', 'empty');
             synergyHost.textContent = '';
           } else {
-            if (safeReadProp(state, 'phase') === 'battle') {
+            if (rawPhase === 'battle') {
               synergyHost.style.top = '62px';
               synergyHost.style.bottom = 'auto';
             } else {
@@ -1013,6 +1043,7 @@ export function mountEliteTrialAndSynergyOverlay(
         destroyed = true;
         openTrialSig = '';
         synergySig = '';
+        lastSynergyContent = undefined;
         try {
           backdrop.hidden = true;
         } catch {
