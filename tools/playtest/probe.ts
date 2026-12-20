@@ -198,15 +198,16 @@ export interface UiLayoutOverflowSample {
  * across all `184+8` live checkpoints (`R122-vis` + `Visual QA R122 3/3 PASS` + `@mon-core 16780`);
  * `shrine_card_overflow` (`07-shrine` 720p card/inline-pill bounds) was added as a hard gate in `R65`
  * after `@mon-ui R69-B9H` (`4469ade9`) & `Visual QA R124` signed off 0px cross-card skew; and
- * `battle_log_drawer_stale_count` (`@mon-core [R161-Play-2]`, `resetBattleLogCache()` at
- * `src/ui/hud.ts:8911-8938` missing `.nc-battle-log-count` reset) stays informational until `@mon-ui` fixes and live `shots=ON` confirms 0.
+ * `battle_log_drawer_stale_count` (`@mon-core [R161-Play-2]`) was promoted to a HARD gate in `R70`
+ * after `@mon-ui` Push #56–#58 (`R69-B9J/B9K/B9L`, Batch 13K `2458766e`) cleared it `160 -> 0` across
+ * all `128` live checkpoints (`R134-vis EXIT=0 PASS` + `Visual QA R134 3/3 PASS`).
  */
 export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
   switch (kind) {
     case 'synergy_pill_clipped':
     case 'coach_relic_flush_contact':
-    case 'battle_log_drawer_stale_count':
       return false;
+    case 'battle_log_drawer_stale_count':
     case 'condition_pill_overflow':
     case 'codex_sections_overflow':
     case 'shrine_card_overflow':
@@ -2820,11 +2821,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       }
       return false;
     };
-    // [R69][R77-1] Boundary-scoped visibility check strictly inside stopAt (drawerBodyEl):
-    // NEVER walks into or past stopAt (nor calls closest('[hidden]')), so real entries inside a
-    // closed .nc-battle-log-drawer[hidden] are not falsely treated as hidden, while hidden entries
-    // or hidden .nc-battle-log-empty placeholders inside drawerBodyEl ARE accurately skipped.
-    const isElHiddenWithin = (el, stopAt) => {
+    // [R69][R77-1][R78-1] Boundary-scoped visibility check strictly inside stopAt (drawerBodyEl):
+    // NEVER walks into or past stopAt (nor calls closest('[hidden]')), AND handles real browser CSS
+    // visibility inheritance when stopAt itself inherits visibility:hidden from a hidden drawer ancestor!
+    const isElHiddenWithin = (el, stopAt, stopAtVisibilityHidden) => {
       if (!el) return true;
       let cur = el;
       let depth = 0;
@@ -2832,10 +2832,16 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (cur.hidden) {
           return true;
         }
+        if (stopAtVisibilityHidden && cur.style && cur.style.visibility === 'hidden') {
+          return true;
+        }
         if (typeof window.getComputedStyle === 'function') {
           try {
             const st = window.getComputedStyle(cur);
-            if (st && (st.display === 'none' || st.visibility === 'hidden')) {
+            if (
+              st &&
+              (st.display === 'none' || (!stopAtVisibilityHidden && st.visibility === 'hidden'))
+            ) {
               return true;
             }
           } catch {
@@ -2874,17 +2880,31 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             (typeof battleLogDrawerEl.querySelector === 'function'
               ? battleLogDrawerEl.querySelector('.nc-battle-log-body')
               : null) || document.querySelector('.nc-battle-log-drawer .nc-battle-log-body');
+          let bodyVisibilityHidden = false;
+          if (drawerBodyEl && typeof window.getComputedStyle === 'function') {
+            try {
+              const bodySt = window.getComputedStyle(drawerBodyEl);
+              if (bodySt && bodySt.visibility === 'hidden') {
+                bodyVisibilityHidden = true;
+              }
+            } catch {
+              // fall through
+            }
+          }
           const bodyChildrenLen =
             drawerBodyEl && drawerBodyEl.children && typeof drawerBodyEl.children.length === 'number'
               ? drawerBodyEl.children.length
               : 0;
+          // [R78-1] Query .nc-battle-log-item strictly (src/ui/hud.ts renders items inside
+          // .nc-battle-log-group wrappers, so a visible wrapper holding only hidden items must NOT
+          // mask a stale count).
           const bodyEntryNodes =
             drawerBodyEl && typeof drawerBodyEl.querySelectorAll === 'function'
-              ? Array.from(drawerBodyEl.querySelectorAll('.nc-battle-log-item, .nc-battle-log-group'))
+              ? Array.from(drawerBodyEl.querySelectorAll('.nc-battle-log-item'))
               : [];
           let visibleEntryCount = 0;
           for (let bi = 0; bi < bodyEntryNodes.length; bi += 1) {
-            if (!isElHiddenWithin(bodyEntryNodes[bi], drawerBodyEl)) {
+            if (!isElHiddenWithin(bodyEntryNodes[bi], drawerBodyEl, bodyVisibilityHidden)) {
               visibleEntryCount += 1;
             }
           }
@@ -2894,7 +2914,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               : [];
           const collectEmptyNodes = [];
           for (let ei = 0; ei < emptyNodes.length; ei += 1) {
-            if (emptyNodes[ei] && !isElHiddenWithin(emptyNodes[ei], drawerBodyEl)) {
+            if (
+              emptyNodes[ei] &&
+              !isElHiddenWithin(emptyNodes[ei], drawerBodyEl, bodyVisibilityHidden)
+            ) {
               collectEmptyNodes.push(emptyNodes[ei]);
             }
           }
@@ -2906,7 +2929,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                 ch.classList &&
                 typeof ch.classList.contains === 'function' &&
                 ch.classList.contains('nc-battle-log-empty') &&
-                !isElHiddenWithin(ch, drawerBodyEl)
+                !isElHiddenWithin(ch, drawerBodyEl, bodyVisibilityHidden)
               ) {
                 collectEmptyNodes.push(ch);
               }
@@ -4950,7 +4973,8 @@ export function aggregateProbeTelemetry(
         !Number.isFinite(metric) ||
         metric < 0 ||
         typeof startTimeMs !== 'number' ||
-        !Number.isFinite(startTimeMs)
+        !Number.isFinite(startTimeMs) ||
+        startTimeMs < 0
       ) {
         return false;
       }
@@ -4972,13 +4996,13 @@ export function aggregateProbeTelemetry(
     if (lt.totalCount !== lt.bootCount + lt.gameplayCount) {
       return false;
     }
-    if (lt.bootCount === 0 ? lt.bootMaxMs > 0 : lt.bootMaxMs <= 0) {
+    if (lt.bootCount === 0 ? lt.bootMaxMs > 0 : lt.bootMaxMs < 49.95) {
       return false;
     }
     if (
       lt.gameplayCount === 0
         ? lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0
-        : lt.gameplayMaxMs <= 0 ||
+        : lt.gameplayMaxMs < 49.95 ||
           lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
           lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount
     ) {
@@ -4987,7 +5011,7 @@ export function aggregateProbeTelemetry(
     if (
       lt.totalCount === 0
         ? lt.maxDurationMs > 0
-        : lt.maxDurationMs <= 0 ||
+        : lt.maxDurationMs < 49.95 ||
           Math.abs(lt.maxDurationMs - Math.max(lt.bootMaxMs, lt.gameplayMaxMs)) > 0.05
     ) {
       return false;
@@ -5007,8 +5031,13 @@ export function aggregateProbeTelemetry(
         if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
           return false;
         }
-        const durationMs = (ev as { readonly durationMs?: unknown }).durationMs;
+        const rec = ev as { readonly durationMs?: unknown; readonly startTimeMs?: unknown };
+        const durationMs = rec.durationMs;
+        const startTimeMs = rec.startTimeMs;
         if (
+          typeof startTimeMs !== 'number' ||
+          !Number.isFinite(startTimeMs) ||
+          startTimeMs < 0 ||
           typeof durationMs !== 'number' ||
           !Number.isFinite(durationMs) ||
           durationMs < 49.95 ||
@@ -5026,6 +5055,14 @@ export function aggregateProbeTelemetry(
         if (
           Math.abs(evMax - lt.gameplayMaxMs) > 0.05 ||
           Math.abs(evSum - lt.gameplayTotalMs) > 0.05 * lt.gameplayCount
+        ) {
+          return false;
+        }
+      } else if (events.length > 0 && events.length < lt.gameplayCount) {
+        const remainingCount = lt.gameplayCount - events.length;
+        if (
+          evSum + remainingCount * lt.gameplayMaxMs < lt.gameplayTotalMs - 0.05 * lt.gameplayCount ||
+          evSum + remainingCount * 49.95 > lt.gameplayTotalMs + 0.05 * lt.gameplayCount
         ) {
           return false;
         }
@@ -5143,8 +5180,13 @@ export function aggregateProbeTelemetry(
         if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
           return false;
         }
-        const deltaMs = (ev as { readonly deltaMs?: unknown }).deltaMs;
+        const rec = ev as { readonly deltaMs?: unknown; readonly startTimeMs?: unknown };
+        const deltaMs = rec.deltaMs;
+        const startTimeMs = rec.startTimeMs;
         if (
+          typeof startTimeMs !== 'number' ||
+          !Number.isFinite(startTimeMs) ||
+          startTimeMs < 0 ||
           typeof deltaMs !== 'number' ||
           !Number.isFinite(deltaMs) ||
           deltaMs <= 49.95 ||
