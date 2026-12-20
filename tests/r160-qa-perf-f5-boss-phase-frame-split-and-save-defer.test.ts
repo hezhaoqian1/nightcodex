@@ -445,6 +445,8 @@ const GLOBAL_KEYS = [
 let activeEnv: InstalledEnv | null = null;
 
 function installEnv(search = '?new=1&seed=16001'): InstalledEnv {
+  activeEnv?.restore();
+  activeEnv = null;
   const saved = new Map<string, PropertyDescriptor | undefined>();
   for (const key of GLOBAL_KEYS) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -534,6 +536,7 @@ function installEnv(search = '?new=1&seed=16001'): InstalledEnv {
     writable: true,
   });
 
+  let restored = false;
   const env: InstalledEnv = {
     host,
     doc,
@@ -541,6 +544,10 @@ function installEnv(search = '?new=1&seed=16001'): InstalledEnv {
     setItemKeys,
     removeItemKeys,
     restore() {
+      if (restored) {
+        return;
+      }
+      restored = true;
       rafMap.clear();
       for (const key of GLOBAL_KEYS) {
         const desc = saved.get(key);
@@ -549,6 +556,9 @@ function installEnv(search = '?new=1&seed=16001'): InstalledEnv {
         } else {
           Object.defineProperty(globalThis, key, desc);
         }
+      }
+      if (activeEnv === env) {
+        activeEnv = null;
       }
     },
   };
@@ -584,6 +594,7 @@ interface ExploreSceneR160Access {
   redrawStage(): void;
   refreshViewModel(): void;
   flushDeferredBattleTurnAction(): void;
+  hasDeferredBossPhaseTransitionEvent(state: RunState | null | undefined): boolean;
   persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void;
   handlePageHide: () => void;
   handleVisibilityChange: () => void;
@@ -1461,9 +1472,38 @@ describe('[QA-Perf-F5WardenBrazierP2-54ms] Adversarial boss-phase check safety &
         expect(redrawSpy2).toHaveBeenCalledTimes(1);
         redrawSpy2.mockRestore();
       }
+
+      // 6. Direct hasDeferredBossPhaseTransitionEvent checks: revoked Proxy `state` & Symbol `ev.type`
+      {
+        const revokedState = Proxy.revocable<RunState>(baseRun, {});
+        revokedState.revoke();
+        expect(() => access.hasDeferredBossPhaseTransitionEvent(revokedState.proxy)).not.toThrow();
+        expect(access.hasDeferredBossPhaseTransitionEvent(revokedState.proxy)).toBe(false);
+
+        const symbolTypeState = {
+          ...baseRun,
+          lastEvents: [
+            { type: Symbol('boss_phase_changed') } as unknown as SimEvent,
+          ],
+        };
+        expect(() => access.hasDeferredBossPhaseTransitionEvent(symbolTypeState)).not.toThrow();
+        expect(access.hasDeferredBossPhaseTransitionEvent(symbolTypeState)).toBe(false);
+      }
     } finally {
       scene.dispose();
     }
+
+    // 7. Verify multi-boot installEnv() restores globalThis descriptors cleanly (no leaked fake window)
+    const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    activeEnv?.restore();
+    const baselineWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const envA = installEnv('?new=1&seed=16091');
+    const envB = installEnv('?new=1&seed=16092');
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'window')).not.toBeUndefined();
+    envB.restore();
+    envA.restore(); // idempotent no-op after envB already restored before re-installing
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'window')).toEqual(baselineWindowDesc);
+    expect(origWindowDesc).not.toBeUndefined();
   });
 
   it('preserves protected ExploreScene anchors and contains zero forbidden terms or literal stars', () => {
