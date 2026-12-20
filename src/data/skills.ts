@@ -2496,12 +2496,12 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'damage',
         },
       },
-      { kind: 'shield', power: 10 },
+      { kind: 'shield', power: 8 },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'self_damage', 'shield', 'weakness', 'bond_setup', 'ember', 'earth'],
     description:
-      '自损 8% 最大气血（不蓄能）：打单体 13 土伤并先清全薪按原层每层 +7 伤（引爆无层增伤；0 薪无追伤），自凝 10 盾挂 1 虚弱；气血≤消耗值禁放。',
+      '自损 8% 最大气血（不蓄能）：打单体 13 土伤并先清全薪按原层每层 +7 伤（引爆无层增伤；0 薪无追伤），自凝 8 盾挂 1 虚弱；气血≤消耗值禁放。',
   },
   {
     id: 'ember_snuff',

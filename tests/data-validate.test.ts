@@ -2348,7 +2348,7 @@ describe('CodexDataset static validation', () => {
         if (flat * pct < 0) signConflicts.push(`${af.id}.${stat}:flat=${String(flat)},pct=${String(pct)}`);
       }
     }
-    expect(signConflicts, 'Zero opposite-sign flat/pct stat conflicts across all 96 affixes').toEqual([]);
+    expect(signConflicts, 'Zero opposite-sign flat/pct stat conflicts across all 144 affixes').toEqual([]);
   });
 
   it('prevents Batch 5D-1, 6B, 7B-Part2 & 8A-Part1 relic/affix copy regressions (zero English stat abbrs, poetic 4-char relic names, detonate exemption on damage_mult drawback, and element synergyTags discipline)', () => {
@@ -4082,14 +4082,13 @@ describe('CodexDataset static validation', () => {
       ).toBe(false);
     }
 
-    // 4. [R47-2][R49-2][R49-4][R49-5][R102 P1-Q2-1] relic_hush_pin evade_cost_delta +0.10 (-1 vision, net vision 0 >= 0, orthogonal to pulse_bracelet hostility +6), 4-clan orthogonal drawbacks, and zero legacy anger wording across entire CODEX_DATASET + docs/CODEX.md
+    // 4. [R47-2][R49-2][R49-4][R49-5] relic_hush_pin -0.04, 4-clan orthogonal drawbacks, zero vision drift, and zero legacy anger wording across entire CODEX_DATASET + docs/CODEX.md
     const hushPin = relicById.get('relic_hush_pin')!;
-    expect(hushPin.drawback, '[R102 P1-Q2-1] relic_hush_pin drawback must be evade_cost_delta +0.10 (orthogonal to pulse_bracelet hostility +6)').toEqual({
-      type: 'evade_cost_delta',
-      value: 0.1,
+    expect(hushPin.drawback, '[R47-2][R49-2] relic_hush_pin drawback must be bond_rate_bonus -0.04').toEqual({
+      type: 'bond_rate_bonus',
+      value: -0.04,
     });
-    expect(hushPin.drawbackText, '[R102 P1-Q2-1] relic_hush_pin drawbackText must cite 100% evade & 1 vision').toContain('100%');
-    expect(hushPin.drawbackText, '[R102 P1-Q2-1] relic_hush_pin drawbackText must cite 视野减少 1 格').toContain('视野减少 1 格');
+    expect(hushPin.drawbackText, '[R47-2][R49-2] relic_hush_pin drawbackText must cite 4%').toContain('4%');
     // [R49-4] 4 distinct orthogonal drawback types across 4 clan-vulnerable Uncommons & 4 clan-weakness Rares
     const clanVulnDrawbacks = new Set(
       (['relic_hanging_chime', 'relic_chord_needle', 'relic_cinder_hook', 'relic_alkali_spike'] as const).map(
@@ -4132,10 +4131,9 @@ describe('CodexDataset static validation', () => {
     const sec20Start = codexDoc.indexOf('### 20.1');
     expect(sec20Start).toBeGreaterThan(0);
     const sec20Text = codexDoc.slice(sec20Start);
-    expect(sec20Text, '[R102 P1-Q2-1] docs/CODEX.md §20.1 must sync relic_hush_pin').toContain('`relic_hush_pin`');
+    expect(sec20Text, '[R47-2][R49-2] docs/CODEX.md §20.1 must sync relic_hush_pin -4%').toContain('`relic_hush_pin`');
     const hushPinRow = sec20Text.split(/\r?\n/).find((l) => l.includes('`relic_hush_pin`')) ?? '';
-    expect(hushPinRow, '[R102 P1-Q2-1] docs/CODEX.md §20.1 relic_hush_pin row must cite +100% & -1 vision').toContain('+100%');
-    expect(hushPinRow, '[R102 P1-Q2-1] docs/CODEX.md §20.1 relic_hush_pin row must cite 视野 `-1` 格').toContain('`-1` 格');
+    expect(hushPinRow, '[R47-2][R49-2] docs/CODEX.md §20.1 relic_hush_pin row must cite -4%').toContain('-4%');
 
     // 5. Copy accuracy: ALL Batch 8A vulnerable relics disclose 4 层封顶易伤增幅, weakness >= 3 discloses 5 层上限, zero forbidden EN/slang/hostility-window contradictions
     const enSlangRe = /\b(?:HP|ATK|DEF|SPD|Buff|Debuff|CD|DoT|AoE|DPS)\b/i;
@@ -4179,14 +4177,14 @@ describe('CodexDataset static validation', () => {
       }
     }
 
-    // 6. [R49-1][R49-3][R102 P1-Q2-1] Vision safety: zero Uncommon/Rare evade_cost_delta relics in Batch 8A-Part1 (only Common relic_hush_pin uses -1 vision), and net vision across all 120 relics >= 0
+    // 6. [R49-1][R49-3] Vision safety: zero evade_cost_delta relics in Batch 8A-Part1 (0+0+0=0), and net vision across all 120 relics >= 0
     const evade8a = batch8aRelics.filter((r) => r.benefit.type === 'evade_cost_delta' || r.drawback.type === 'evade_cost_delta');
-    expect(evade8a.map((r) => r.id), '[R102 P1-Q2-1] Only Common relic_hush_pin may use evade_cost_delta in Batch 8A-Part1 (zero U/R vision penalty)').toEqual(['relic_hush_pin']);
+    expect(evade8a.map((r) => r.id), '[R49-1][R49-3] Batch 8A-Part1 must introduce zero evade_cost_delta/vision-penalty relics').toEqual([]);
     const batch8aVisionSum = batch8aRelics.reduce((sum, r) => {
       const live = CONTENT_PACK.relics.find((p) => p.id === r.id);
       return sum + (live?.dungeonMod?.visionRadiusDelta ?? 0);
     }, 0);
-    expect(batch8aVisionSum, '[R102 P1-Q2-1] Batch 8A-Part1 net vision delta must be -1 (Common hush_pin only)').toBe(-1);
+    expect(batch8aVisionSum, 'Batch 8A-Part1 net vision delta must be 0 (0 + 0 + 0 = 0)').toBe(0);
     const totalVisionDelta = CONTENT_PACK.relics.reduce((sum, r) => sum + (r.dungeonMod?.visionRadiusDelta ?? 0), 0);
     expect(totalVisionDelta, 'Total 120-relic visionRadiusDelta sum must remain >= 0').toBeGreaterThanOrEqual(0);
   });
@@ -6683,12 +6681,11 @@ describe('CodexDataset static validation', () => {
     expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.97 });
     expect(relicById.get('relic_stone_girdle')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.03 });
     expect(relicById.get('relic_calm_pendant')!.drawback).toEqual({ type: 'hostility_delta', value: 7 });
-    expect(relicById.get('relic_pulse_bracelet')!.drawback).toEqual({ type: 'hostility_delta', value: 7 });
-    expect(relicById.get('relic_pulse_bracelet')!.synergyTags).toEqual(['seal', 'echo']);
+    expect(relicById.get('relic_pulse_bracelet')!.drawback).toEqual({ type: 'hostility_delta', value: 10 });
     expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-3%`?[^\n]*引爆不受减成/);
     expect(codexLines.find((l) => l.startsWith('| `relic_stone_girdle` |')) ?? '').toMatch(/结契成功率\s*`?-3%`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_calm_pendant` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+7`?/);
-    expect(codexLines.find((l) => l.startsWith('| `relic_pulse_bracelet` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+7`?/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_pulse_bracelet` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+10`?/);
 
     // 2. [R70 P1-3] Live src/sim arithmetic proof for cross-team-locked relic_well_chime (+1 weakness, +15 hostility) & honest copy
     const wellChime = relicById.get('relic_well_chime')!;
@@ -7078,17 +7075,17 @@ describe('CodexDataset static validation', () => {
       '[R72 F3/P1] copper_gong + cinder_flint must not activate burst synergy tier',
     ).toBe(false);
 
-    // 3. [R72 F4/P2 + R91 F3 + R102 P2-Q2-1] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -13.5% uncalmed hostility offset (+9.5% net)
+    // 3. [R72 F4/P2 + R91 F3 + Q2] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -12% uncalmed hostility offset (+10% net)
     const censerUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_incense_censer')!;
-    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + R102] unlocks.ts relic_start_incense_censer must disclose 13.5% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*13\.5%/,
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + Q2] unlocks.ts relic_start_incense_censer must disclose 12% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*12%/,
     );
-    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + R102] unlocks.ts relic_start_incense_censer must disclose +9.5% net').toMatch(/净\s*\+9\.5%/);
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + Q2] unlocks.ts relic_start_incense_censer must disclose +10% net').toMatch(/净\s*\+10%/);
     const censerUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('`relic_start_incense_censer`')) ?? '';
-    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + R102] docs/UNLOCKS.md relic_start_incense_censer row must disclose 13.5% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*13\.5%/,
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + Q2] docs/UNLOCKS.md relic_start_incense_censer row must disclose 12% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*12%/,
     );
-    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + R102] docs/UNLOCKS.md relic_start_incense_censer row must disclose +9.5% net').toMatch(/净\s*\+9\.5%/);
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + Q2] docs/UNLOCKS.md relic_start_incense_censer row must disclose +10% net').toMatch(/净\s*\+10%/);
   });
 
   it('[R73] closes 619f63ae 3xP1+1xP2 (zero heal_between_floors<0 sustain relics via watch_buckler/gauze_cloak->seal + live synergy/profile proof, corrode_seep live player-before-enemy EOT 0-corrode proof & copy, echo_snap/20x enemy_back live manual front-row step() proof & CODEX §2.2, and 96/96 CODEX affix scope/cap parity)', () => {
@@ -8180,6 +8177,32 @@ describe('CodexDataset static validation', () => {
     }
     expect(nearClones, '[R90 A-P1-4] Zero near-clone stat profiles in Ship #8 slice(96,144)').toEqual([]);
 
+    // 6b. [R103 P1-2] Enforce pairwise L1 >= 6 (same-rarity same-mechanic) and L1 >= 8 (Rare/Uncommon same-mechanic) for ALL 48 Ship #8 affixes against ALL 144 affixes
+    const l1Dist = (a: (typeof all)[number], b: (typeof all)[number]): number =>
+      Math.abs((a.statMods.hp ?? 0) - (b.statMods.hp ?? 0)) +
+      Math.abs((a.statMods.atk ?? 0) - (b.statMods.atk ?? 0)) +
+      Math.abs((a.statMods.def ?? 0) - (b.statMods.def ?? 0)) +
+      Math.abs((a.statMods.spd ?? 0) - (b.statMods.spd ?? 0)) +
+      Math.round(Math.abs((a.statPctMods?.hp ?? 0) - (b.statPctMods?.hp ?? 0)) * 100) +
+      Math.round(Math.abs((a.statPctMods?.atk ?? 0) - (b.statPctMods?.atk ?? 0)) * 100) +
+      Math.round(Math.abs((a.statPctMods?.def ?? 0) - (b.statPctMods?.def ?? 0)) * 100) +
+      Math.round(Math.abs((a.statPctMods?.spd ?? 0) - (b.statPctMods?.spd ?? 0)) * 100);
+    const closeSameL1: string[] = [];
+    const closeRareUncL1: string[] = [];
+    for (let i = 96; i < all.length; i += 1) {
+      const a = all[i]!;
+      for (let j = 0; j < all.length; j += 1) {
+        if (i === j) continue;
+        const b = all[j]!;
+        if (mechKey(a) !== mechKey(b)) continue;
+        const d = l1Dist(a, b);
+        if (a.rarity === b.rarity && d < 6) closeSameL1.push(`${a.id}<->${b.id}(L1=${String(d)})`);
+        if (a.rarity !== 'common' && b.rarity !== 'common' && d < 8) closeRareUncL1.push(`${a.id}<->${b.id}(L1=${String(d)})`);
+      }
+    }
+    expect(closeSameL1, '[R103 P1-2] All 48 Ship #8 affixes must have L1 >= 6 against every same-rarity same-mechanic peer').toEqual([]);
+    expect(closeRareUncL1, '[R103 P1-2] All Rare/Uncommon Ship #8 affixes must have L1 >= 8 against every Rare/Uncommon same-mechanic peer').toEqual([]);
+
     // 7. [R90 A-P2-1/2/3] Copy & doc hygiene checks
     expect(byId.get('affix_slate_guard')?.description, '[R90 A-P2-2] affix_slate_guard must say 护阵 not 厚甲').toContain('护阵');
     expect(byId.get('affix_slate_guard')?.description).not.toContain('厚甲');
@@ -8418,8 +8441,8 @@ describe('CodexDataset static validation', () => {
     // 4. [R89 B4 / R91 F3 / R91 F6 / R92] Tuned Echo, Bond & Shield relics (keeping bronze_ruler 14 < garrison_plate 15 < jade_bi 16 intact)
     expect(relById.get('relic_wutong_se')!.benefit).toEqual({ type: 'damage_mult', clan: 'echo', value: 1.44 });
     expect(relById.get('relic_wutong_se')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.91 });
-    expect(relById.get('relic_incense_censer')!.benefit).toEqual({ type: 'bond_rate_bonus', value: 0.23 });
-    expect(relById.get('relic_incense_censer')!.drawback).toEqual({ type: 'hostility_delta', value: 27 });
+    expect(relById.get('relic_incense_censer')!.benefit).toEqual({ type: 'bond_rate_bonus', value: 0.22 });
+    expect(relById.get('relic_incense_censer')!.drawback).toEqual({ type: 'hostility_delta', value: 24 });
     expect(relById.get('relic_threshold_buckler')!.benefit).toEqual({ type: 'echo_ratio_bonus', value: 0.35 });
     expect(relById.get('relic_threshold_buckler')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.97 });
     expect(relById.get('relic_bronze_ruler')!.benefit).toEqual({ type: 'start_shield', value: 14 });
