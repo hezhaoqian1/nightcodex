@@ -1320,6 +1320,14 @@ function refreshSteleBrazierVisibilityOnExploreReturn(state: RunState): RunState
     return state;
   }
   const litDungeon = applyFloorThemeExploreVisibility(state.dungeon, safeTheme);
+  if (!isAlivePlainFloorThemeObject(safeTheme)) {
+    return cloneRunStateWithOverrides(
+      state,
+      litDungeon === state.dungeon ? {} : { dungeon: litDungeon },
+      undefined,
+      'floorTheme',
+    );
+  }
   return litDungeon === state.dungeon
     ? state
     : cloneRunStateWithOverrides(state, { dungeon: litDungeon }, { floorTheme: safeTheme });
@@ -1537,7 +1545,7 @@ function initializeFloorTheme(
     };
   }
   if (profile.ruleId === 'corrode_tide') {
-    const corrodeTide = evaluateCorrodeTide(dungeon, 0);
+    const corrodeTide = registerSimOwnedCorrodeTideMask(evaluateCorrodeTide(dungeon, 0));
     return {
       dungeon,
       floorTheme: {
@@ -1554,6 +1562,13 @@ function initializeFloorTheme(
     dungeon,
     floorTheme: { ruleId: profile.ruleId, turn: 0 },
   };
+}
+
+const SIM_OWNED_CORRODE_TIDE_MASKS = new WeakSet<readonly boolean[]>();
+
+function registerSimOwnedCorrodeTideMask(tide: CorrodeTideTileState): CorrodeTideTileState {
+  SIM_OWNED_CORRODE_TIDE_MASKS.add(tide.floodedMask);
+  return tide;
 }
 
 function inspectSafeCorrodeTideMask(
@@ -1600,6 +1615,8 @@ function inspectSafeCorrodeTideMask(
     if (Object.getOwnPropertySymbols(mask).length !== 0) {
       return null;
     }
+    const isSimOwned = SIM_OWNED_CORRODE_TIDE_MASKS.has(mask as readonly boolean[]);
+    const cloned = isSimOwned ? null : new Array<boolean>(expectedLength);
     let playerTileFlooded = false;
     for (let i = 0; i < expectedLength; i += 1) {
       const desc = Object.getOwnPropertyDescriptor(mask, i);
@@ -1615,9 +1632,19 @@ function inspectSafeCorrodeTideMask(
       if (liveVal !== desc.value) {
         return null;
       }
+      if (cloned !== null) {
+        cloned[i] = desc.value;
+      }
       if (i === playerIdx) {
         playerTileFlooded = desc.value;
       }
+    }
+    if (cloned !== null) {
+      if (mask.length !== expectedLength) {
+        return null;
+      }
+      SIM_OWNED_CORRODE_TIDE_MASKS.add(cloned);
+      return { mask: cloned, playerTileFlooded };
     }
     return { mask: mask as readonly boolean[], playerTileFlooded };
   } catch {
@@ -1720,11 +1747,11 @@ function advanceFloorThemeStep(
         nextTide = advancedTide;
         playerTileFlooded = safePrevTide.playerTileFlooded;
       } else {
-        nextTide = evaluateCorrodeTide(nextFloor, nextTurn);
+        nextTide = registerSimOwnedCorrodeTideMask(evaluateCorrodeTide(nextFloor, nextTurn));
         playerTileFlooded = isTileUnderCorrodeTide(nextTide, px, py, width);
       }
     } else {
-      nextTide = evaluateCorrodeTide(nextFloor, nextTurn);
+      nextTide = registerSimOwnedCorrodeTideMask(evaluateCorrodeTide(nextFloor, nextTurn));
       playerTileFlooded = isTileUnderCorrodeTide(nextTide, px, py, width);
     }
     const nextFloorTheme: FloorThemeRuntimeState = {
@@ -8083,96 +8110,121 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           }
         }
       }
+      let stripInteractFloorTheme = false;
       if (interactState.floorThemeMode === true) {
         const interactTheme = readSafeFloorTheme(interactState);
-        const interactRuleId =
-          interactTheme !== null ? readSafeThemeRuleId(interactTheme) : undefined;
-        if (interactTheme !== null && interactRuleId === 'stele_mist') {
-          const safeBraziers = snapshotSafeSteleBraziers(interactTheme);
-          if (safeBraziers !== undefined && safeBraziers.length > 0) {
-            let hasUnlitBrazierHere = false;
-            const px = interactState.dungeon.playerPos.x;
-            const py = interactState.dungeon.playerPos.y;
-            for (let i = 0; i < safeBraziers.length; i += 1) {
-              const b = safeBraziers[i];
-              if (b !== undefined && b.state === 'unlit' && b.pos.x === px && b.pos.y === py) {
-                hasUnlitBrazierHere = true;
-                break;
+        if (interactTheme === null) {
+          stripInteractFloorTheme = true;
+        } else {
+          let interactRuleId: unknown;
+          let themeReadFailed = false;
+          try {
+            interactRuleId = interactTheme.ruleId;
+          } catch {
+            themeReadFailed = true;
+          }
+          if (!themeReadFailed && interactRuleId === 'stele_mist') {
+            const safeBraziers = snapshotSafeSteleBraziers(interactTheme);
+            if (safeBraziers !== undefined && safeBraziers.length > 0) {
+              let hasUnlitBrazierHere = false;
+              const px = interactState.dungeon.playerPos.x;
+              const py = interactState.dungeon.playerPos.y;
+              for (let i = 0; i < safeBraziers.length; i += 1) {
+                const b = safeBraziers[i];
+                if (b !== undefined && b.state === 'unlit' && b.pos.x === px && b.pos.y === py) {
+                  hasUnlitBrazierHere = true;
+                  break;
+                }
+              }
+              if (hasUnlitBrazierHere) {
+                const nextTurn =
+                  safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
+                const themeStep = advanceSteleMistThemeStepWithBraziers(
+                  interactState,
+                  safeBraziers,
+                  interactState.dungeon,
+                  nextTurn,
+                );
+                const nextStepsTaken = Math.min(
+                  Number.MAX_SAFE_INTEGER,
+                  sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
+                );
+                return advanceEncountersAndMaybeEngage(
+                  themeStep.state,
+                  themeStep.dungeon,
+                  interactState.rngState,
+                  nextTick,
+                  nextStepsTaken,
+                  [...themeStep.events],
+                  content,
+                );
               }
             }
-            if (hasUnlitBrazierHere) {
-              const nextTurn =
-                safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
-              const themeStep = advanceSteleMistThemeStepWithBraziers(
-                interactState,
-                safeBraziers,
-                interactState.dungeon,
-                nextTurn,
-              );
-              const nextStepsTaken = Math.min(
-                Number.MAX_SAFE_INTEGER,
-                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
-              );
-              return advanceEncountersAndMaybeEngage(
-                themeStep.state,
-                themeStep.dungeon,
-                interactState.rngState,
-                nextTick,
-                nextStepsTaken,
-                [...themeStep.events],
-                content,
-              );
+          } else if (!themeReadFailed && interactRuleId === 'standard_lantern') {
+            const safeHearths = snapshotSafeCourtyardHearths(interactTheme);
+            if (safeHearths !== undefined && safeHearths.length > 0) {
+              let hasDimHearthHere = false;
+              const px = interactState.dungeon.playerPos.x;
+              const py = interactState.dungeon.playerPos.y;
+              for (let i = 0; i < safeHearths.length; i += 1) {
+                const h = safeHearths[i];
+                if (h !== undefined && h.state === 'dim' && h.pos.x === px && h.pos.y === py) {
+                  hasDimHearthHere = true;
+                  break;
+                }
+              }
+              if (hasDimHearthHere) {
+                const nextTurn =
+                  safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
+                const themeStep = advanceStandardLanternThemeStepWithHearths(
+                  interactState,
+                  safeHearths,
+                  interactState.dungeon,
+                  nextTurn,
+                );
+                const nextStepsTaken = Math.min(
+                  Number.MAX_SAFE_INTEGER,
+                  sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
+                );
+                return advanceEncountersAndMaybeEngage(
+                  themeStep.state,
+                  themeStep.dungeon,
+                  interactState.rngState,
+                  nextTick,
+                  nextStepsTaken,
+                  [...themeStep.events],
+                  content,
+                );
+              }
             }
           }
-        } else if (interactTheme !== null && interactRuleId === 'standard_lantern') {
-          const safeHearths = snapshotSafeCourtyardHearths(interactTheme);
-          if (safeHearths !== undefined && safeHearths.length > 0) {
-            let hasDimHearthHere = false;
-            const px = interactState.dungeon.playerPos.x;
-            const py = interactState.dungeon.playerPos.y;
-            for (let i = 0; i < safeHearths.length; i += 1) {
-              const h = safeHearths[i];
-              if (h !== undefined && h.state === 'dim' && h.pos.x === px && h.pos.y === py) {
-                hasDimHearthHere = true;
-                break;
-              }
-            }
-            if (hasDimHearthHere) {
-              const nextTurn =
-                safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
-              const themeStep = advanceStandardLanternThemeStepWithHearths(
-                interactState,
-                safeHearths,
-                interactState.dungeon,
-                nextTurn,
-              );
-              const nextStepsTaken = Math.min(
-                Number.MAX_SAFE_INTEGER,
-                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
-              );
-              return advanceEncountersAndMaybeEngage(
-                themeStep.state,
-                themeStep.dungeon,
-                interactState.rngState,
-                nextTick,
-                nextStepsTaken,
-                [...themeStep.events],
-                content,
-              );
-            }
+          if (themeReadFailed || !isAlivePlainFloorThemeObject(interactTheme)) {
+            stripInteractFloorTheme = true;
           }
         }
+      }
+      const interactedEvents: readonly SimEvent[] = [
+        {
+          type: 'interacted',
+          floor: safeInteractFloor,
+          pos: interactState.dungeon.playerPos,
+        },
+      ];
+      if (stripInteractFloorTheme) {
+        return cloneRunStateWithOverrides(
+          interactState,
+          {
+            tick: nextTick,
+            lastEvents: interactedEvents,
+          },
+          undefined,
+          'floorTheme',
+        );
       }
       return {
         ...interactState,
         tick: nextTick,
-        lastEvents: [
-          {
-            type: 'interacted',
-            floor: safeInteractFloor,
-            pos: interactState.dungeon.playerPos,
-          },
-        ],
+        lastEvents: interactedEvents,
       };
     }
 
@@ -8775,6 +8827,21 @@ function cloneRunStateWithOverrides(
   return cloned as unknown as RunState;
 }
 
+function isAlivePlainFloorThemeObject(value: unknown): value is FloorThemeRuntimeState {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
 function readSafeFloorTheme(state: RunState): FloorThemeRuntimeState | null {
   let raw: unknown;
   try {
@@ -8782,21 +8849,7 @@ function readSafeFloorTheme(state: RunState): FloorThemeRuntimeState | null {
   } catch {
     return null;
   }
-  if (raw === null || raw === undefined || typeof raw !== 'object') {
-    return null;
-  }
-  try {
-    if (Array.isArray(raw)) {
-      return null;
-    }
-    const proto: unknown = Object.getPrototypeOf(raw);
-    if (proto !== Object.prototype && proto !== null) {
-      return null;
-    }
-  } catch {
-    return null;
-  }
-  return raw as FloorThemeRuntimeState;
+  return isAlivePlainFloorThemeObject(raw) ? raw : null;
 }
 
 function snapshotStateFloorThemeOnce(state: RunState): RunState {
@@ -8811,20 +8864,8 @@ function snapshotStateFloorThemeOnce(state: RunState): RunState {
   }
   if (!('get' in desc) && !('set' in desc)) {
     const rawVal = desc.value;
-    if (rawVal === undefined) {
+    if (rawVal === undefined || isAlivePlainFloorThemeObject(rawVal)) {
       return state;
-    }
-    if (rawVal !== null && typeof rawVal === 'object') {
-      try {
-        if (!Array.isArray(rawVal)) {
-          const proto: unknown = Object.getPrototypeOf(rawVal);
-          if (proto === Object.prototype || proto === null) {
-            return state;
-          }
-        }
-      } catch {
-        // revoked Proxy or hostile prototype trap -> strip floorTheme below
-      }
     }
     return cloneRunStateWithOverrides(state, {}, undefined, 'floorTheme');
   }
@@ -9408,9 +9449,11 @@ function snapshotSafeCourtyardHearths(
       const y = posRec['y'];
       if (
         typeof x !== 'number' ||
-        !Number.isFinite(x) ||
+        !Number.isInteger(x) ||
+        !Number.isSafeInteger(x) ||
         typeof y !== 'number' ||
-        !Number.isFinite(y)
+        !Number.isInteger(y) ||
+        !Number.isSafeInteger(y)
       ) {
         continue;
       }
@@ -9418,30 +9461,43 @@ function snapshotSafeCourtyardHearths(
       const rawTurns = rec['turnsRemaining'];
       const rawKindledRadius = rec['kindledRadius'];
       const rawEmberRadius = rec['emberRadius'];
+      const roomId = safeFiniteInt(
+        typeof rawRoomId === 'number' ? rawRoomId : undefined,
+        0,
+        MAX_SAFE_STAT,
+      );
+      const turnsRemaining =
+        rawState === 'kindled'
+          ? safeFiniteInt(
+              typeof rawTurns === 'number' ? rawTurns : undefined,
+              0,
+              MAX_SAFE_STAT,
+            )
+          : 0;
+      const flooredKindled =
+        typeof rawKindledRadius === 'number' && Number.isFinite(rawKindledRadius)
+          ? Math.floor(rawKindledRadius)
+          : -1;
+      const kindledRadius =
+        Number.isSafeInteger(flooredKindled) && flooredKindled >= 1
+          ? Math.min(MAX_SAFE_STAT, flooredKindled)
+          : COURTYARD_HEARTH_KINDLED_RADIUS;
+      const flooredEmber =
+        typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
+          ? Math.floor(rawEmberRadius)
+          : -1;
+      const emberRadius =
+        Number.isSafeInteger(flooredEmber) && flooredEmber >= 1
+          ? Math.min(MAX_SAFE_STAT, flooredEmber)
+          : COURTYARD_HEARTH_EMBER_RADIUS;
       out.push({
         id,
         pos: { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y },
-        roomId:
-          typeof rawRoomId === 'number' && Number.isFinite(rawRoomId)
-            ? rawRoomId === 0
-              ? 0
-              : rawRoomId
-            : 0,
+        roomId,
         state: rawState,
-        turnsRemaining:
-          typeof rawTurns === 'number' && Number.isFinite(rawTurns)
-            ? rawTurns === 0
-              ? 0
-              : rawTurns
-            : 0,
-        kindledRadius:
-          typeof rawKindledRadius === 'number' && Number.isFinite(rawKindledRadius)
-            ? rawKindledRadius
-            : COURTYARD_HEARTH_KINDLED_RADIUS,
-        emberRadius:
-          typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
-            ? rawEmberRadius
-            : COURTYARD_HEARTH_EMBER_RADIUS,
+        turnsRemaining,
+        kindledRadius,
+        emberRadius,
       });
     } catch {
       continue;

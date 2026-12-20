@@ -1169,6 +1169,318 @@ describe('[R148][AUD-11Q-1] advanceFloorThemeStep full floor-theme hardening', (
     });
   });
 
+  describe('[R3][P1-1] 4F corrode_tide transparent Proxy isolation (A1–A6) with sim-owned WeakSet identity preservation', () => {
+    it('isolates all 6 transparent Proxy floodedMask exploits (A1–A6) while preserving sim-owned validMask identity', () => {
+      const f4Raw = descendToFloor(createThemedRun(14818), 4);
+      const validMask = f4Raw.floorTheme!.corrodeTide!.floodedMask;
+      const expectedTiles = validMask.length;
+      const width = f4Raw.dungeon.width;
+      const floodedTile = findWalkableTileMatching(
+        f4Raw,
+        (x, y) => validMask[y * width + x] === true,
+      );
+      const playerIdx = floodedTile.y * width + floodedTile.x;
+
+      const f4Base = clearFloorHazards(f4Raw, floodedTile);
+      let f4Warning = step(f4Base, { type: 'wait' }, CONTENT_PACK);
+      f4Warning = step(f4Warning, { type: 'wait' }, CONTENT_PACK);
+      expect(f4Warning.floorTheme?.turn).toBe(2);
+
+      // (A1) get('0') throws on read #2 -> stateHash(next) must not throw
+      let a1Reads = 0;
+      const a1Proxy = new Proxy([...validMask], {
+        get(target, prop, receiver) {
+          if (prop === '0') {
+            a1Reads += 1;
+            if (a1Reads >= 2) {
+              throw new Error('A1 boom on read #2');
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const afterA1 = step(
+        {
+          ...f4Base,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 0,
+            corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: a1Proxy },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(afterA1.floorTheme?.corrodeTide?.floodedMask !== a1Proxy).toBe(true);
+      expect(afterA1.floorTheme?.corrodeTide?.floodedMask.length).toBe(expectedTiles);
+      expect(() => stateHash(afterA1)).not.toThrow();
+
+      // (A2) Proxy.revocable revokes itself on 3rd .length read -> stateHash(next) must not throw
+      let a2LenReads = 0;
+      const a2Rev = Proxy.revocable([...validMask], {
+        get(target, prop, receiver) {
+          if (prop === 'length') {
+            a2LenReads += 1;
+            if (a2LenReads === 3) {
+              a2Rev.revoke();
+              return target.length;
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const afterA2 = step(
+        {
+          ...f4Base,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 0,
+            corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: a2Rev.proxy },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(afterA2.floorTheme?.corrodeTide?.floodedMask !== a2Rev.proxy).toBe(true);
+      expect(afterA2.floorTheme?.corrodeTide?.floodedMask.length).toBe(expectedTiles);
+      expect(() => stateHash(afterA2)).not.toThrow();
+
+      // (A3) get('0') alternates false/true after read #1 -> stateHash(next) must stay deterministic
+      let a3Reads = 0;
+      const a3Proxy = new Proxy([...validMask], {
+        get(target, prop, receiver) {
+          if (prop === '0') {
+            a3Reads += 1;
+            if (a3Reads >= 2) {
+              return a3Reads % 2 === 0;
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const afterA3 = step(
+        {
+          ...f4Base,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 0,
+            corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: a3Proxy },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(afterA3.floorTheme?.corrodeTide?.floodedMask !== a3Proxy).toBe(true);
+      expect(stateHash(afterA3)).toBe(stateHash(afterA3));
+
+      // (A4) get('length') returns 1e8 on 4th read -> stateHash(next) must not throw RangeError
+      let a4LenReads = 0;
+      const a4Proxy = new Proxy([...validMask], {
+        get(target, prop, receiver) {
+          if (prop === 'length') {
+            a4LenReads += 1;
+            if (a4LenReads >= 4) {
+              return 100_000_000;
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const afterA4 = step(
+        {
+          ...f4Base,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 0,
+            corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: a4Proxy },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(afterA4.floorTheme?.corrodeTide?.floodedMask !== a4Proxy).toBe(true);
+      expect(afterA4.floorTheme?.corrodeTide?.floodedMask.length).toBe(expectedTiles);
+      expect(() => stateHash(afterA4)).not.toThrow();
+
+      // (A5) get('0') returns NaN on read #2 -> stateHash(next) must not throw RangeError
+      let a5Reads = 0;
+      const a5Proxy = new Proxy([...validMask], {
+        get(target, prop, receiver) {
+          if (prop === '0') {
+            a5Reads += 1;
+            if (a5Reads >= 2) {
+              return Number.NaN;
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const afterA5 = step(
+        {
+          ...f4Base,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 0,
+            corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: a5Proxy },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(afterA5.floorTheme?.corrodeTide?.floodedMask !== a5Proxy).toBe(true);
+      expect(() => stateHash(afterA5)).not.toThrow();
+
+      // (A6) get(String(playerIdx)) mutates target[playerIdx] = false after returning true on surge turn
+      const a6Target = [...validMask];
+      expect(a6Target[playerIdx]).toBe(true);
+      const a6Proxy = new Proxy(a6Target, {
+        get(target, prop, receiver) {
+          if (prop === String(playerIdx)) {
+            const val = target[playerIdx];
+            target[playerIdx] = false;
+            return val;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const hpBeforeA6 = f4Warning.party.members[0]!.hp;
+      const afterA6 = step(
+        {
+          ...f4Warning,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 2,
+            corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: a6Proxy },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(afterA6.floorTheme?.corrodeTide?.floodedMask !== a6Proxy).toBe(true);
+      expect(afterA6.floorTheme?.corrodeTide?.phase).toBe('surge');
+      expect(afterA6.lastEvents.some((ev) => ev.type === 'corrode_tide_surge')).toBe(true);
+      expect(afterA6.party.members[0]!.hp).toBe(hpBeforeA6 - 6);
+      expect(afterA6.floorTheme?.corrodeTide?.floodedMask[playerIdx]).toBe(true);
+      expect(() => stateHash(afterA6)).not.toThrow();
+
+      // Positive control: sim-owned validMask preserves exact reference identity (r77:448),
+      // while wrapping that exact sim-owned validMask in a Proxy is still cloned/isolated!
+      const cleanNext = step(f4Base, { type: 'wait' }, CONTENT_PACK);
+      expect(cleanNext.floorTheme?.corrodeTide?.floodedMask).toBe(validMask);
+
+      const wrappedSimOwnedProxy = new Proxy(validMask, {});
+      const afterWrapped = step(
+        {
+          ...f4Base,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 0,
+            corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: wrappedSimOwnedProxy },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(afterWrapped.floorTheme?.corrodeTide?.floodedMask !== wrappedSimOwnedProxy).toBe(true);
+      expect(afterWrapped.floorTheme?.corrodeTide?.floodedMask).toEqual(validMask);
+      expect(stateHash(afterWrapped)).toBe(stateHash(cleanNext));
+    });
+  });
+
+  describe('[R3][P2-1] case interact fallthrough self-revoking floorTheme Proxy isolation', () => {
+    it('strips a Proxy floorTheme that revokes itself during ruleId/steleBraziers/courtyardHearths reads on no-op interact', () => {
+      const f2 = clearFloorHazards(descendToFloor(createThemedRun(14819), 2));
+      const f1 = clearFloorHazards(createThemedRun(14820));
+
+      // (B1) Revokes itself AND throws on ruleId read during interact
+      const b1Rev = Proxy.revocable<Record<string, unknown>>(
+        { ruleId: 'stele_mist', turn: 0 },
+        {
+          get(target, prop, receiver) {
+            if (prop === 'ruleId') {
+              b1Rev.revoke();
+              throw new Error('B1 revoked on ruleId');
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      let afterB1!: RunState;
+      expect(() => {
+        afterB1 = step(
+          {
+            ...f2,
+            floorThemeMode: true,
+            floorTheme: b1Rev.proxy as unknown as FloorThemeRuntimeState,
+          },
+          { type: 'interact' },
+          CONTENT_PACK,
+        );
+      }).not.toThrow();
+      expect(afterB1.floorTheme).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(afterB1, 'floorTheme')).toBe(false);
+      expect(() => stateHash(afterB1)).not.toThrow();
+
+      // (B2) Revokes itself WITHOUT throwing when returning 'stele_mist' on ruleId read
+      const b2Rev = Proxy.revocable<Record<string, unknown>>(
+        { ruleId: 'stele_mist', turn: 0, steleBraziers: [] },
+        {
+          get(target, prop, receiver) {
+            if (prop === 'ruleId') {
+              b2Rev.revoke();
+              return 'stele_mist';
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      let afterB2!: RunState;
+      expect(() => {
+        afterB2 = step(
+          {
+            ...f2,
+            floorThemeMode: true,
+            floorTheme: b2Rev.proxy as unknown as FloorThemeRuntimeState,
+          },
+          { type: 'interact' },
+          CONTENT_PACK,
+        );
+      }).not.toThrow();
+      expect(afterB2.floorTheme).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(afterB2, 'floorTheme')).toBe(false);
+      expect(() => stateHash(afterB2)).not.toThrow();
+
+      // (B3) Revokes itself WITHOUT throwing when returning [] on courtyardHearths read (1F fallthrough)
+      const b3Rev = Proxy.revocable<Record<string, unknown>>(
+        { ruleId: 'standard_lantern', turn: 0, courtyardHearths: [] },
+        {
+          get(target, prop, receiver) {
+            if (prop === 'courtyardHearths') {
+              b3Rev.revoke();
+              return [];
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      let afterB3!: RunState;
+      expect(() => {
+        afterB3 = step(
+          {
+            ...f1,
+            floorThemeMode: true,
+            floorTheme: b3Rev.proxy as unknown as FloorThemeRuntimeState,
+          },
+          { type: 'interact' },
+          CONTENT_PACK,
+        );
+      }).not.toThrow();
+      expect(afterB3.floorTheme).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(afterB3, 'floorTheme')).toBe(false);
+      expect(() => stateHash(afterB3)).not.toThrow();
+    });
+  });
+
   describe('Normal valid 1F–5F step parity (0 drift)', () => {
     it('maintains bit-for-bit determinism and JSON round-trip stateHash invariance across all 5 floor themes', () => {
       let runA = createThemedRun(14809);
