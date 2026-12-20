@@ -1604,102 +1604,88 @@ function resolveExploreLandmarkActionAtTile(
   ) {
     return 'descend';
   }
-  if (Array.isArray(dungeon.shrines)) {
-    for (let i = 0; i < dungeon.shrines.length; i += 1) {
-      const shrine = dungeon.shrines[i];
-      if (
-        shrine !== null &&
-        shrine !== undefined &&
-        !shrine.claimed &&
-        shrine.pos !== null &&
-        shrine.pos !== undefined &&
-        shrine.pos.x === tileX &&
-        shrine.pos.y === tileY
-      ) {
-        return 'interact';
+  const MAX_SCENE_POI_SCAN = 256;
+  const readBoundedSceneArrayLen = (raw: unknown): number => {
+    try {
+      if (!Array.isArray(raw)) {
+        return 0;
+      }
+      const len = raw.length;
+      if (!Number.isInteger(len) || len <= 0) {
+        return 0;
+      }
+      return len > MAX_SCENE_POI_SCAN ? MAX_SCENE_POI_SCAN : len;
+    } catch {
+      return 0;
+    }
+  };
+  const readScenePropSafe = (obj: unknown, key: string): unknown => {
+    try {
+      if (obj === null || typeof obj !== 'object') {
+        return undefined;
+      }
+      return (obj as Record<string, unknown>)[key];
+    } catch {
+      return undefined;
+    }
+  };
+  const matchesPoiTile = (node: unknown, flagKey: string, wantFlag: boolean, requireRevealed = false): boolean => {
+    if (node === null || typeof node !== 'object') {
+      return false;
+    }
+    if (requireRevealed && readScenePropSafe(node, 'revealed') !== true) {
+      return false;
+    }
+    const flagVal = readScenePropSafe(node, flagKey);
+    if (wantFlag ? flagVal !== true : Boolean(flagVal)) {
+      return false;
+    }
+    const pos = readScenePropSafe(node, 'pos');
+    if (pos === null || typeof pos !== 'object') {
+      return false;
+    }
+    return readScenePropSafe(pos, 'x') === tileX && readScenePropSafe(pos, 'y') === tileY;
+  };
+  const scanPoiList = (rawList: unknown, flagKey: string, requireRevealed = false): boolean => {
+    const scanLen = readBoundedSceneArrayLen(rawList);
+    if (scanLen <= 0) {
+      return false;
+    }
+    const list = rawList as readonly unknown[];
+    for (let i = 0; i < scanLen; i += 1) {
+      let node: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(list, i)) {
+          continue;
+        }
+        node = list[i];
+      } catch {
+        continue;
+      }
+      if (matchesPoiTile(node, flagKey, false, requireRevealed)) {
+        return true;
       }
     }
+    return false;
+  };
+
+  if (scanPoiList(readScenePropSafe(dungeon, 'shrines'), 'claimed')) {
+    return 'interact';
   }
-  if (sanctuaryEnabled && Array.isArray(dungeon.sanctuaries)) {
-    for (let i = 0; i < dungeon.sanctuaries.length; i += 1) {
-      const sanc = dungeon.sanctuaries[i];
-      if (
-        sanc !== null &&
-        sanc !== undefined &&
-        !sanc.used &&
-        sanc.pos !== null &&
-        sanc.pos !== undefined &&
-        sanc.pos.x === tileX &&
-        sanc.pos.y === tileY
-      ) {
-        return 'interact';
-      }
-    }
+  if (sanctuaryEnabled && scanPoiList(readScenePropSafe(dungeon, 'sanctuaries'), 'used')) {
+    return 'interact';
   }
-  if (vaultEnabled && Array.isArray(dungeon.vaults)) {
-    for (let i = 0; i < dungeon.vaults.length; i += 1) {
-      const vault = dungeon.vaults[i];
-      if (
-        vault !== null &&
-        vault !== undefined &&
-        !vault.opened &&
-        vault.pos !== null &&
-        vault.pos !== undefined &&
-        vault.pos.x === tileX &&
-        vault.pos.y === tileY
-      ) {
-        return 'interact';
-      }
-    }
+  if (vaultEnabled && scanPoiList(readScenePropSafe(dungeon, 'vaults'), 'opened')) {
+    return 'interact';
   }
-  if (altarEnabled && Array.isArray(dungeon.altars)) {
-    for (let i = 0; i < dungeon.altars.length; i += 1) {
-      const altar = dungeon.altars[i];
-      if (
-        altar !== null &&
-        altar !== undefined &&
-        !altar.used &&
-        altar.pos !== null &&
-        altar.pos !== undefined &&
-        altar.pos.x === tileX &&
-        altar.pos.y === tileY
-      ) {
-        return 'interact';
-      }
-    }
+  if (altarEnabled && scanPoiList(readScenePropSafe(dungeon, 'altars'), 'used')) {
+    return 'interact';
   }
-  if (eliteTrialEnabled && Array.isArray(dungeon.eliteTrials)) {
-    for (let i = 0; i < dungeon.eliteTrials.length; i += 1) {
-      const trial = dungeon.eliteTrials[i];
-      if (
-        trial !== null &&
-        trial !== undefined &&
-        !trial.resolved &&
-        trial.pos !== null &&
-        trial.pos !== undefined &&
-        trial.pos.x === tileX &&
-        trial.pos.y === tileY
-      ) {
-        return 'interact';
-      }
-    }
+  if (eliteTrialEnabled && scanPoiList(readScenePropSafe(dungeon, 'eliteTrials'), 'resolved')) {
+    return 'interact';
   }
-  if (secretRoomEnabled && Array.isArray(dungeon.secretRooms)) {
-    for (let i = 0; i < dungeon.secretRooms.length; i += 1) {
-      const sr = dungeon.secretRooms[i];
-      if (
-        sr !== null &&
-        sr !== undefined &&
-        sr.revealed === true &&
-        sr.claimed !== true &&
-        sr.pos !== null &&
-        sr.pos !== undefined &&
-        sr.pos.x === tileX &&
-        sr.pos.y === tileY
-      ) {
-        return 'interact';
-      }
-    }
+  if (secretRoomEnabled && scanPoiList(readScenePropSafe(dungeon, 'secretRooms'), 'claimed', true)) {
+    return 'interact';
   }
   return null;
 }
@@ -1707,7 +1693,11 @@ function resolveExploreLandmarkActionAtTile(
 export function resolveExploreClickAction(
   params: ResolveExploreClickActionParams,
 ): ExploreClickAction | null {
-  if (params === null || params === undefined || !params.canAct) {
+  try {
+    if (params === null || params === undefined || !params.canAct) {
+      return null;
+    }
+  } catch {
     return null;
   }
   const { stageX, stageY, tileSize, originX, originY, dungeon } = params;
@@ -2085,42 +2075,106 @@ export function isCodexChangeSeenOnly(prev: CodexSnapshot, next: CodexSnapshot):
   return anySeenDiff;
 }
 
+const MAX_SCENE_RELICS_SCAN = 512;
+
 export function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): boolean {
-  const rawRelics = state?.relics;
-  if (!Array.isArray(rawRelics) || rawRelics.length === 0) {
+  let rawRelics: unknown;
+  let relicsLen = 0;
+  try {
+    if (state === null || state === undefined || typeof state !== 'object') {
+      return false;
+    }
+    rawRelics = state.relics;
+    if (!Array.isArray(rawRelics)) {
+      return false;
+    }
+    const len = rawRelics.length;
+    if (!Number.isInteger(len) || len <= 0) {
+      return false;
+    }
+    relicsLen = len > MAX_SCENE_RELICS_SCAN ? MAX_SCENE_RELICS_SCAN : len;
+  } catch {
     return false;
   }
+  const relicsArr = rawRelics as readonly unknown[];
   let hasMalformed = false;
-  for (let i = 0; i < rawRelics.length; i += 1) {
-    const relic = rawRelics[i];
-    if (
-      relic == null ||
-      typeof relic !== 'object' ||
-      typeof relic.id !== 'string' ||
-      relic.id.trim().length === 0
-    ) {
+  for (let i = 0; i < relicsLen; i += 1) {
+    let relic: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(relicsArr, i)) {
+        hasMalformed = true;
+        break;
+      }
+      relic = relicsArr[i];
+      if (
+        relic === null ||
+        relic === undefined ||
+        typeof relic !== 'object' ||
+        typeof (relic as { id?: unknown }).id !== 'string' ||
+        ((relic as { id: string }).id).trim().length === 0
+      ) {
+        hasMalformed = true;
+        break;
+      }
+    } catch {
       hasMalformed = true;
       break;
     }
   }
   if (!hasMalformed) {
-    return hasNewRelics(meta, state);
+    try {
+      return hasNewRelics(meta, state);
+    } catch {
+      return false;
+    }
   }
-  const unlocked = Array.isArray(meta?.unlockedRelicIds) ? meta.unlockedRelicIds : null;
-  for (let i = 0; i < rawRelics.length; i += 1) {
-    const relic = rawRelics[i];
-    if (
-      relic == null ||
-      typeof relic !== 'object' ||
-      typeof relic.id !== 'string'
-    ) {
+  let unlockedSet: Set<string> | null = null;
+  try {
+    const rawUnlocked =
+      meta !== null && meta !== undefined && typeof meta === 'object'
+        ? meta.unlockedRelicIds
+        : null;
+    if (Array.isArray(rawUnlocked)) {
+      const uLen =
+        Number.isInteger(rawUnlocked.length) && rawUnlocked.length > 0
+          ? Math.min(rawUnlocked.length, MAX_SCENE_RELICS_SCAN)
+          : 0;
+      unlockedSet = new Set<string>();
+      for (let i = 0; i < uLen; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawUnlocked, i)) {
+          continue;
+        }
+        const entry = rawUnlocked[i];
+        if (typeof entry === 'string') {
+          unlockedSet.add(entry);
+        }
+      }
+    }
+  } catch {
+    unlockedSet = null;
+  }
+  for (let i = 0; i < relicsLen; i += 1) {
+    let rawId: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(relicsArr, i)) {
+        continue;
+      }
+      const relic = relicsArr[i];
+      if (relic === null || relic === undefined || typeof relic !== 'object') {
+        continue;
+      }
+      rawId = (relic as { id?: unknown }).id;
+    } catch {
       continue;
     }
-    const trimmedId = relic.id.trim();
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const trimmedId = rawId.trim();
     if (trimmedId.length === 0) {
       continue;
     }
-    if (unlocked === null || !unlocked.includes(trimmedId)) {
+    if (unlockedSet === null || !unlockedSet.has(trimmedId)) {
       return true;
     }
   }
@@ -4227,7 +4281,8 @@ type CachedAffixIdsEntry =
   | {
       readonly kind: 'immutable';
       readonly result: readonly string[];
-      readonly probeItems: readonly object[];
+      readonly rawLen: number;
+      readonly slots: readonly MutableAffixSlotSnap[];
     }
   | {
       readonly kind: 'mutable';
@@ -4250,7 +4305,8 @@ type CachedPrimaryFoeStatusChipsEntry =
   | {
       readonly kind: 'immutable';
       readonly result: readonly PrimaryFoeStatusChip[];
-      readonly probeItems: readonly object[];
+      readonly rawLen: number;
+      readonly slots: readonly MutableStatusSlotSnap[];
     }
   | {
       readonly kind: 'mutable';
@@ -4268,10 +4324,85 @@ const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
 
 const MAX_CACHED_SCENE_LIST_SCAN = 64;
 
-function areSceneCacheItemsAlive(items: readonly object[]): boolean {
+function isImmutableAffixCacheValid(
+  affixes: readonly AffixView[],
+  rawLen: number,
+  cached: Extract<CachedAffixIdsEntry, { readonly kind: 'immutable' }>,
+): boolean {
+  if (rawLen !== cached.rawLen) {
+    return false;
+  }
   try {
-    for (let i = 0; i < items.length; i += 1) {
-      Object.getPrototypeOf(items[i]!);
+    Object.getPrototypeOf(affixes);
+    const slots = cached.slots;
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      if (!slot.present) {
+        return false;
+      }
+      const liveItem: unknown = affixes[i];
+      if (!Object.is(liveItem, slot.rawItem)) {
+        return false;
+      }
+      if (liveItem !== null && (typeof liveItem === 'object' || typeof liveItem === 'function')) {
+        Object.getPrototypeOf(liveItem as object);
+        const liveId = (liveItem as { id?: unknown }).id;
+        if (!Object.is(liveId, slot.idValue)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isImmutableStatusChipsCacheValid(
+  statuses: readonly StatusEffectView[],
+  rawLen: number,
+  cached: Extract<CachedPrimaryFoeStatusChipsEntry, { readonly kind: 'immutable' }>,
+): boolean {
+  if (rawLen !== cached.rawLen) {
+    return false;
+  }
+  try {
+    Object.getPrototypeOf(statuses);
+    const slots = cached.slots;
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      if (!slot.present) {
+        return false;
+      }
+      const liveItem: unknown = statuses[i];
+      if (!Object.is(liveItem, slot.rawItem)) {
+        return false;
+      }
+      if (slot.checkFields >= 1) {
+        if (liveItem === null || (typeof liveItem !== 'object' && typeof liveItem !== 'function')) {
+          return false;
+        }
+        Object.getPrototypeOf(liveItem as object);
+        const st = liveItem as {
+          shortLabel?: unknown;
+          stacks?: unknown;
+          id?: unknown;
+          tone?: unknown;
+        };
+        if (!Object.is(st.shortLabel, slot.shortLabel)) {
+          return false;
+        }
+        if (slot.checkFields >= 2) {
+          if (!Object.is(st.stacks, slot.stacks)) {
+            return false;
+          }
+          if (slot.checkFields >= 4) {
+            if (!Object.is(st.id, slot.id) || !Object.is(st.tone, slot.tone)) {
+              return false;
+            }
+          }
+        }
+      }
     }
     return true;
   } catch {
@@ -4415,7 +4546,7 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
   const cached = AFFIX_IDS_CACHE.get(affixes);
   if (cached !== undefined) {
     if (cached.kind === 'immutable') {
-      if (areSceneCacheItemsAlive(cached.probeItems)) {
+      if (isImmutableAffixCacheValid(affixes, rawLen, cached)) {
         return cached.result;
       }
     } else if (isMutableAffixCacheValid(affixes, rawLen, cached)) {
@@ -4446,33 +4577,41 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
     allImmutable = false;
   }
   let ids: string[] | null = null;
-  const probeItems: object[] | null = allImmutable ? [affixes] : null;
   const mutableSlots: MutableAffixSlotSnap[] = [];
   for (let i = 0; i < scanLen; i += 1) {
     let elemDesc: PropertyDescriptor | undefined;
-    let rawItem: unknown;
+    let elemDescChecked = false;
     try {
       elemDesc = Object.getOwnPropertyDescriptor(affixes, i);
-      if (elemDesc === undefined) {
-        allImmutable = false;
-        if (canCache) {
-          mutableSlots.push({ present: false, rawItem: undefined, idValue: undefined });
-        }
-        continue;
+      elemDescChecked = true;
+    } catch {
+      canCache = false;
+      allImmutable = false;
+    }
+    if (elemDescChecked && elemDesc === undefined) {
+      allImmutable = false;
+      if (canCache) {
+        mutableSlots.push({ present: false, rawItem: undefined, idValue: undefined });
       }
+      continue;
+    }
+    if (elemDescChecked && elemDesc !== undefined) {
       if (elemDesc.get !== undefined || elemDesc.set !== undefined) {
         canCache = false;
         allImmutable = false;
       } else if (allImmutable && (elemDesc.writable || elemDesc.configurable)) {
         allImmutable = false;
       }
+    }
+    let rawItem: unknown;
+    try {
       rawItem = affixes[i];
-      if (canCache && !Object.is(rawItem, elemDesc.value)) {
-        canCache = false;
-        allImmutable = false;
-      }
     } catch {
       return EMPTY_STRING_ARRAY;
+    }
+    if (canCache && elemDesc !== undefined && !Object.is(rawItem, elemDesc.value)) {
+      canCache = false;
+      allImmutable = false;
     }
     if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
       if (canCache) {
@@ -4481,32 +4620,36 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
       continue;
     }
     let idDesc: PropertyDescriptor | undefined;
-    let id: unknown;
     try {
-      idDesc = Object.getOwnPropertyDescriptor(rawItem, 'id');
-      if (idDesc === undefined || idDesc.get !== undefined || idDesc.set !== undefined) {
-        canCache = false;
-        allImmutable = false;
-      } else if (allImmutable) {
-        if (idDesc.writable || idDesc.configurable || !Object.isFrozen(rawItem)) {
+      if (canCache || allImmutable) {
+        idDesc = Object.getOwnPropertyDescriptor(rawItem, 'id');
+        if (idDesc === undefined || idDesc.get !== undefined || idDesc.set !== undefined) {
+          canCache = false;
           allImmutable = false;
+        } else if (allImmutable) {
+          if (idDesc.writable || idDesc.configurable || !Object.isFrozen(rawItem)) {
+            allImmutable = false;
+          }
         }
       }
+    } catch {
+      canCache = false;
+      allImmutable = false;
+    }
+    let id: unknown;
+    try {
       id = (rawItem as { id?: unknown }).id;
-      if (canCache && idDesc !== undefined && !Object.is(id, idDesc.value)) {
-        canCache = false;
-        allImmutable = false;
-      }
     } catch {
       canCache = false;
       allImmutable = false;
       continue;
     }
+    if (canCache && idDesc !== undefined && !Object.is(id, idDesc.value)) {
+      canCache = false;
+      allImmutable = false;
+    }
     if (canCache) {
       mutableSlots.push({ present: true, rawItem, idValue: id });
-    }
-    if (allImmutable && probeItems !== null) {
-      probeItems.push(rawItem as object);
     }
     if (typeof id === 'string') {
       if (ids === null) {
@@ -4529,10 +4672,16 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
     allImmutable = false;
   }
   const result: readonly string[] = ids !== null ? Object.freeze(ids) : EMPTY_STRING_ARRAY;
-  if (allImmutable && probeItems !== null) {
-    if (areSceneCacheItemsAlive(probeItems)) {
+  if (allImmutable && canCache && mutableSlots.length === scanLen) {
+    const immEntry: Extract<CachedAffixIdsEntry, { readonly kind: 'immutable' }> = {
+      kind: 'immutable',
+      result,
+      rawLen,
+      slots: mutableSlots,
+    };
+    if (isImmutableAffixCacheValid(affixes, rawLen, immEntry)) {
       try {
-        AFFIX_IDS_CACHE.set(affixes, { kind: 'immutable', result, probeItems });
+        AFFIX_IDS_CACHE.set(affixes, immEntry);
       } catch {
         // ignore if revoked mid-call
       }
@@ -4565,7 +4714,7 @@ export function getCachedPrimaryFoeStatusChips(
   const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
   if (cached !== undefined) {
     if (cached.kind === 'immutable') {
-      if (areSceneCacheItemsAlive(cached.probeItems)) {
+      if (isImmutableStatusChipsCacheValid(statuses, rawLen, cached)) {
         return cached.result;
       }
     } else if (isMutableStatusChipsCacheValid(statuses, rawLen, cached)) {
@@ -4596,41 +4745,49 @@ export function getCachedPrimaryFoeStatusChips(
     allImmutable = false;
   }
   let chips: PrimaryFoeStatusChip[] | null = null;
-  const probeItems: object[] | null = allImmutable ? [statuses] : null;
   const mutableSlots: MutableStatusSlotSnap[] = [];
   for (let i = 0; i < scanLen; i += 1) {
     let elemDesc: PropertyDescriptor | undefined;
-    let rawItem: unknown;
+    let elemDescChecked = false;
     try {
       elemDesc = Object.getOwnPropertyDescriptor(statuses, i);
-      if (elemDesc === undefined) {
-        allImmutable = false;
-        if (canCache) {
-          mutableSlots.push({
-            present: false,
-            rawItem: undefined,
-            checkFields: 0,
-            shortLabel: undefined,
-            stacks: undefined,
-            id: undefined,
-            tone: undefined,
-          });
-        }
-        continue;
+      elemDescChecked = true;
+    } catch {
+      canCache = false;
+      allImmutable = false;
+    }
+    if (elemDescChecked && elemDesc === undefined) {
+      allImmutable = false;
+      if (canCache) {
+        mutableSlots.push({
+          present: false,
+          rawItem: undefined,
+          checkFields: 0,
+          shortLabel: undefined,
+          stacks: undefined,
+          id: undefined,
+          tone: undefined,
+        });
       }
+      continue;
+    }
+    if (elemDescChecked && elemDesc !== undefined) {
       if (elemDesc.get !== undefined || elemDesc.set !== undefined) {
         canCache = false;
         allImmutable = false;
       } else if (allImmutable && (elemDesc.writable || elemDesc.configurable)) {
         allImmutable = false;
       }
+    }
+    let rawItem: unknown;
+    try {
       rawItem = statuses[i];
-      if (canCache && !Object.is(rawItem, elemDesc.value)) {
-        canCache = false;
-        allImmutable = false;
-      }
     } catch {
       return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+    }
+    if (canCache && elemDesc !== undefined && !Object.is(rawItem, elemDesc.value)) {
+      canCache = false;
+      allImmutable = false;
     }
     if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
       if (canCache) {
@@ -4646,6 +4803,37 @@ export function getCachedPrimaryFoeStatusChips(
       }
       continue;
     }
+    const inspectItemOwnDataDesc = (prop: string): PropertyDescriptor | undefined => {
+      if (!canCache && !allImmutable) {
+        return undefined;
+      }
+      try {
+        const desc = Object.getOwnPropertyDescriptor(rawItem, prop);
+        if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+          canCache = false;
+          allImmutable = false;
+          return undefined;
+        }
+        if (allImmutable && (desc.writable || desc.configurable)) {
+          allImmutable = false;
+        }
+        return desc;
+      } catch {
+        canCache = false;
+        allImmutable = false;
+        return undefined;
+      }
+    };
+    if (allImmutable) {
+      try {
+        if (!Object.isFrozen(rawItem)) {
+          allImmutable = false;
+        }
+      } catch {
+        canCache = false;
+        allImmutable = false;
+      }
+    }
     let shortLabel: unknown;
     let stacks: unknown;
     let id: unknown;
@@ -4657,16 +4845,7 @@ export function getCachedPrimaryFoeStatusChips(
         id?: unknown;
         tone?: unknown;
       };
-      if (allImmutable && !Object.isFrozen(rawItem)) {
-        allImmutable = false;
-      }
-      const shortDesc = Object.getOwnPropertyDescriptor(rawItem, 'shortLabel');
-      if (shortDesc === undefined || shortDesc.get !== undefined || shortDesc.set !== undefined) {
-        canCache = false;
-        allImmutable = false;
-      } else if (allImmutable && (shortDesc.writable || shortDesc.configurable)) {
-        allImmutable = false;
-      }
+      const shortDesc = inspectItemOwnDataDesc('shortLabel');
       shortLabel = st.shortLabel;
       if (canCache && shortDesc !== undefined && !Object.is(shortLabel, shortDesc.value)) {
         canCache = false;
@@ -4684,19 +4863,10 @@ export function getCachedPrimaryFoeStatusChips(
             tone: undefined,
           });
         }
-        if (allImmutable && probeItems !== null) {
-          probeItems.push(rawItem as object);
-        }
         continue;
       }
 
-      const stacksDesc = Object.getOwnPropertyDescriptor(rawItem, 'stacks');
-      if (stacksDesc === undefined || stacksDesc.get !== undefined || stacksDesc.set !== undefined) {
-        canCache = false;
-        allImmutable = false;
-      } else if (allImmutable && (stacksDesc.writable || stacksDesc.configurable)) {
-        allImmutable = false;
-      }
+      const stacksDesc = inspectItemOwnDataDesc('stacks');
       stacks = st.stacks;
       if (canCache && stacksDesc !== undefined && !Object.is(stacks, stacksDesc.value)) {
         canCache = false;
@@ -4714,32 +4884,17 @@ export function getCachedPrimaryFoeStatusChips(
             tone: undefined,
           });
         }
-        if (allImmutable && probeItems !== null) {
-          probeItems.push(rawItem as object);
-        }
         continue;
       }
 
-      const idDesc = Object.getOwnPropertyDescriptor(rawItem, 'id');
-      if (idDesc === undefined || idDesc.get !== undefined || idDesc.set !== undefined) {
-        canCache = false;
-        allImmutable = false;
-      } else if (allImmutable && (idDesc.writable || idDesc.configurable)) {
-        allImmutable = false;
-      }
+      const idDesc = inspectItemOwnDataDesc('id');
       id = st.id;
       if (canCache && idDesc !== undefined && !Object.is(id, idDesc.value)) {
         canCache = false;
         allImmutable = false;
       }
 
-      const toneDesc = Object.getOwnPropertyDescriptor(rawItem, 'tone');
-      if (toneDesc === undefined || toneDesc.get !== undefined || toneDesc.set !== undefined) {
-        canCache = false;
-        allImmutable = false;
-      } else if (allImmutable && (toneDesc.writable || toneDesc.configurable)) {
-        allImmutable = false;
-      }
+      const toneDesc = inspectItemOwnDataDesc('tone');
       tone = st.tone;
       if (canCache && toneDesc !== undefined && !Object.is(tone, toneDesc.value)) {
         canCache = false;
@@ -4760,9 +4915,6 @@ export function getCachedPrimaryFoeStatusChips(
         id,
         tone,
       });
-    }
-    if (allImmutable && probeItems !== null) {
-      probeItems.push(rawItem as object);
     }
     const trimmed = shortLabel.trim();
     if (trimmed.length === 0) continue;
@@ -4799,10 +4951,16 @@ export function getCachedPrimaryFoeStatusChips(
   }
   const result: readonly PrimaryFoeStatusChip[] =
     chips !== null ? Object.freeze(chips) : EMPTY_PRIMARY_FOE_STATUS_CHIPS;
-  if (allImmutable && probeItems !== null) {
-    if (areSceneCacheItemsAlive(probeItems)) {
+  if (allImmutable && canCache && mutableSlots.length === scanLen) {
+    const immEntry: Extract<CachedPrimaryFoeStatusChipsEntry, { readonly kind: 'immutable' }> = {
+      kind: 'immutable',
+      result,
+      rawLen,
+      slots: mutableSlots,
+    };
+    if (isImmutableStatusChipsCacheValid(statuses, rawLen, immEntry)) {
       try {
-        PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, { kind: 'immutable', result, probeItems });
+        PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, immEntry);
       } catch {
         // ignore if revoked mid-call
       }

@@ -6,6 +6,8 @@ import { findForbiddenTerm } from '../src/data/index';
 import {
   getCachedAffixIds,
   getCachedPrimaryFoeStatusChips,
+  hasNewRelicsSafe,
+  resolveExploreClickAction,
 } from '../src/scenes/exploreSceneHelpers';
 import {
   createRun,
@@ -14,9 +16,11 @@ import {
   type Element,
   type RunState,
   type SpeciesDef,
+  type TileKind,
 } from '../src/sim/index';
 import {
   projectRunStateToViewModel,
+  resolveSpeciesDisplayName,
   resolveVisualClanForSpecies,
 } from '../src/ui/liveAdapter';
 import type { AffixView, StatusEffectView } from '../src/ui/viewModel';
@@ -569,6 +573,431 @@ describe('[R164-4][P1] exploreSceneHelpers getCachedAffixIds & getCachedPrimaryF
     expect(getCachedPrimaryFoeStatusChips(frozenStatusArr)).toBe(c1);
     revFrozenStatus.revoke();
     expect(getCachedPrimaryFoeStatusChips(frozenStatusArr)).toEqual([]);
+  });
+});
+
+describe('[8b2879f9 R1] Adversarial audit closures (P1-1..5 & P2-1..2)', () => {
+  it('[P1-1 & P2-1] exploreSceneHelpers preserves valid affixes/status chips when Proxy ownKeys/gopd throw and invalidates frozen conditional-throw Proxy', () => {
+    const affixTarget: AffixView = Object.freeze({
+      id: 'thorn_shell',
+      name: '棘甲',
+      summary: '反伤',
+      polarity: 'positive',
+    });
+    const statusTarget: StatusEffectView = Object.freeze({
+      id: 'seal',
+      shortLabel: '印',
+      stacks: 3,
+      duration: 2,
+      tone: 'seal',
+    });
+
+    // P1-1a: ownKeys throwing must NOT drop items when outer array is frozen
+    const pAffixOwnKeys = new Proxy(affixTarget, {
+      ownKeys() {
+        throw new Error('ownKeys_blocked');
+      },
+    });
+    expect(getCachedAffixIds([pAffixOwnKeys])).toEqual(['thorn_shell']);
+    expect(getCachedAffixIds(Object.freeze([pAffixOwnKeys]))).toEqual(['thorn_shell']);
+
+    const pStatusOwnKeys = new Proxy(statusTarget, {
+      ownKeys() {
+        throw new Error('ownKeys_blocked');
+      },
+    });
+    expect(getCachedPrimaryFoeStatusChips([pStatusOwnKeys]).map((c) => c.text)).toEqual(['印3↓']);
+    expect(getCachedPrimaryFoeStatusChips(Object.freeze([pStatusOwnKeys])).map((c) => c.text)).toEqual([
+      '印3↓',
+    ]);
+
+    // P1-1b: getOwnPropertyDescriptor throwing must NOT drop valid readable items
+    const pAffixGopd = new Proxy(affixTarget, {
+      getOwnPropertyDescriptor() {
+        throw new Error('gopd_blocked');
+      },
+    });
+    expect(getCachedAffixIds([pAffixGopd])).toEqual(['thorn_shell']);
+    expect(getCachedAffixIds(Object.freeze([pAffixGopd]))).toEqual(['thorn_shell']);
+
+    const pStatusGopd = new Proxy(statusTarget, {
+      getOwnPropertyDescriptor() {
+        throw new Error('gopd_blocked');
+      },
+    });
+    expect(getCachedPrimaryFoeStatusChips([pStatusGopd]).map((c) => c.text)).toEqual(['印3↓']);
+    expect(getCachedPrimaryFoeStatusChips(Object.freeze([pStatusGopd])).map((c) => c.text)).toEqual([
+      '印3↓',
+    ]);
+
+    // P2-1: deeply frozen Proxy whose get trap starts throwing on Call 2 MUST invalidate cache
+    let throwAffix = false;
+    const pFrozenCondAffix = new Proxy(affixTarget, {
+      get(target, prop, receiver) {
+        if (throwAffix && prop === 'id') {
+          throw new Error('cond_throw_affix');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const frozenCondAffixArr = Object.freeze([pFrozenCondAffix]);
+    expect(getCachedAffixIds(frozenCondAffixArr)).toEqual(['thorn_shell']);
+    throwAffix = true;
+    expect(getCachedAffixIds(frozenCondAffixArr)).toEqual([]);
+
+    let throwStatus = false;
+    const pFrozenCondStatus = new Proxy(statusTarget, {
+      get(target, prop, receiver) {
+        if (throwStatus && prop === 'shortLabel') {
+          throw new Error('cond_throw_status');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const frozenCondStatusArr = Object.freeze([pFrozenCondStatus]);
+    expect(getCachedPrimaryFoeStatusChips(frozenCondStatusArr).map((c) => c.text)).toEqual(['印3↓']);
+    throwStatus = true;
+    expect(getCachedPrimaryFoeStatusChips(frozenCondStatusArr)).toEqual([]);
+  });
+
+  it('[P1-2] bounds detectFinalBattleAllowFlee content.encounters (< 40ms) and guards throwing getters in detectFinalBattleAllowFlee/detectFinalBattleTier without collapsing gameover', () => {
+    const base = makeExploreState(164902);
+    projectRunStateToViewModel(base, { content: CONTENT_PACK });
+
+    const px = base.dungeon.playerPos.x;
+    const py = base.dungeon.playerPos.y;
+    const adjCommonEnc = {
+      id: 'enc_adj_common',
+      speciesId: 'corrode_moss',
+      tier: 'common' as const,
+      pos: { x: px, y: py },
+      resolved: false,
+      aiState: 'idle' as const,
+      aggroRadius: 3,
+    };
+    const adjEliteEnc = {
+      id: 'enc_adj_elite',
+      speciesId: 'seal_inscribe',
+      tier: 'elite' as const,
+      pos: { x: px + 1, y: py },
+      resolved: false,
+      aiState: 'idle' as const,
+      aggroRadius: 3,
+    };
+    const gameoverBase: RunState = {
+      ...base,
+      phase: 'gameover',
+      battle: null,
+      stats: { ...base.stats, deathCause: 'corrode_moss', deathFloor: 1 },
+      dungeon: { ...base.dungeon, encounters: [adjCommonEnc] },
+      lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+    };
+
+    // 1a. 2e7 sparse content.encounters completes < 40ms
+    const sparseEncounters = new Array<ContentPack['encounters'][number]>(20_000_000);
+    sparseEncounters[0] = {
+      ...CONTENT_PACK.encounters[0]!,
+      speciesId: 'corrode_moss',
+      tier: 'common',
+      floorMin: 1,
+      floorMax: 5,
+      allowEvade: false,
+    };
+    const sparsePack: ContentPack = { ...CONTENT_PACK, encounters: sparseEncounters };
+    const t0 = performance.now();
+    const vmSparse = projectRunStateToViewModel(gameoverBase, { content: sparsePack });
+    expect(performance.now() - t0).toBeLessThan(40);
+    expect(vmSparse.phase).toBe('gameover');
+    expect(vmSparse.settlement).not.toBeNull();
+
+    // 1b. Throwing allowEvade getter on content.encounters[0] MUST NOT collapse gameover ViewModel
+    const throwingAllowEvadeEntry = Object.defineProperty(
+      {
+        ...CONTENT_PACK.encounters[0]!,
+        speciesId: 'corrode_moss',
+        tier: 'common' as const,
+        floorMin: 1,
+        floorMax: 5,
+      },
+      'allowEvade',
+      {
+        enumerable: true,
+        configurable: true,
+        get(): boolean {
+          throw new Error('BOOM_allowEvade');
+        },
+      },
+    );
+    const vmThrowAllow = projectRunStateToViewModel(gameoverBase, {
+      content: {
+        ...CONTENT_PACK,
+        encounters: [throwingAllowEvadeEntry as unknown as ContentPack['encounters'][number]],
+      },
+    });
+    expect(vmThrowAllow.phase).toBe('gameover');
+    expect(vmThrowAllow.settlement).not.toBeNull();
+
+    // 1c. Throwing speciesId getter on dungeon.encounters[0] MUST NOT collapse gameover ViewModel
+    const throwingDungeonEnc = Object.defineProperty({ ...adjCommonEnc }, 'speciesId', {
+      enumerable: true,
+      configurable: true,
+      get(): string {
+        throw new Error('BOOM_dungeon_enc_speciesId');
+      },
+    });
+    const vmThrowDungeon = projectRunStateToViewModel(
+      {
+        ...gameoverBase,
+        dungeon: {
+          ...gameoverBase.dungeon,
+          encounters: [throwingDungeonEnc as unknown as RunState['dungeon']['encounters'][number]],
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmThrowDungeon.phase).toBe('gameover');
+    expect(vmThrowDungeon.settlement).not.toBeNull();
+
+    // 1d. Throwing floorMin getter on content.encounters[0] in detectFinalBattleTier MUST NOT collapse gameover
+    const throwingFloorMinEntry = Object.defineProperty(
+      {
+        ...CONTENT_PACK.encounters[0]!,
+        speciesId: 'corrode_moss',
+        tier: 'common' as const,
+        floorMax: 5,
+      },
+      'floorMin',
+      {
+        enumerable: true,
+        configurable: true,
+        get(): number {
+          throw new Error('BOOM_floorMin');
+        },
+      },
+    );
+    const vmThrowTier = projectRunStateToViewModel(
+      {
+        ...gameoverBase,
+        dungeon: {
+          ...gameoverBase.dungeon,
+          encounters: [
+            { ...adjCommonEnc, pos: { x: px, y: py + 1 } },
+            adjEliteEnc,
+          ],
+        },
+      },
+      {
+        content: {
+          ...CONTENT_PACK,
+          encounters: [throwingFloorMinEntry as unknown as ContentPack['encounters'][number]],
+        },
+      },
+    );
+    expect(vmThrowTier.phase).toBe('gameover');
+    expect(vmThrowTier.settlement).not.toBeNull();
+  });
+
+  it('[P1-3] hardens exported resolveSpeciesDisplayName against revoked content Proxy and 20M sparse content.species (< 20ms)', () => {
+    const revPack = Proxy.revocable({ species: CONTENT_PACK.species }, {});
+    revPack.revoke();
+    expect(() =>
+      resolveSpeciesDisplayName('corrode_moss', revPack.proxy as unknown as ContentPack),
+    ).not.toThrow();
+    expect(resolveSpeciesDisplayName('corrode_moss', revPack.proxy as unknown as ContentPack)).toBe(
+      '苔蚀兽',
+    );
+
+    const sparseSpecies = new Array<SpeciesDef>(20_000_000);
+    const t0 = performance.now();
+    const res = resolveSpeciesDisplayName('unknown_xyz', {
+      ...CONTENT_PACK,
+      species: sparseSpecies,
+    });
+    expect(performance.now() - t0).toBeLessThan(20);
+    expect(res).toBe('unknown_xyz');
+  });
+
+  it('[P1-4] hardens projectCodex against revoked and 20M sparse codex.entries[].discoveredAffixes (< 25ms, no ViewModel collapse)', () => {
+    const base = makeExploreState(164904);
+    projectRunStateToViewModel(base, { content: CONTENT_PACK });
+
+    const revAffixes = Proxy.revocable<string[]>(['affix_sharp_fang'], {});
+    revAffixes.revoke();
+    const revokedCodexState: RunState = {
+      ...base,
+      floor: 3,
+      seed: 99999,
+      codex: {
+        ...base.codex,
+        entries: {
+          ...base.codex.entries,
+          corrode_moss: {
+            speciesId: 'corrode_moss',
+            seenCount: 2,
+            pactedCount: 1,
+            discoveredAffixes: revAffixes.proxy,
+          },
+        },
+      },
+    };
+    const vmRev = projectRunStateToViewModel(revokedCodexState, { content: CONTENT_PACK });
+    expect(vmRev.dungeon.floor).toBe(3);
+    expect(vmRev.seedLabel).toContain('99999');
+
+    const sparseAffixes = new Array<string>(20_000_000);
+    sparseAffixes[0] = CONTENT_PACK.affixes[0]!.id;
+    const sparseCodexState: RunState = {
+      ...revokedCodexState,
+      codex: {
+        ...base.codex,
+        entries: {
+          ...base.codex.entries,
+          corrode_moss: {
+            speciesId: 'corrode_moss',
+            seenCount: 2,
+            pactedCount: 1,
+            discoveredAffixes: sparseAffixes,
+          },
+        },
+      },
+    };
+    const t0 = performance.now();
+    const vmSparse = projectRunStateToViewModel(sparseCodexState, { content: CONTENT_PACK });
+    expect(performance.now() - t0).toBeLessThan(25);
+    expect(vmSparse.dungeon.floor).toBe(3);
+  });
+
+  it('[P1-5] hardens hasNewRelicsSafe & resolveExploreClickAction against revoked Proxies and 1e7 sparse arrays (< 20ms)', () => {
+    const base = makeExploreState(164905);
+    const revRelics = Proxy.revocable<RunState['relics']>([], {});
+    revRelics.revoke();
+    expect(() =>
+      hasNewRelicsSafe(null, { ...base, relics: revRelics.proxy }),
+    ).not.toThrow();
+    expect(hasNewRelicsSafe(null, { ...base, relics: revRelics.proxy })).toBe(false);
+
+    const sparseRelics = new Array<RunState['relics'][number]>(10_000_000);
+    const tRel = performance.now();
+    expect(hasNewRelicsSafe(null, { ...base, relics: sparseRelics })).toBe(false);
+    expect(performance.now() - tRel).toBeLessThan(20);
+
+    const revShrines = Proxy.revocable<RunState['dungeon']['shrines']>([], {});
+    revShrines.revoke();
+    const px = base.dungeon.playerPos.x;
+    const py = base.dungeon.playerPos.y;
+    expect(() =>
+      resolveExploreClickAction({
+        canAct: true,
+        stageX: px * 32 + 16,
+        stageY: py * 32 + 16,
+        tileSize: 32,
+        originX: 0,
+        originY: 0,
+        dungeon: { ...base.dungeon, shrines: revShrines.proxy },
+      }),
+    ).not.toThrow();
+
+    const sparseShrines = new Array<RunState['dungeon']['shrines'][number]>(10_000_000);
+    const tClick = performance.now();
+    resolveExploreClickAction({
+      canAct: true,
+      stageX: px * 32 + 16,
+      stageY: py * 32 + 16,
+      tileSize: 32,
+      originX: 0,
+      originY: 0,
+      dungeon: { ...base.dungeon, shrines: sparseShrines },
+    });
+    expect(performance.now() - tClick).toBeLessThan(20);
+  });
+
+  it('[P2-2] closes residual fail-open bypasses in resolveEncounterMoveWalkDist (60x60 boxArea > 2048 & wall-tile behind dividing wall)', () => {
+    const base = makeExploreState(164906);
+
+    // 5a: 60x60 dungeon split by solid wall x=25, player=(1,1), chaser=(50,50) -> boxArea = 2704 > 2048
+    const tiles60 = new Array<TileKind>(60 * 60).fill('floor');
+    for (let y = 0; y < 60; y += 1) {
+      tiles60[y * 60 + 25] = 'wall';
+    }
+    const enc60 = {
+      id: 'enc_far_wall',
+      speciesId: 'corrode_moss',
+      tier: 'common' as const,
+      pos: { x: 50, y: 50 },
+      resolved: false,
+      aiState: 'chasing' as const,
+      aggroRadius: 5,
+    };
+    const vm60 = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 50,
+        dungeon: {
+          ...base.dungeon,
+          width: 60,
+          height: 60,
+          tiles: tiles60,
+          visible: new Array<boolean>(60 * 60).fill(true),
+          explored: new Array<boolean>(60 * 60).fill(true),
+          playerPos: { x: 1, y: 1 },
+          encounters: [enc60],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: enc60.id,
+            from: { x: 51, y: 50 },
+            to: { x: 50, y: 50 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vm60.latestEventLine).toBeNull();
+
+    // 5b: 15x15 dungeon split by solid wall x=5, player=(2,3), encounter moved to wall tile (8,3)
+    const tiles15 = new Array<TileKind>(15 * 15).fill('floor');
+    for (let y = 0; y < 15; y += 1) {
+      tiles15[y * 15 + 5] = 'wall';
+    }
+    tiles15[3 * 15 + 8] = 'wall';
+    const encWallTarget = {
+      id: 'enc_wall_target',
+      speciesId: 'corrode_moss',
+      tier: 'common' as const,
+      pos: { x: 8, y: 3 },
+      resolved: false,
+      aiState: 'chasing' as const,
+      aggroRadius: 5,
+    };
+    const vmWallTarget = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 51,
+        dungeon: {
+          ...base.dungeon,
+          width: 15,
+          height: 15,
+          tiles: tiles15,
+          visible: new Array<boolean>(15 * 15).fill(true),
+          explored: new Array<boolean>(15 * 15).fill(true),
+          playerPos: { x: 2, y: 3 },
+          encounters: [encWallTarget],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: encWallTarget.id,
+            from: { x: 9, y: 3 },
+            to: { x: 8, y: 3 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmWallTarget.latestEventLine).toBeNull();
   });
 });
 

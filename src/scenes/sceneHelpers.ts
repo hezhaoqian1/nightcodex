@@ -4287,24 +4287,50 @@ function resolveBossBattleTacticalHintImpl(
       return 0;
     }
     if (statusId === 'weakness') {
-      return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
-        ? Math.min(5, Math.floor(unit.weakness))
-        : 0;
+      try {
+        const w = unit.weakness;
+        return typeof w === 'number' && Number.isFinite(w) && w > 0
+          ? Math.min(5, Math.floor(w))
+          : 0;
+      } catch {
+        return 0;
+      }
     }
-    if (!isSafeArray(unit.statuses)) {
+    let rawStatuses: unknown;
+    let statusScanLen = 0;
+    try {
+      rawStatuses = unit.statuses;
+      if (!isSafeArray(rawStatuses)) {
+        return 0;
+      }
+      const len = rawStatuses.length;
+      if (!Number.isInteger(len) || len <= 0) {
+        return 0;
+      }
+      statusScanLen = len > 64 ? 64 : len;
+    } catch {
       return 0;
     }
+    const statusArr = rawStatuses as readonly unknown[];
     let total = 0;
-    for (let i = 0; i < unit.statuses.length; i += 1) {
-      const st = unit.statuses[i];
-      if (
-        st != null &&
-        st.id === statusId &&
-        typeof st.stacks === 'number' &&
-        Number.isFinite(st.stacks) &&
-        st.stacks > 0
-      ) {
-        total = Math.min(99, total + Math.floor(st.stacks));
+    for (let i = 0; i < statusScanLen; i += 1) {
+      try {
+        if (!Object.prototype.hasOwnProperty.call(statusArr, i)) {
+          continue;
+        }
+        const st = statusArr[i];
+        if (
+          st != null &&
+          typeof st === 'object' &&
+          (st as { id?: unknown }).id === statusId &&
+          typeof (st as { stacks?: unknown }).stacks === 'number' &&
+          Number.isFinite((st as { stacks: number }).stacks) &&
+          (st as { stacks: number }).stacks > 0
+        ) {
+          total = Math.min(99, total + Math.floor((st as { stacks: number }).stacks));
+        }
+      } catch {
+        continue;
       }
     }
     return total;
