@@ -5520,6 +5520,9 @@ export function disposeCreatureCaches(): void {
   creatureCacheMisses = 0;
   creatureCacheAccessTick = 0;
   SPECIES_GENOME_CACHE.clear();
+  SCRATCH_DRAW_SPEC.speciesId = '';
+  SCRATCH_DRAW_SPEC.affixes = undefined;
+  SCRATCH_DRAW_SPEC_AFFIXES.length = 0;
   AFFIX_HASH_CACHE.clear();
   AFFIX_ROLE_CACHE.clear();
   AFFIX_VISUAL_META_CACHE.clear();
@@ -6108,6 +6111,7 @@ export function drawCreature(
   } finally {
     if (ownsScratchSpec) {
       SCRATCH_DRAW_SPEC_AFFIXES.length = 0;
+      SCRATCH_DRAW_SPEC.speciesId = '';
       SCRATCH_DRAW_SPEC.affixes = undefined;
       scratchDrawSpecInUse = false;
     }

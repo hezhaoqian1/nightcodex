@@ -515,15 +515,17 @@ const MAX_BOSS_TEXT_CACHE_LEN = 128;
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
   if (text.length === 0) return 0;
   const cacheableText = text.length <= MAX_BOSS_TEXT_CACHE_LEN;
+  // Core [R159-1][P1]: Cap string length BEFORE ctx.measureText & fallback loop so oversized strings never DoS 60Hz frames.
+  const measureTextStr = cacheableText ? text : text.slice(0, MAX_BOSS_TEXT_CACHE_LEN);
   let cache = cacheableText ? WIDTH_CACHE.get(ctx) : undefined;
   if (cache !== undefined) {
     const fontMap = cache.byFont.get(font);
     if (fontMap !== undefined) {
-      const hit = fontMap.get(text);
+      const hit = fontMap.get(measureTextStr);
       if (hit !== undefined) {
         if (cache.size >= 128) {
-          fontMap.delete(text);
-          fontMap.set(text, hit);
+          fontMap.delete(measureTextStr);
+          fontMap.set(measureTextStr, hit);
           cache.byFont.delete(font);
           cache.byFont.set(font, fontMap);
         }
@@ -543,7 +545,7 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     }
     if (fontReady) {
       try {
-        const m = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+        const m = ctx.measureText(measureTextStr) as { readonly width?: unknown } | null | undefined;
         if (m != null && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) {
           width = m.width;
         }
@@ -553,7 +555,7 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     }
   }
   if (width < 0) {
-    let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
+    let u = 0; for (let i = 0; i < measureTextStr.length; i += 1) u += measureTextStr.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
   const ceiled = Math.ceil(width);
@@ -863,12 +865,14 @@ export function releaseBossStageContextCaches(ctx?: CanvasRenderingContext2D | n
     METRICS_PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
     clearBossStatusSnapScratch();
     clearBossStatusDrawScratch();
+    resetBossStrCache();
     return;
   }
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
     return;
   }
   clearBossStatusSnapScratch();
+  resetBossStrCache();
   try {
     const widthCache = WIDTH_CACHE.get(ctx);
     if (widthCache !== undefined) {
@@ -906,6 +910,46 @@ const strCache = {
   rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制', intUltraCompactT: '打断：按机制反制',
   entArch: null as string | null, entTag: '', entWarn: '',
 };
+
+function resetBossStrCache(): void {
+  strCache.hp = -1;
+  strCache.maxHp = -1;
+  strCache.shield = -1;
+  strCache.weak = -1;
+  strCache.host = -1;
+  strCache.enrage = -1;
+  strCache.title = '';
+  strCache.name = '';
+  strCache.sel = false;
+  strCache.rawPh = null;
+  strCache.rawIn = null;
+  strCache.hpT = '';
+  strCache.shT = '';
+  strCache.wkT = '';
+  strCache.hsT = '';
+  strCache.enT = '';
+  strCache.nmL = '';
+  strCache.phT = '';
+  strCache.inT = '';
+  strCache.ultName = '';
+  strCache.rem = -1;
+  strCache.pow = -1;
+  strCache.powTgtRow = '';
+  strCache.chgL = '';
+  strCache.chgCompactL = '';
+  strCache.chgShortL = '';
+  strCache.rawTgt = null;
+  strCache.tgtT = '';
+  strCache.rawInt = null;
+  strCache.intShield = -1;
+  strCache.intHasAdds = true;
+  strCache.intT = '打断：按机制反制';
+  strCache.intCompactT = '打断：按机制反制';
+  strCache.intUltraCompactT = '打断：按机制反制';
+  strCache.entArch = null;
+  strCache.entTag = '';
+  strCache.entWarn = '';
+}
 
 const COMPACT_ALREADY_WEAK_RE = /蓄力期再施弱即破[(（]已有(\d+)层[)）]/g;
 const ULTRA_COMPACT_ALREADY_WEAK_RE = /(?:蓄力期)?再施弱(?:即破|触发)[(（](?:已有\d+层|已\d+\/\d+)[)）]/g;
@@ -3740,7 +3784,8 @@ const PREWARM_WIDTH_ENTRIES: readonly PrewarmWidthEntry[] = [
   { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「破晓毒渊」' },
   { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·蓄力' },
   { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 余2回·蓄力' },
-  // Threshold percentage badges
+  // Threshold percentage badges & F5 P1->P2 initial shield badge
+  { font: FONT_MONO_12, fontPx: 12, text: '盾 +40' },
   { font: FONT_MONO_12, fontPx: 12, text: '50%' },
   { font: FONT_MONO_12, fontPx: 12, text: '65%' },
   { font: FONT_MONO_12, fontPx: 12, text: '30%' },

@@ -11,7 +11,7 @@
  *   and graceful degradation under unavailable/throwing/corrupted storage.
  */
 
-import type { Input, RunState, SimEvent } from '../sim/index';
+import type { Input, RunState } from '../sim/index';
 
 export const ONBOARDING_FUNNEL_STORAGE_KEY = 'nightcodex.onboarding.funnel.v1';
 export const ONBOARDING_FUNNEL_SCHEMA_VERSION = 1 as const;
@@ -168,7 +168,13 @@ const MAX_FUNNEL_FLOOR = 1000;
 const MAX_DETAIL_LEN = 64;
 const MAX_DEATH_CAUSE_LEN = 128;
 const MAX_JSON_BYTES = 65_536;
-const MAX_SCAN_DEPTH = 16;
+const MAX_LAST_EVENTS_SCAN = 256;
+const MAX_PARTY_MEMBERS_SCAN = 16;
+const MAX_BATTLE_ENEMIES_SCAN = 16;
+const MAX_RELICS_SCAN = 512;
+const MAX_STARTING_RELIC_IDS_SCAN = 512;
+const MAX_UNIT_STATUSES_SCAN = 64;
+const MAX_COOLDOWN_KEYS_SCAN = 256;
 
 /**
  * Tamper-proof O(1) cache of canonical `OnboardingFunnelState` objects produced
@@ -186,11 +192,40 @@ function isCachedCanonicalFunnel(value: unknown): value is OnboardingFunnelState
   );
 }
 
+function findMinMilestoneReachedAtMs(
+  milestones: Readonly<Partial<Record<OnboardingFunnelStepId, OnboardingFunnelMilestone>>>,
+): number | null {
+  let minMs: number | null = null;
+  for (let i = 0; i < ONBOARDING_FUNNEL_STEPS.length; i += 1) {
+    const stepId = ONBOARDING_FUNNEL_STEPS[i]!;
+    if (Object.prototype.hasOwnProperty.call(milestones, stepId)) {
+      const entry = milestones[stepId];
+      if (entry !== undefined && (minMs === null || entry.reachedAtMs < minMs)) {
+        minMs = entry.reachedAtMs;
+      }
+    }
+  }
+  return minMs;
+}
+
 function finalizeCanonicalFunnel(state: OnboardingFunnelState): OnboardingFunnelState {
-  Object.freeze(state.milestones);
-  Object.freeze(state);
-  CANONICAL_FUNNEL_STATES.add(state);
-  return state;
+  const minMilestoneMs = findMinMilestoneReachedAtMs(state.milestones);
+  const safeState: OnboardingFunnelState =
+    minMilestoneMs !== null && state.startedAtMs === null
+      ? {
+          schemaVersion: state.schemaVersion,
+          startedAtMs: minMilestoneMs,
+          runsObserved: state.runsObserved,
+          firstRunOutcome: state.firstRunOutcome,
+          firstRunFloorReached: state.firstRunFloorReached,
+          firstRunDeathCause: state.firstRunDeathCause,
+          milestones: state.milestones,
+        }
+      : state;
+  Object.freeze(safeState.milestones);
+  Object.freeze(safeState);
+  CANONICAL_FUNNEL_STATES.add(safeState);
+  return safeState;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,69 +236,195 @@ function isUnsafeKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isNonArrayObject(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeHasOwn(obj: object, key: PropertyKey): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return false;
+  }
+}
+
+function safeReadProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null) {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+interface OwnPropReadResult {
+  readonly present: boolean;
+  readonly ok: boolean;
+  readonly value: unknown;
+}
+
+function readEnumerableOwnPropOnce(obj: Record<string, unknown>, key: string): OwnPropReadResult {
+  try {
+    if (!Object.prototype.propertyIsEnumerable.call(obj, key)) {
+      return { present: false, ok: true, value: undefined };
+    }
+    return { present: true, ok: true, value: obj[key] };
+  } catch {
+    return { present: true, ok: false, value: undefined };
+  }
+}
+
+interface OwnRecordShape {
+  readonly allOwnKeysAllowedAndEnumerableData: boolean;
+  readonly hasNonAllowedEnumerableKey: boolean;
+}
+
+function inspectOwnRecordShape(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  requireAllAllowed: boolean,
+): OwnRecordShape {
+  try {
+    const ownNames = Object.getOwnPropertyNames(record);
+    const ownSymbols = Object.getOwnPropertySymbols(record);
+    let allOk = ownSymbols.length === 0 && ownNames.length <= allowed.size;
+    if (requireAllAllowed && ownNames.length !== allowed.size) {
+      allOk = false;
+    }
+    if (allOk) {
+      for (let i = 0; i < ownNames.length; i += 1) {
+        const key = ownNames[i]!;
+        if (!allowed.has(key)) {
+          if (Object.prototype.propertyIsEnumerable.call(record, key)) {
+            return {
+              allOwnKeysAllowedAndEnumerableData: false,
+              hasNonAllowedEnumerableKey: true,
+            };
+          }
+          allOk = false;
+          continue;
+        }
+        const desc = Object.getOwnPropertyDescriptor(record, key);
+        if (
+          desc === undefined ||
+          !desc.enumerable ||
+          desc.get !== undefined ||
+          desc.set !== undefined
+        ) {
+          allOk = false;
+        }
+      }
+      if (allOk) {
+        return { allOwnKeysAllowedAndEnumerableData: true, hasNonAllowedEnumerableKey: false };
+      }
+    }
+    let enumSeen = 0;
+    for (const key in record) {
+      if (Object.prototype.propertyIsEnumerable.call(record, key)) {
+        if (!allowed.has(key)) {
+          return { allOwnKeysAllowedAndEnumerableData: false, hasNonAllowedEnumerableKey: true };
+        }
+        enumSeen += 1;
+        if (enumSeen > allowed.size) {
+          return { allOwnKeysAllowedAndEnumerableData: false, hasNonAllowedEnumerableKey: true };
+        }
+      }
+    }
+    return { allOwnKeysAllowedAndEnumerableData: false, hasNonAllowedEnumerableKey: false };
+  } catch {
+    return { allOwnKeysAllowedAndEnumerableData: false, hasNonAllowedEnumerableKey: true };
+  }
+}
+
+function safeArrayScanLimit(arr: readonly unknown[], cap: number): number {
+  try {
+    const rawLen = arr.length;
+    if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+      return 0;
+    }
+    return Math.min(Math.floor(rawLen), cap);
+  } catch {
+    return 0;
+  }
+}
+
+function safeReadArrayElement(arr: readonly unknown[], index: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return undefined;
+    }
+    return arr[index];
+  } catch {
+    return undefined;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto: unknown = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) {
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return false;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(value, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(value, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(value, 'prototype')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
     return false;
   }
-  if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  ) {
-    return false;
-  }
-  return true;
 }
 
 function hasOnlyAllowedKeys(
   record: Record<string, unknown>,
   allowed: ReadonlySet<string>,
 ): boolean {
-  for (const key in record) {
-    if (Object.prototype.hasOwnProperty.call(record, key) && !allowed.has(key)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
-  if (depth > MAX_SCAN_DEPTH) {
-    return true;
-  }
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      if (containsUnsafeOwnKey(value[i], depth + 1)) {
-        return true;
+  try {
+    let seen = 0;
+    for (const key in record) {
+      if (Object.prototype.propertyIsEnumerable.call(record, key)) {
+        if (!allowed.has(key)) {
+          return false;
+        }
+        seen += 1;
+        if (seen > allowed.size) {
+          return false;
+        }
       }
     }
+    return true;
+  } catch {
     return false;
   }
-  if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  ) {
-    return true;
-  }
-  const keys = Object.keys(value);
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    if (isUnsafeKey(key)) {
-      return true;
-    }
-    if (containsUnsafeOwnKey((value as Record<string, unknown>)[key], depth + 1)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function isNonNegSafeInt(value: unknown): value is number {
@@ -324,119 +485,246 @@ function hasCanonicalMilestone(
   funnel: OnboardingFunnelState,
   stepId: OnboardingFunnelStepId,
 ): boolean {
-  return (
-    Object.prototype.hasOwnProperty.call(funnel.milestones, stepId) &&
-    funnel.milestones[stepId] !== undefined
-  );
+  if (CANONICAL_FUNNEL_STATES.has(funnel)) {
+    return (
+      Object.prototype.hasOwnProperty.call(funnel.milestones, stepId) &&
+      funnel.milestones[stepId] !== undefined
+    );
+  }
+  try {
+    const milestones = funnel.milestones;
+    return (
+      typeof milestones === 'object' &&
+      milestones !== null &&
+      Object.prototype.propertyIsEnumerable.call(milestones, stepId) &&
+      milestones[stepId] !== undefined
+    );
+  } catch {
+    return false;
+  }
 }
 
-function isCanonicalOnboardingFunnelState(value: unknown): value is OnboardingFunnelState {
+interface ParsedMilestoneResult {
+  readonly milestone: OnboardingFunnelMilestone | null;
+  readonly isCanonical: boolean;
+}
+
+function parseFunnelMilestoneSingleRead(value: unknown): ParsedMilestoneResult {
   if (!isPlainRecord(value)) {
-    return false;
+    return { milestone: null, isCanonical: false };
   }
-  let topKeyCount = 0;
-  for (const key in value) {
-    if (Object.prototype.hasOwnProperty.call(value, key)) {
-      if (!VALID_TOP_LEVEL_KEYS.has(key)) {
-        return false;
-      }
-      topKeyCount += 1;
-    }
+  const shape = inspectOwnRecordShape(value, VALID_MILESTONE_KEYS, false);
+  if (shape.hasNonAllowedEnumerableKey) {
+    return { milestone: null, isCanonical: false };
   }
-  if (topKeyCount !== VALID_TOP_LEVEL_KEYS.size) {
-    return false;
-  }
-  if (value['schemaVersion'] !== ONBOARDING_FUNNEL_SCHEMA_VERSION) {
-    return false;
-  }
-  const startedAtMs = value['startedAtMs'];
-  if (startedAtMs !== null && !isNonNegSafeInt(startedAtMs)) {
-    return false;
-  }
-  const runsObserved = value['runsObserved'];
-  if (!isNonNegSafeInt(runsObserved) || runsObserved > MAX_BOUNDED_FUNNEL_INT) {
-    return false;
-  }
-  const firstRunOutcome = value['firstRunOutcome'];
-  if (firstRunOutcome !== null && firstRunOutcome !== 'victory' && firstRunOutcome !== 'defeat') {
-    return false;
-  }
-  const firstRunFloorReached = value['firstRunFloorReached'];
+
+  const reachedAtRead = readEnumerableOwnPropOnce(value, 'reachedAtMs');
+  const elapsedRead = readEnumerableOwnPropOnce(value, 'elapsedFromStartMs');
+  const runNumberRead = readEnumerableOwnPropOnce(value, 'runNumber');
+  const floorRead = readEnumerableOwnPropOnce(value, 'floor');
+  const stepsRead = readEnumerableOwnPropOnce(value, 'stepsTaken');
+  const detailRead = readEnumerableOwnPropOnce(value, 'detail');
+
   if (
-    firstRunFloorReached !== null &&
-    (!isNonNegSafeInt(firstRunFloorReached) ||
-      firstRunFloorReached < 1 ||
-      firstRunFloorReached > MAX_FUNNEL_FLOOR)
+    !reachedAtRead.ok ||
+    !elapsedRead.ok ||
+    !runNumberRead.ok ||
+    !floorRead.ok ||
+    !stepsRead.ok ||
+    !detailRead.ok
   ) {
-    return false;
+    return { milestone: null, isCanonical: false };
   }
-  const firstRunDeathCause = value['firstRunDeathCause'];
+
+  const reachedAtMs = reachedAtRead.value;
+  const elapsedFromStartMs = elapsedRead.value;
+  const runNumber = runNumberRead.value;
+  const floor = floorRead.value;
+  const stepsTaken = stepsRead.value;
+  const detail = detailRead.value;
+
   if (
-    firstRunDeathCause !== null &&
-    !isValidOptionalBoundedString(firstRunDeathCause, MAX_DEATH_CAUSE_LEN)
+    !isNonNegSafeInt(reachedAtMs) ||
+    !isNonNegSafeInt(elapsedFromStartMs) ||
+    !isNonNegSafeInt(runNumber) ||
+    runNumber > MAX_BOUNDED_FUNNEL_INT ||
+    !isNonNegSafeInt(floor) ||
+    floor > MAX_FUNNEL_FLOOR ||
+    !isNonNegSafeInt(stepsTaken) ||
+    stepsTaken > MAX_BOUNDED_FUNNEL_INT
   ) {
-    return false;
+    return { milestone: null, isCanonical: false };
   }
-  const rawMilestones = value['milestones'];
-  if (!isPlainRecord(rawMilestones)) {
-    return false;
+  if (detail !== undefined && !isValidOptionalBoundedString(detail, MAX_DETAIL_LEN)) {
+    return { milestone: null, isCanonical: false };
   }
-  let milestoneCount = 0;
-  for (const key in rawMilestones) {
-    if (!Object.prototype.hasOwnProperty.call(rawMilestones, key)) {
-      continue;
-    }
-    if (!isValidFunnelStepId(key)) {
-      return false;
-    }
-    if (!isValidFunnelMilestone(rawMilestones[key])) {
-      return false;
-    }
-    milestoneCount += 1;
-  }
-  if (milestoneCount > 0 && startedAtMs === null) {
-    return false;
-  }
-  return true;
+
+  const isCanonical =
+    shape.allOwnKeysAllowedAndEnumerableData &&
+    reachedAtRead.present &&
+    elapsedRead.present &&
+    runNumberRead.present &&
+    floorRead.present &&
+    stepsRead.present &&
+    (!detailRead.present || detail !== undefined);
+
+  return {
+    milestone: Object.freeze({
+      reachedAtMs,
+      elapsedFromStartMs,
+      runNumber,
+      floor,
+      stepsTaken,
+      ...(detail !== undefined ? { detail } : {}),
+    }),
+    isCanonical,
+  };
 }
 
-function normalizeFunnelBase(funnel: unknown): OnboardingFunnelState {
-  if (isCachedCanonicalFunnel(funnel)) {
-    return funnel;
-  }
-  if (isCanonicalOnboardingFunnelState(funnel)) {
-    return funnel;
-  }
+interface ResolvedFunnelBase {
+  readonly snapshot: OnboardingFunnelState;
+  readonly canonicalOriginal: OnboardingFunnelState | null;
+}
+
+function resolveNonCachedFunnelBase(funnel: unknown): ResolvedFunnelBase {
   if (!isPlainRecord(funnel)) {
-    return createEmptyOnboardingFunnel();
+    return { snapshot: createEmptyOnboardingFunnel(), canonicalOriginal: null };
   }
-  const milestones = cloneMilestones(funnel['milestones']);
+
+  const topShape = inspectOwnRecordShape(funnel, VALID_TOP_LEVEL_KEYS, true);
+  let isCanonical = topShape.allOwnKeysAllowedAndEnumerableData;
+
+  const schemaRead = readEnumerableOwnPropOnce(funnel, 'schemaVersion');
+  const startedAtRead = readEnumerableOwnPropOnce(funnel, 'startedAtMs');
+  const runsObservedRead = readEnumerableOwnPropOnce(funnel, 'runsObserved');
+  const outcomeRead = readEnumerableOwnPropOnce(funnel, 'firstRunOutcome');
+  const floorRead = readEnumerableOwnPropOnce(funnel, 'firstRunFloorReached');
+  const deathCauseRead = readEnumerableOwnPropOnce(funnel, 'firstRunDeathCause');
+  const milestonesRead = readEnumerableOwnPropOnce(funnel, 'milestones');
+
+  if (
+    !schemaRead.ok ||
+    !startedAtRead.ok ||
+    !runsObservedRead.ok ||
+    !outcomeRead.ok ||
+    !floorRead.ok ||
+    !deathCauseRead.ok ||
+    !milestonesRead.ok
+  ) {
+    isCanonical = false;
+  }
+
+  if (!schemaRead.present || schemaRead.value !== ONBOARDING_FUNNEL_SCHEMA_VERSION) {
+    isCanonical = false;
+  }
+
+  const rawStartedAtMs = startedAtRead.value;
+  if (!startedAtRead.present || (rawStartedAtMs !== null && !isNonNegSafeInt(rawStartedAtMs))) {
+    isCanonical = false;
+  }
+
+  const rawRunsObserved = runsObservedRead.value;
+  if (
+    !runsObservedRead.present ||
+    !isNonNegSafeInt(rawRunsObserved) ||
+    rawRunsObserved > MAX_BOUNDED_FUNNEL_INT
+  ) {
+    isCanonical = false;
+  }
+
+  const rawOutcome = outcomeRead.value;
+  if (
+    !outcomeRead.present ||
+    (rawOutcome !== null && rawOutcome !== 'victory' && rawOutcome !== 'defeat')
+  ) {
+    isCanonical = false;
+  }
+
+  const rawFloor = floorRead.value;
+  if (
+    !floorRead.present ||
+    (rawFloor !== null &&
+      (!isNonNegSafeInt(rawFloor) || rawFloor < 1 || rawFloor > MAX_FUNNEL_FLOOR))
+  ) {
+    isCanonical = false;
+  }
+
+  const rawDeathCause = deathCauseRead.value;
+  if (
+    !deathCauseRead.present ||
+    (rawDeathCause !== null && !isValidOptionalBoundedString(rawDeathCause, MAX_DEATH_CAUSE_LEN))
+  ) {
+    isCanonical = false;
+  }
+
+  const rawMilestones = milestonesRead.value;
+  const milestones: Partial<Record<OnboardingFunnelStepId, OnboardingFunnelMilestone>> = {};
+  let recordedCount = 0;
   let minMilestoneReachedAtMs: number | null = null;
-  for (let i = 0; i < ONBOARDING_FUNNEL_STEPS.length; i += 1) {
-    const stepId = ONBOARDING_FUNNEL_STEPS[i]!;
-    const entry = milestones[stepId];
-    if (
-      entry !== undefined &&
-      (minMilestoneReachedAtMs === null || entry.reachedAtMs < minMilestoneReachedAtMs)
-    ) {
-      minMilestoneReachedAtMs = entry.reachedAtMs;
+
+  if (!milestonesRead.present || !isPlainRecord(rawMilestones)) {
+    isCanonical = false;
+  } else {
+    const milestonesShape = inspectOwnRecordShape(
+      rawMilestones,
+      ONBOARDING_FUNNEL_STEP_SET,
+      false,
+    );
+    if (!milestonesShape.allOwnKeysAllowedAndEnumerableData) {
+      isCanonical = false;
+    }
+    for (let i = 0; i < ONBOARDING_FUNNEL_STEPS.length; i += 1) {
+      const stepId = ONBOARDING_FUNNEL_STEPS[i]!;
+      const entryRead = readEnumerableOwnPropOnce(rawMilestones, stepId);
+      if (!entryRead.ok) {
+        isCanonical = false;
+        continue;
+      }
+      if (!entryRead.present) {
+        continue;
+      }
+      const parsed = parseFunnelMilestoneSingleRead(entryRead.value);
+      if (!parsed.isCanonical) {
+        isCanonical = false;
+      }
+      if (parsed.milestone !== null) {
+        milestones[stepId] = parsed.milestone;
+        recordedCount += 1;
+        if (
+          minMilestoneReachedAtMs === null ||
+          parsed.milestone.reachedAtMs < minMilestoneReachedAtMs
+        ) {
+          minMilestoneReachedAtMs = parsed.milestone.reachedAtMs;
+        }
+      }
     }
   }
-  const rawStartedAtMs = funnel['startedAtMs'];
-  const startedAtMs: number | null =
+
+  if (recordedCount > 0 && rawStartedAtMs === null) {
+    isCanonical = false;
+  }
+
+  const clampedStartedAtMs: number | null =
     typeof rawStartedAtMs === 'number' && Number.isFinite(rawStartedAtMs)
       ? clampNonNegInt(rawStartedAtMs, 0, Number.MAX_SAFE_INTEGER)
       : minMilestoneReachedAtMs;
-  return finalizeCanonicalFunnel({
+  const startedAtMs: number | null =
+    recordedCount > 0 && clampedStartedAtMs === null ? minMilestoneReachedAtMs : clampedStartedAtMs;
+
+  const snapshot = finalizeCanonicalFunnel({
     schemaVersion: ONBOARDING_FUNNEL_SCHEMA_VERSION,
     startedAtMs,
-    runsObserved: clampNonNegInt(funnel['runsObserved'], 0, MAX_BOUNDED_FUNNEL_INT),
-    firstRunOutcome: normalizeFirstRunOutcome(funnel['firstRunOutcome']),
-    firstRunFloorReached: normalizeFirstRunFloorReached(funnel['firstRunFloorReached']),
-    firstRunDeathCause:
-      sanitizeOptionalText(funnel['firstRunDeathCause'], MAX_DEATH_CAUSE_LEN) ?? null,
+    runsObserved: clampNonNegInt(rawRunsObserved, 0, MAX_BOUNDED_FUNNEL_INT),
+    firstRunOutcome: normalizeFirstRunOutcome(rawOutcome),
+    firstRunFloorReached: normalizeFirstRunFloorReached(rawFloor),
+    firstRunDeathCause: sanitizeOptionalText(rawDeathCause, MAX_DEATH_CAUSE_LEN) ?? null,
     milestones,
   });
+
+  return {
+    snapshot,
+    canonicalOriginal: isCanonical ? (funnel as unknown as OnboardingFunnelState) : null,
+  };
 }
 
 function normalizeFirstRunOutcome(value: unknown): 'victory' | 'defeat' | null {
@@ -462,109 +750,66 @@ function areAllStepObservableMilestonesRecorded(funnel: OnboardingFunnelState): 
   return true;
 }
 
-function cloneMilestone(milestone: OnboardingFunnelMilestone): OnboardingFunnelMilestone {
-  return Object.freeze({
-    reachedAtMs: milestone.reachedAtMs,
-    elapsedFromStartMs: milestone.elapsedFromStartMs,
-    runNumber: milestone.runNumber,
-    floor: milestone.floor,
-    stepsTaken: milestone.stepsTaken,
-    ...(milestone.detail !== undefined ? { detail: milestone.detail } : {}),
-  });
-}
-
 function cloneCanonicalMilestones(
   safeFunnel: OnboardingFunnelState,
 ): Partial<Record<OnboardingFunnelStepId, OnboardingFunnelMilestone>> {
   const next: Partial<Record<OnboardingFunnelStepId, OnboardingFunnelMilestone>> = {};
   const src = safeFunnel.milestones;
-  const alreadyFrozen = CANONICAL_FUNNEL_STATES.has(safeFunnel);
   for (let i = 0; i < ONBOARDING_FUNNEL_STEPS.length; i += 1) {
     const stepId = ONBOARDING_FUNNEL_STEPS[i]!;
     if (Object.prototype.hasOwnProperty.call(src, stepId)) {
       const entry = src[stepId];
       if (entry !== undefined) {
-        next[stepId] = alreadyFrozen ? entry : cloneMilestone(entry);
+        next[stepId] = entry;
       }
     }
   }
   return next;
-}
-
-function cloneMilestones(
-  milestones: unknown,
-): Partial<Record<OnboardingFunnelStepId, OnboardingFunnelMilestone>> {
-  const next: Partial<Record<OnboardingFunnelStepId, OnboardingFunnelMilestone>> = {};
-  if (!isPlainRecord(milestones)) {
-    return next;
-  }
-  for (let i = 0; i < ONBOARDING_FUNNEL_STEPS.length; i += 1) {
-    const stepId = ONBOARDING_FUNNEL_STEPS[i]!;
-    if (Object.prototype.hasOwnProperty.call(milestones, stepId)) {
-      const entry = milestones[stepId];
-      if (isValidFunnelMilestone(entry)) {
-        next[stepId] = cloneMilestone(entry);
-      }
-    }
-  }
-  return next;
-}
-
-function isValidFunnelMilestone(value: unknown): value is OnboardingFunnelMilestone {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_MILESTONE_KEYS)) {
-    return false;
-  }
-  const reachedAtMs = value['reachedAtMs'];
-  const elapsedFromStartMs = value['elapsedFromStartMs'];
-  const runNumber = value['runNumber'];
-  const floor = value['floor'];
-  const stepsTaken = value['stepsTaken'];
-  const detail = value['detail'];
-
-  if (
-    !isNonNegSafeInt(reachedAtMs) ||
-    !isNonNegSafeInt(elapsedFromStartMs) ||
-    !isNonNegSafeInt(runNumber) ||
-    runNumber > MAX_BOUNDED_FUNNEL_INT ||
-    !isNonNegSafeInt(floor) ||
-    floor > MAX_FUNNEL_FLOOR ||
-    !isNonNegSafeInt(stepsTaken) ||
-    stepsTaken > MAX_BOUNDED_FUNNEL_INT
-  ) {
-    return false;
-  }
-  if (detail !== undefined && !isValidOptionalBoundedString(detail, MAX_DETAIL_LEN)) {
-    return false;
-  }
-  return true;
 }
 
 function validateOnboardingFunnelState(value: unknown): OnboardingFunnelState | null {
   if (isCachedCanonicalFunnel(value)) {
     return value;
   }
-  if (containsUnsafeOwnKey(value) || !isPlainRecord(value)) {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_TOP_LEVEL_KEYS)) {
     return null;
   }
-  if (!hasOnlyAllowedKeys(value, VALID_TOP_LEVEL_KEYS)) {
+  const schemaRead = readEnumerableOwnPropOnce(value, 'schemaVersion');
+  const startedAtRead = readEnumerableOwnPropOnce(value, 'startedAtMs');
+  const runsObservedRead = readEnumerableOwnPropOnce(value, 'runsObserved');
+  const outcomeRead = readEnumerableOwnPropOnce(value, 'firstRunOutcome');
+  const floorRead = readEnumerableOwnPropOnce(value, 'firstRunFloorReached');
+  const deathCauseRead = readEnumerableOwnPropOnce(value, 'firstRunDeathCause');
+  const milestonesRead = readEnumerableOwnPropOnce(value, 'milestones');
+
+  if (
+    !schemaRead.ok ||
+    !startedAtRead.ok ||
+    !runsObservedRead.ok ||
+    !outcomeRead.ok ||
+    !floorRead.ok ||
+    !deathCauseRead.ok ||
+    !milestonesRead.ok
+  ) {
     return null;
   }
-  if (value['schemaVersion'] !== ONBOARDING_FUNNEL_SCHEMA_VERSION) {
+
+  if (schemaRead.value !== ONBOARDING_FUNNEL_SCHEMA_VERSION) {
     return null;
   }
-  const startedAtMs = value['startedAtMs'];
+  const startedAtMs = startedAtRead.value;
   if (startedAtMs !== null && !isNonNegSafeInt(startedAtMs)) {
     return null;
   }
-  const runsObserved = value['runsObserved'];
+  const runsObserved = runsObservedRead.value;
   if (!isNonNegSafeInt(runsObserved) || runsObserved > MAX_BOUNDED_FUNNEL_INT) {
     return null;
   }
-  const firstRunOutcome = value['firstRunOutcome'];
+  const firstRunOutcome = outcomeRead.value;
   if (firstRunOutcome !== null && firstRunOutcome !== 'victory' && firstRunOutcome !== 'defeat') {
     return null;
   }
-  const firstRunFloorReached = value['firstRunFloorReached'];
+  const firstRunFloorReached = floorRead.value;
   if (
     firstRunFloorReached !== null &&
     (!isNonNegSafeInt(firstRunFloorReached) ||
@@ -573,38 +818,49 @@ function validateOnboardingFunnelState(value: unknown): OnboardingFunnelState | 
   ) {
     return null;
   }
-  const firstRunDeathCause = value['firstRunDeathCause'];
+  const firstRunDeathCause = deathCauseRead.value;
   if (
     firstRunDeathCause !== null &&
     !isValidOptionalBoundedString(firstRunDeathCause, MAX_DEATH_CAUSE_LEN)
   ) {
     return null;
   }
-  const rawMilestones = value['milestones'];
+  const rawMilestones = milestonesRead.value;
   if (!isPlainRecord(rawMilestones)) {
     return null;
   }
 
   const milestones: Partial<Record<OnboardingFunnelStepId, OnboardingFunnelMilestone>> = {};
-  const milestoneKeys = Object.keys(rawMilestones);
-  for (let i = 0; i < milestoneKeys.length; i += 1) {
-    const key = milestoneKeys[i]!;
-    if (!isValidFunnelStepId(key)) {
-      return null;
+  let seenMilestoneKeys = 0;
+  let recordedCount = 0;
+  try {
+    for (const key in rawMilestones) {
+      if (!Object.prototype.propertyIsEnumerable.call(rawMilestones, key)) {
+        continue;
+      }
+      if (!isValidFunnelStepId(key)) {
+        return null;
+      }
+      seenMilestoneKeys += 1;
+      if (seenMilestoneKeys > ONBOARDING_FUNNEL_STEPS.length) {
+        return null;
+      }
+      const rawEntry = rawMilestones[key];
+      if (rawEntry === undefined) {
+        continue;
+      }
+      const parsed = parseFunnelMilestoneSingleRead(rawEntry);
+      if (parsed.milestone === null) {
+        return null;
+      }
+      milestones[key] = parsed.milestone;
+      recordedCount += 1;
     }
-    const rawEntry = Object.prototype.hasOwnProperty.call(rawMilestones, key)
-      ? rawMilestones[key]
-      : undefined;
-    if (rawEntry === undefined) {
-      continue;
-    }
-    if (!isValidFunnelMilestone(rawEntry)) {
-      return null;
-    }
-    milestones[key] = cloneMilestone(rawEntry);
+  } catch {
+    return null;
   }
 
-  if (Object.keys(milestones).length > 0 && startedAtMs === null) {
+  if (recordedCount > 0 && startedAtMs === null) {
     return null;
   }
 
@@ -640,28 +896,34 @@ export function recordFunnelMilestone(
   stepId: OnboardingFunnelStepId,
   ctx: RecordFunnelMilestoneContext,
 ): OnboardingFunnelState {
-  const safeFunnel = normalizeFunnelBase(funnel);
+  const cached = isCachedCanonicalFunnel(funnel);
+  const resolved = cached ? null : resolveNonCachedFunnelBase(funnel);
+  const snapshot = cached ? funnel : resolved!.snapshot;
+  const passthrough = cached ? funnel : resolved!.canonicalOriginal;
   if (!isValidFunnelStepId(stepId) || !isPlainRecord(ctx)) {
-    return safeFunnel;
+    return passthrough ?? snapshot;
   }
-  if (hasCanonicalMilestone(safeFunnel, stepId)) {
-    return safeFunnel;
+  if (hasCanonicalMilestone(snapshot, stepId)) {
+    return passthrough ?? snapshot;
   }
-  const reachedAtMs = clampNonNegInt(ctx.nowMs, 0, Number.MAX_SAFE_INTEGER);
-  const startedAtMs = safeFunnel.startedAtMs !== null ? safeFunnel.startedAtMs : reachedAtMs;
+  const reachedAtMs = clampNonNegInt(safeReadProp(ctx, 'nowMs'), 0, Number.MAX_SAFE_INTEGER);
+  const startedAtMs = snapshot.startedAtMs !== null ? snapshot.startedAtMs : reachedAtMs;
   const elapsedFromStartMs = Math.max(0, reachedAtMs - startedAtMs);
-  const safeRunsObserved = safeFunnel.runsObserved;
+  const safeRunsObserved = snapshot.runsObserved;
   const defaultRunNumber = Math.max(1, safeRunsObserved);
+  const rawRunNumber = safeReadProp(ctx, 'runNumber');
   const runNumber = clampNonNegInt(
-    ctx.runNumber ?? defaultRunNumber,
+    rawRunNumber ?? defaultRunNumber,
     defaultRunNumber,
     MAX_BOUNDED_FUNNEL_INT,
   );
-  const floor = clampNonNegInt(ctx.floor ?? 0, 0, MAX_FUNNEL_FLOOR);
-  const stepsTaken = clampNonNegInt(ctx.stepsTaken ?? 0, 0, MAX_BOUNDED_FUNNEL_INT);
-  const detail = sanitizeOptionalText(ctx.detail, MAX_DETAIL_LEN);
+  const rawFloor = safeReadProp(ctx, 'floor');
+  const floor = clampNonNegInt(rawFloor ?? 0, 0, MAX_FUNNEL_FLOOR);
+  const rawSteps = safeReadProp(ctx, 'stepsTaken');
+  const stepsTaken = clampNonNegInt(rawSteps ?? 0, 0, MAX_BOUNDED_FUNNEL_INT);
+  const detail = sanitizeOptionalText(safeReadProp(ctx, 'detail'), MAX_DETAIL_LEN);
 
-  const nextMilestones = cloneCanonicalMilestones(safeFunnel);
+  const nextMilestones = cloneCanonicalMilestones(snapshot);
   nextMilestones[stepId] = Object.freeze({
     reachedAtMs,
     elapsedFromStartMs,
@@ -675,9 +937,9 @@ export function recordFunnelMilestone(
     schemaVersion: ONBOARDING_FUNNEL_SCHEMA_VERSION,
     startedAtMs,
     runsObserved: safeRunsObserved,
-    firstRunOutcome: safeFunnel.firstRunOutcome,
-    firstRunFloorReached: safeFunnel.firstRunFloorReached,
-    firstRunDeathCause: safeFunnel.firstRunDeathCause,
+    firstRunOutcome: snapshot.firstRunOutcome,
+    firstRunFloorReached: snapshot.firstRunFloorReached,
+    firstRunDeathCause: snapshot.firstRunDeathCause,
     milestones: nextMilestones,
   });
 }
@@ -688,44 +950,51 @@ export function observeRunStartForFunnel(
   metaRunsAttempted: number,
   nowMs: number,
 ): OnboardingFunnelState {
-  const safeFunnel = normalizeFunnelBase(funnel);
+  const cached = isCachedCanonicalFunnel(funnel);
+  const resolved = cached ? null : resolveNonCachedFunnelBase(funnel);
+  const snapshot = cached ? funnel : resolved!.snapshot;
+  const passthrough = cached ? funnel : resolved!.canonicalOriginal;
   if (!isPlainRecord(state)) {
-    return safeFunnel;
+    return passthrough ?? snapshot;
   }
   const safeMetaRuns = clampNonNegInt(metaRunsAttempted, 0, MAX_BOUNDED_FUNNEL_INT);
-  const safeSeed = clampNonNegInt(state.seed, 0, Number.MAX_SAFE_INTEGER);
+  const safeSeed = clampNonNegInt(safeReadProp(state, 'seed'), 0, Number.MAX_SAFE_INTEGER);
   const seedDetail = `seed:${safeSeed}`;
-  const existingRun1 = hasCanonicalMilestone(safeFunnel, 'run1_started')
-    ? safeFunnel.milestones.run1_started
+  const existingRun1 = hasCanonicalMilestone(snapshot, 'run1_started')
+    ? snapshot.milestones.run1_started
     : undefined;
   if (
     safeMetaRuns === 0 &&
-    !hasCanonicalMilestone(safeFunnel, 'first_run_ended') &&
+    !hasCanonicalMilestone(snapshot, 'first_run_ended') &&
     existingRun1 !== undefined &&
     existingRun1.detail === seedDetail
   ) {
-    return safeFunnel;
+    return passthrough ?? snapshot;
   }
 
   const safeNowMs = clampNonNegInt(nowMs, 0, Number.MAX_SAFE_INTEGER);
-  const safeFloor = Math.max(1, clampNonNegInt(state.floor, 1, MAX_FUNNEL_FLOOR));
-  const stateStats = isPlainRecord(state.stats) ? state.stats : null;
-  const safeSteps = clampNonNegInt(stateStats?.stepsTaken, 0, MAX_BOUNDED_FUNNEL_INT);
-  const safeRunsObserved = safeFunnel.runsObserved;
+  const safeFloor = Math.max(1, clampNonNegInt(safeReadProp(state, 'floor'), 1, MAX_FUNNEL_FLOOR));
+  const rawStateStats = safeReadProp(state, 'stats');
+  const stateStats = isPlainRecord(rawStateStats) ? rawStateStats : null;
+  const safeSteps = clampNonNegInt(
+    stateStats !== null ? safeReadProp(stateStats, 'stepsTaken') : undefined,
+    0,
+    MAX_BOUNDED_FUNNEL_INT,
+  );
+  const safeRunsObserved = snapshot.runsObserved;
   const nextRunsObserved = Math.min(
     MAX_BOUNDED_FUNNEL_INT,
     Math.max(safeRunsObserved + 1, safeMetaRuns + 1),
   );
-  const existingStartedAtMs = safeFunnel.startedAtMs;
 
   let next: OnboardingFunnelState = finalizeCanonicalFunnel({
     schemaVersion: ONBOARDING_FUNNEL_SCHEMA_VERSION,
-    startedAtMs: existingStartedAtMs,
+    startedAtMs: snapshot.startedAtMs,
     runsObserved: nextRunsObserved,
-    firstRunOutcome: safeFunnel.firstRunOutcome,
-    firstRunFloorReached: safeFunnel.firstRunFloorReached,
-    firstRunDeathCause: safeFunnel.firstRunDeathCause,
-    milestones: cloneCanonicalMilestones(safeFunnel),
+    firstRunOutcome: snapshot.firstRunOutcome,
+    firstRunFloorReached: snapshot.firstRunFloorReached,
+    firstRunDeathCause: snapshot.firstRunDeathCause,
+    milestones: cloneCanonicalMilestones(snapshot),
   });
 
   if (safeMetaRuns === 0 && !hasCanonicalMilestone(next, 'run1_started')) {
@@ -752,58 +1021,41 @@ export function observeRunStartForFunnel(
   return next;
 }
 
-function collectPartyUids(prevState: RunState | null, nextState: RunState): ReadonlySet<string> {
+function collectUnitUids(
+  prevUnits: readonly unknown[] | null,
+  nextUnits: readonly unknown[] | null,
+  cap: number,
+): ReadonlySet<string> {
   const uids = new Set<string>();
-  const addMembers = (state: RunState | null): void => {
-    if (!isPlainRecord(state) || !isPlainRecord(state.party)) {
+  const addUnits = (units: readonly unknown[] | null): void => {
+    if (units === null || !isSafeArray(units)) {
       return;
     }
-    const members = state.party.members;
-    if (!Array.isArray(members)) {
-      return;
-    }
-    for (let i = 0; i < members.length; i += 1) {
-      const m = members[i];
-      if (isPlainRecord(m) && typeof m.uid === 'string' && m.uid.length > 0) {
-        uids.add(m.uid);
+    const limit = safeArrayScanLimit(units, cap);
+    for (let i = 0; i < limit; i += 1) {
+      const unit = safeReadArrayElement(units, i);
+      if (isPlainRecord(unit)) {
+        const uid = safeReadProp(unit, 'uid');
+        if (typeof uid === 'string' && uid.length > 0) {
+          uids.add(uid);
+        }
       }
     }
   };
-  addMembers(prevState);
-  addMembers(nextState);
-  return uids;
-}
-
-function collectEnemyUids(prevState: RunState | null, nextState: RunState): ReadonlySet<string> {
-  const uids = new Set<string>();
-  const addEnemies = (state: RunState | null): void => {
-    if (!isPlainRecord(state) || !isPlainRecord(state.battle)) {
-      return;
-    }
-    const enemies = state.battle.enemies;
-    if (!Array.isArray(enemies)) {
-      return;
-    }
-    for (let i = 0; i < enemies.length; i += 1) {
-      const e = enemies[i];
-      if (isPlainRecord(e) && typeof e.uid === 'string' && e.uid.length > 0) {
-        uids.add(e.uid);
-      }
-    }
-  };
-  addEnemies(prevState);
-  addEnemies(nextState);
+  addUnits(prevUnits);
+  addUnits(nextUnits);
   return uids;
 }
 
 function countValidRelics(relics: unknown): number {
-  if (!Array.isArray(relics)) {
+  if (!isSafeArray(relics)) {
     return 0;
   }
+  const limit = safeArrayScanLimit(relics, MAX_RELICS_SCAN);
   let count = 0;
-  for (let i = 0; i < relics.length; i += 1) {
-    const item = relics[i];
-    if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+  for (let i = 0; i < limit; i += 1) {
+    const item = safeReadArrayElement(relics, i);
+    if (isNonArrayObject(item)) {
       count += 1;
     }
   }
@@ -811,12 +1063,13 @@ function countValidRelics(relics: unknown): number {
 }
 
 function countValidStartingRelicIds(ids: unknown): number {
-  if (!Array.isArray(ids)) {
+  if (!isSafeArray(ids)) {
     return 0;
   }
+  const limit = safeArrayScanLimit(ids, MAX_STARTING_RELIC_IDS_SCAN);
   let count = 0;
-  for (let i = 0; i < ids.length; i += 1) {
-    const id = ids[i];
+  for (let i = 0; i < limit; i += 1) {
+    const id = safeReadArrayElement(ids, i);
     if (typeof id === 'string' && id.trim().length > 0) {
       count += 1;
     }
@@ -825,10 +1078,11 @@ function countValidStartingRelicIds(ids: unknown): number {
 }
 
 function isMemberFaintedRecord(member: unknown): boolean {
-  return (
-    isPlainRecord(member) &&
-    (typeof member.hp !== 'number' || !Number.isFinite(member.hp) || member.hp <= 0)
-  );
+  if (!isPlainRecord(member)) {
+    return false;
+  }
+  const hp = safeReadProp(member, 'hp');
+  return typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0;
 }
 
 const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
@@ -840,27 +1094,25 @@ const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
 ]);
 
 function computeEffectiveUnitSpd(unit: unknown): number | null {
-  if (!isPlainRecord(unit) || !Object.prototype.hasOwnProperty.call(unit, 'spd')) {
+  if (!isPlainRecord(unit) || !safeHasOwn(unit, 'spd')) {
     return null;
   }
-  const rawSpd = unit['spd'];
+  const rawSpd = safeReadProp(unit, 'spd');
   const baseSpd =
     typeof rawSpd === 'number' && Number.isFinite(rawSpd) && rawSpd > 0
       ? Math.max(1, clampNonNegInt(rawSpd, 1, 1_000_000))
       : 1;
   let sealStacks = 0;
-  const rawStatuses = unit['statuses'];
-  if (Array.isArray(rawStatuses)) {
-    for (let i = 0; i < rawStatuses.length; i += 1) {
-      const st = rawStatuses[i];
-      if (
-        isPlainRecord(st) &&
-        st['id'] === 'seal' &&
-        typeof st['stacks'] === 'number' &&
-        Number.isFinite(st['stacks']) &&
-        st['stacks'] > 0
-      ) {
-        sealStacks = Math.min(99, sealStacks + Math.floor(st['stacks']));
+  const rawStatuses = safeReadProp(unit, 'statuses');
+  if (isSafeArray(rawStatuses)) {
+    const statusLimit = safeArrayScanLimit(rawStatuses, MAX_UNIT_STATUSES_SCAN);
+    for (let i = 0; i < statusLimit; i += 1) {
+      const st = safeReadArrayElement(rawStatuses, i);
+      if (isPlainRecord(st) && safeReadProp(st, 'id') === 'seal') {
+        const stacks = safeReadProp(st, 'stacks');
+        if (typeof stacks === 'number' && Number.isFinite(stacks) && stacks > 0) {
+          sealStacks = Math.min(99, sealStacks + Math.floor(stacks));
+        }
       }
     }
   }
@@ -872,14 +1124,15 @@ function readFiniteNonNegNumber(record: unknown, key: string): number | null {
   if (!isPlainRecord(record)) {
     return null;
   }
-  const raw = record[key];
+  const raw = safeReadProp(record, key);
   return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null;
 }
 
-function findUnitByUid(units: readonly unknown[], uid: string): unknown {
-  for (let i = 0; i < units.length; i += 1) {
-    const unit = units[i];
-    if (isPlainRecord(unit) && unit['uid'] === uid) {
+function findUnitByUid(units: readonly unknown[], uid: string, cap: number): unknown {
+  const limit = safeArrayScanLimit(units, cap);
+  for (let i = 0; i < limit; i += 1) {
+    const unit = safeReadArrayElement(units, i);
+    if (isPlainRecord(unit) && safeReadProp(unit, 'uid') === uid) {
       return unit;
     }
   }
@@ -896,43 +1149,60 @@ function hasCooldownIncreaseForActor(
   }
   const prevRecord = isPlainRecord(prevCooldowns) ? prevCooldowns : null;
   const prefix = `${actorUid}:`;
-  for (const key in nextCooldowns) {
-    if (!Object.prototype.hasOwnProperty.call(nextCooldowns, key) || !key.startsWith(prefix)) {
-      continue;
-    }
-    const rawNext = nextCooldowns[key];
-    if (typeof rawNext !== 'number' || !Number.isFinite(rawNext) || rawNext <= 0) {
-      continue;
-    }
-    const nextVal = Math.floor(rawNext);
-    let prevVal = 0;
-    if (prevRecord !== null && Object.prototype.hasOwnProperty.call(prevRecord, key)) {
-      const rawPrev = prevRecord[key];
-      if (typeof rawPrev === 'number' && Number.isFinite(rawPrev) && rawPrev > 0) {
-        prevVal = Math.floor(rawPrev);
+  try {
+    let scanned = 0;
+    for (const key in nextCooldowns) {
+      if (!Object.prototype.hasOwnProperty.call(nextCooldowns, key)) {
+        continue;
+      }
+      scanned += 1;
+      if (scanned > MAX_COOLDOWN_KEYS_SCAN) {
+        break;
+      }
+      if (!key.startsWith(prefix)) {
+        continue;
+      }
+      const rawNext = safeReadProp(nextCooldowns, key);
+      if (typeof rawNext !== 'number' || !Number.isFinite(rawNext) || rawNext <= 0) {
+        continue;
+      }
+      const nextVal = Math.floor(rawNext);
+      let prevVal = 0;
+      if (prevRecord !== null && safeHasOwn(prevRecord, key)) {
+        const rawPrev = safeReadProp(prevRecord, key);
+        if (typeof rawPrev === 'number' && Number.isFinite(rawPrev) && rawPrev > 0) {
+          prevVal = Math.floor(rawPrev);
+        }
+      }
+      if (nextVal > prevVal) {
+        return true;
       }
     }
-    if (nextVal > prevVal) {
-      return true;
-    }
+  } catch {
+    return false;
   }
   return false;
 }
 
 function hasEnemyHostilityDecrease(prevEnemies: unknown, nextEnemies: unknown): boolean {
-  if (!Array.isArray(prevEnemies) || !Array.isArray(nextEnemies)) {
+  if (!isSafeArray(prevEnemies) || !isSafeArray(nextEnemies)) {
     return false;
   }
-  for (let i = 0; i < nextEnemies.length; i += 1) {
-    const nextEnemy = nextEnemies[i];
-    if (!isPlainRecord(nextEnemy) || typeof nextEnemy['uid'] !== 'string' || nextEnemy['uid'].length === 0) {
+  const limit = safeArrayScanLimit(nextEnemies, MAX_BATTLE_ENEMIES_SCAN);
+  for (let i = 0; i < limit; i += 1) {
+    const nextEnemy = safeReadArrayElement(nextEnemies, i);
+    if (!isPlainRecord(nextEnemy)) {
+      continue;
+    }
+    const enemyUid = safeReadProp(nextEnemy, 'uid');
+    if (typeof enemyUid !== 'string' || enemyUid.length === 0) {
       continue;
     }
     const nextHostility = readFiniteNonNegNumber(nextEnemy, 'hostility');
     if (nextHostility === null) {
       continue;
     }
-    const prevEnemy = findUnitByUid(prevEnemies, nextEnemy['uid']);
+    const prevEnemy = findUnitByUid(prevEnemies, enemyUid, MAX_BATTLE_ENEMIES_SCAN);
     const prevHostility = readFiniteNonNegNumber(prevEnemy, 'hostility');
     if (prevHostility !== null && nextHostility < prevHostility) {
       return true;
@@ -941,36 +1211,42 @@ function hasEnemyHostilityDecrease(prevEnemies: unknown, nextEnemies: unknown): 
   return false;
 }
 
-function eventIsBossSignal(ev: SimEvent): boolean {
+function eventIsBossSignal(evType: string): boolean {
   return (
-    ev.type === 'boss_appeared' ||
-    ev.type === 'boss_phase_changed' ||
-    ev.type === 'boss_charge_started' ||
-    ev.type === 'boss_charge_interrupted' ||
-    ev.type === 'boss_ultimate_unleashed' ||
-    ev.type === 'boss_summoned' ||
-    ev.type === 'boss_element_shifted' ||
-    ev.type === 'boss_defeated'
+    evType === 'boss_appeared' ||
+    evType === 'boss_phase_changed' ||
+    evType === 'boss_charge_started' ||
+    evType === 'boss_charge_interrupted' ||
+    evType === 'boss_ultimate_unleashed' ||
+    evType === 'boss_summoned' ||
+    evType === 'boss_element_shifted' ||
+    evType === 'boss_defeated'
   );
 }
 
-function eventGrantedExplicitRelic(ev: SimEvent): boolean {
-  switch (ev.type) {
+function eventGrantedExplicitRelic(ev: Record<string, unknown>, evType: string): boolean {
+  switch (evType) {
     case 'battle_reward_claimed':
     case 'vault_resolved':
     case 'altar_resolved':
     case 'elite_trial_resolved':
-    case 'secret_room_claimed':
-      return typeof ev.relicId === 'string' && ev.relicId.trim().length > 0;
+    case 'secret_room_claimed': {
+      const relicId = safeReadProp(ev, 'relicId');
+      return typeof relicId === 'string' && relicId.trim().length > 0;
+    }
     case 'boss_defeated':
-      return ev.relicRewardGranted === true;
+      return safeReadProp(ev, 'relicRewardGranted') === true;
     default:
       return false;
   }
 }
 
-function isSimInputLike(value: unknown): value is Input {
-  return isPlainRecord(value) && typeof value['type'] === 'string' && value['type'].length > 0;
+function readSimInputType(value: unknown): string | undefined {
+  if (!isPlainRecord(value)) {
+    return undefined;
+  }
+  const inputType = safeReadProp(value, 'type');
+  return typeof inputType === 'string' && inputType.length > 0 ? inputType : undefined;
 }
 
 export function observeRunStepForFunnel(
@@ -981,124 +1257,247 @@ export function observeRunStepForFunnel(
   deathCauseOrInput?: string | Input | null,
   inputOrDeathCause?: Input | string | null,
 ): OnboardingFunnelState {
-  const safeFunnel = normalizeFunnelBase(funnel);
+  const cached = isCachedCanonicalFunnel(funnel);
+  const resolved = cached ? null : resolveNonCachedFunnelBase(funnel);
+  const snapshot = cached ? funnel : resolved!.snapshot;
+  const passthrough = cached ? funnel : resolved!.canonicalOriginal;
   if (!isPlainRecord(nextState)) {
-    return safeFunnel;
+    return passthrough ?? snapshot;
   }
-  if (areAllStepObservableMilestonesRecorded(safeFunnel)) {
-    return safeFunnel;
+  if (areAllStepObservableMilestonesRecorded(snapshot)) {
+    return passthrough ?? snapshot;
   }
 
   let deathCauseName: string | null | undefined;
-  let stepInput: Input | undefined;
+  let stepInputType: string | undefined;
   if (typeof deathCauseOrInput === 'string' || deathCauseOrInput === null) {
     deathCauseName = deathCauseOrInput;
-  } else if (isSimInputLike(deathCauseOrInput)) {
-    stepInput = deathCauseOrInput;
+  } else {
+    stepInputType = readSimInputType(deathCauseOrInput);
   }
   if (typeof inputOrDeathCause === 'string' || inputOrDeathCause === null) {
     if (deathCauseName === undefined) {
       deathCauseName = inputOrDeathCause;
     }
-  } else if (isSimInputLike(inputOrDeathCause)) {
-    if (stepInput === undefined) {
-      stepInput = inputOrDeathCause;
-    }
+  } else if (stepInputType === undefined) {
+    stepInputType = readSimInputType(inputOrDeathCause);
   }
 
   const safePrev = isPlainRecord(prevState) ? (prevState as unknown as RunState) : null;
-  const nextStats = isPlainRecord(nextState.stats) ? nextState.stats : null;
-  const prevStats = safePrev !== null && isPlainRecord(safePrev.stats) ? safePrev.stats : null;
-  const events: readonly SimEvent[] = Array.isArray(nextState.lastEvents)
-    ? nextState.lastEvents
-    : [];
+  const rawNextStats = safeReadProp(nextState, 'stats');
+  const nextStats = isPlainRecord(rawNextStats) ? rawNextStats : null;
+  const rawPrevStats = safePrev !== null ? safeReadProp(safePrev, 'stats') : null;
+  const prevStats = isPlainRecord(rawPrevStats) ? rawPrevStats : null;
+  const rawLastEvents = safeReadProp(nextState, 'lastEvents');
+  const events: readonly unknown[] = isSafeArray(rawLastEvents) ? rawLastEvents : [];
+  const eventsLimit = safeArrayScanLimit(events, MAX_LAST_EVENTS_SCAN);
 
-  let hasRunResetEvent = stepInput?.type === 'restart';
-  if (!hasRunResetEvent) {
-    for (let i = 0; i < events.length; i += 1) {
-      const ev = events[i];
-      if (isPlainRecord(ev) && (ev.type === 'run_started' || ev.type === 'run_restarted')) {
+  let hasRunResetEvent = stepInputType === 'restart';
+  let hasMovedEvent = false;
+  let hasBattleEnteredEvent = false;
+  let hasPactEvent = false;
+  let hasPactSucceededEvent = false;
+  let hasFleeEvent = false;
+  let hasExplicitRelicGrantEvent = false;
+  let hasFloorDescendedEvent = false;
+  let hasBossEvent = false;
+  let hasIgnoredUseSkillEvent = false;
+  let hasIgnoredBattleAction = false;
+  let deferredBattleEvents: Record<string, unknown>[] | null = null;
+  let deferredBattleTypes: string[] | null = null;
+
+  // Single pass over lastEvents[0..eventsLimit-1]: reads each element and ev.type strictly once.
+  // Steady explore steps allocate zero arrays because only battle/switch events defer until sameRunAsPrev is resolved.
+  for (let i = 0; i < eventsLimit; i += 1) {
+    const ev = safeReadArrayElement(events, i);
+    if (!isPlainRecord(ev)) {
+      continue;
+    }
+    const evType = safeReadProp(ev, 'type');
+    if (typeof evType !== 'string') {
+      continue;
+    }
+    switch (evType) {
+      case 'run_started':
+      case 'run_restarted':
         hasRunResetEvent = true;
         break;
-      }
+      case 'moved':
+        hasMovedEvent = true;
+        break;
+      case 'encounter_triggered':
+        hasBattleEnteredEvent = true;
+        if (safeReadProp(ev, 'tier') === 'boss') {
+          hasBossEvent = true;
+        }
+        break;
+      case 'phase_changed':
+        if (safeReadProp(ev, 'to') === 'battle') {
+          hasBattleEnteredEvent = true;
+        }
+        break;
+      case 'action_ignored':
+        hasIgnoredBattleAction = true;
+        if (safeReadProp(ev, 'inputType') === 'use_skill') {
+          hasIgnoredUseSkillEvent = true;
+        }
+        break;
+      case 'pact_attempted':
+        hasPactEvent = true;
+        break;
+      case 'pact_resolved':
+        hasPactEvent = true;
+        if (safeReadProp(ev, 'succeeded') === true) {
+          hasPactSucceededEvent = true;
+        }
+        break;
+      case 'fled':
+        hasFleeEvent = true;
+        break;
+      case 'floor_descended':
+        hasFloorDescendedEvent = true;
+        break;
+      case 'attack_resolved':
+      case 'attack_missed':
+      case 'heal_resolved':
+      case 'shield_broken':
+      case 'weakness_applied':
+      case 'status_applied':
+      case 'status_damage':
+      case 'boss_ultimate_unleashed':
+      case 'unit_fainted':
+      case 'active_switched':
+        if (deferredBattleEvents === null) {
+          deferredBattleEvents = [ev];
+          deferredBattleTypes = [evType];
+        } else {
+          deferredBattleEvents.push(ev);
+          deferredBattleTypes!.push(evType);
+        }
+        break;
+      default:
+        break;
+    }
+    if (eventIsBossSignal(evType)) {
+      hasBossEvent = true;
+    }
+    if (eventGrantedExplicitRelic(ev, evType)) {
+      hasExplicitRelicGrantEvent = true;
     }
   }
 
+  const prevSeed = safePrev !== null ? safeReadProp(safePrev, 'seed') : undefined;
+  const nextSeed = safeReadProp(nextState, 'seed');
+  const prevTick = safePrev !== null ? safeReadProp(safePrev, 'tick') : undefined;
+  const nextTick = safeReadProp(nextState, 'tick');
   const sameRunAsPrev =
     safePrev !== null &&
     !hasRunResetEvent &&
-    safePrev.seed === nextState.seed &&
-    (typeof safePrev.tick !== 'number' ||
-      typeof nextState.tick !== 'number' ||
-      nextState.tick >= safePrev.tick);
+    prevSeed === nextSeed &&
+    (typeof prevTick !== 'number' || typeof nextTick !== 'number' || nextTick >= prevTick);
 
-  const rawPhase: string = typeof nextState.phase === 'string' ? nextState.phase : '';
+  const rawNextPhase = safeReadProp(nextState, 'phase');
+  const rawPhase: string = typeof rawNextPhase === 'string' ? rawNextPhase : '';
   const isGameoverPhase = rawPhase === 'gameover' || rawPhase === 'defeat';
-  const wasInBattle = sameRunAsPrev && safePrev.phase === 'battle';
-  const nextBattle =
-    rawPhase === 'battle' && isPlainRecord(nextState.battle) ? nextState.battle : null;
-  const prevBattle =
-    wasInBattle && isPlainRecord(safePrev.battle) ? safePrev.battle : null;
+  const wasInBattle = sameRunAsPrev && safeReadProp(safePrev, 'phase') === 'battle';
+  const rawNextBattle = safeReadProp(nextState, 'battle');
+  const nextBattleRecord = isPlainRecord(rawNextBattle) ? rawNextBattle : null;
+  const nextBattle = rawPhase === 'battle' ? nextBattleRecord : null;
+  const rawPrevBattle = sameRunAsPrev ? safeReadProp(safePrev, 'battle') : null;
+  const prevBattleRecord = isPlainRecord(rawPrevBattle) ? rawPrevBattle : null;
+  const prevBattle = wasInBattle ? prevBattleRecord : null;
   const isInBattle = rawPhase === 'battle' && nextBattle !== null;
 
-  const nextParty = isPlainRecord(nextState.party) ? nextState.party : null;
-  const prevParty = safePrev !== null && isPlainRecord(safePrev.party) ? safePrev.party : null;
+  const rawNextParty = safeReadProp(nextState, 'party');
+  const nextParty = isPlainRecord(rawNextParty) ? rawNextParty : null;
+  const rawPrevParty = safePrev !== null ? safeReadProp(safePrev, 'party') : null;
+  const prevParty = isPlainRecord(rawPrevParty) ? rawPrevParty : null;
+  const rawNextActiveIndex = nextParty !== null ? safeReadProp(nextParty, 'activeIndex') : undefined;
   const nextActiveIndex =
-    nextParty !== null &&
-    typeof nextParty.activeIndex === 'number' &&
-    Number.isInteger(nextParty.activeIndex) &&
-    nextParty.activeIndex >= 0
-      ? nextParty.activeIndex
+    typeof rawNextActiveIndex === 'number' &&
+    Number.isInteger(rawNextActiveIndex) &&
+    rawNextActiveIndex >= 0
+      ? rawNextActiveIndex
       : -1;
+  const rawPrevActiveIndex = prevParty !== null ? safeReadProp(prevParty, 'activeIndex') : undefined;
   const prevActiveIndex =
-    prevParty !== null &&
-    typeof prevParty.activeIndex === 'number' &&
-    Number.isInteger(prevParty.activeIndex) &&
-    prevParty.activeIndex >= 0
-      ? prevParty.activeIndex
+    typeof rawPrevActiveIndex === 'number' &&
+    Number.isInteger(rawPrevActiveIndex) &&
+    rawPrevActiveIndex >= 0
+      ? rawPrevActiveIndex
       : -1;
 
-  // Lazily access members / UID sets / milestone context so steady explore steps do zero scans/allocations
+  // Lazily access members / enemies / UID sets / milestone context so steady explore steps do zero scans/allocations
   let prevMembersCache: readonly unknown[] | null = null;
   const getPrevMembers = (): readonly unknown[] => {
     if (prevMembersCache === null) {
-      prevMembersCache =
-        prevParty !== null && Array.isArray(prevParty.members) ? prevParty.members : [];
+      const rawMembers = prevParty !== null ? safeReadProp(prevParty, 'members') : undefined;
+      prevMembersCache = isSafeArray(rawMembers) ? rawMembers : [];
     }
     return prevMembersCache;
   };
   let nextMembersCache: readonly unknown[] | null = null;
   const getNextMembers = (): readonly unknown[] => {
     if (nextMembersCache === null) {
-      nextMembersCache =
-        nextParty !== null && Array.isArray(nextParty.members) ? nextParty.members : [];
+      const rawMembers = nextParty !== null ? safeReadProp(nextParty, 'members') : undefined;
+      nextMembersCache = isSafeArray(rawMembers) ? rawMembers : [];
     }
     return nextMembersCache;
+  };
+  let prevEnemiesCache: readonly unknown[] | null = null;
+  const getPrevEnemies = (): readonly unknown[] => {
+    if (prevEnemiesCache === null) {
+      const rawEnemies =
+        prevBattleRecord !== null ? safeReadProp(prevBattleRecord, 'enemies') : undefined;
+      prevEnemiesCache = isSafeArray(rawEnemies) ? rawEnemies : [];
+    }
+    return prevEnemiesCache;
+  };
+  let nextEnemiesCache: readonly unknown[] | null = null;
+  const getNextEnemies = (): readonly unknown[] => {
+    if (nextEnemiesCache === null) {
+      const rawEnemies =
+        nextBattleRecord !== null ? safeReadProp(nextBattleRecord, 'enemies') : undefined;
+      nextEnemiesCache = isSafeArray(rawEnemies) ? rawEnemies : [];
+    }
+    return nextEnemiesCache;
   };
   let allyUidsCache: ReadonlySet<string> | null = null;
   const getAllyUids = (): ReadonlySet<string> => {
     if (allyUidsCache === null) {
-      allyUidsCache = collectPartyUids(sameRunAsPrev ? safePrev : null, nextState);
+      allyUidsCache = collectUnitUids(
+        sameRunAsPrev ? getPrevMembers() : null,
+        getNextMembers(),
+        MAX_PARTY_MEMBERS_SCAN,
+      );
     }
     return allyUidsCache;
   };
   let enemyUidsCache: ReadonlySet<string> | null = null;
   const getEnemyUids = (): ReadonlySet<string> => {
     if (enemyUidsCache === null) {
-      enemyUidsCache = collectEnemyUids(sameRunAsPrev ? safePrev : null, nextState);
+      enemyUidsCache = collectUnitUids(
+        sameRunAsPrev ? getPrevEnemies() : null,
+        getNextEnemies(),
+        MAX_BATTLE_ENEMIES_SCAN,
+      );
     }
     return enemyUidsCache;
   };
   let faintedPlayerUids: Set<string> | null = null;
 
-  const safeFloor = Math.max(1, clampNonNegInt(nextState.floor, 1, MAX_FUNNEL_FLOOR));
-  const safeSteps = clampNonNegInt(nextStats?.stepsTaken, 0, MAX_BOUNDED_FUNNEL_INT);
+  const safeFloor = Math.max(1, clampNonNegInt(safeReadProp(nextState, 'floor'), 1, MAX_FUNNEL_FLOOR));
+  const safeSteps = clampNonNegInt(
+    nextStats !== null ? safeReadProp(nextStats, 'stepsTaken') : undefined,
+    0,
+    MAX_BOUNDED_FUNNEL_INT,
+  );
   let baseCtxCache: RecordFunnelMilestoneContext | null = null;
   const getBaseCtx = (): RecordFunnelMilestoneContext => {
     if (baseCtxCache === null) {
       baseCtxCache = {
         nowMs: clampNonNegInt(nowMs, 0, Number.MAX_SAFE_INTEGER),
-        runNumber: Math.max(1, clampNonNegInt(safeFunnel.runsObserved, 0, MAX_BOUNDED_FUNNEL_INT)),
+        runNumber: Math.max(1, clampNonNegInt(snapshot.runsObserved, 0, MAX_BOUNDED_FUNNEL_INT)),
         floor: safeFloor,
         stepsTaken: safeSteps,
       };
@@ -1111,10 +1510,10 @@ export function observeRunStepForFunnel(
   const getPrevActiveMember = (): unknown => {
     if (!prevActiveMemberResolved) {
       prevActiveMemberResolved = true;
-      if (sameRunAsPrev && prevActiveIndex >= 0) {
+      if (sameRunAsPrev && prevActiveIndex >= 0 && prevActiveIndex < MAX_PARTY_MEMBERS_SCAN) {
         const members = getPrevMembers();
-        if (prevActiveIndex < members.length) {
-          prevActiveMemberCache = members[prevActiveIndex];
+        if (prevActiveIndex < safeArrayScanLimit(members, MAX_PARTY_MEMBERS_SCAN)) {
+          prevActiveMemberCache = safeReadArrayElement(members, prevActiveIndex);
         }
       }
     }
@@ -1124,13 +1523,14 @@ export function observeRunStepForFunnel(
   let prevActiveUid: string | undefined;
   if (wasInBattle) {
     const member = getPrevActiveMember();
-    if (isPlainRecord(member) && typeof member.uid === 'string' && member.uid.length > 0) {
-      prevActiveUid = member.uid;
+    if (isPlainRecord(member)) {
+      const memberUid = safeReadProp(member, 'uid');
+      if (typeof memberUid === 'string' && memberUid.length > 0) {
+        prevActiveUid = memberUid;
+      }
     }
   }
 
-  let hasMovedEvent = false;
-  let hasBattleEnteredEvent = false;
   let hasAllyAttackEvent = false;
   let hasAllyHealEvent = false;
   let hasEnemyShieldBrokenEvent = false;
@@ -1138,14 +1538,6 @@ export function observeRunStepForFunnel(
   let hasEnemyStatusAppliedEvent = false;
   let hasAnySwitchEvent = false;
   let hasNonFaintSwitchEvent = false;
-  let hasPactEvent = false;
-  let hasPactSucceededEvent = false;
-  let hasFleeEvent = false;
-  let hasExplicitRelicGrantEvent = false;
-  let hasFloorDescendedEvent = false;
-  let hasBossEvent = false;
-  let hasIgnoredUseSkillEvent = false;
-  let hasIgnoredBattleAction = false;
   let prevActiveFaintedInEvents = false;
   let hasPrevActiveDirectActionBeforeFaint = false;
   let hasPrevActiveActiveAttackBeforeFaint = false;
@@ -1160,258 +1552,239 @@ export function observeRunStepForFunnel(
   let prevActiveFaintAttackerUid: string | undefined;
   let bossUltimateUid: string | undefined;
 
-  for (let i = 0; i < events.length; i += 1) {
-    const ev = events[i];
-    if (!isPlainRecord(ev) || typeof ev.type !== 'string') {
-      continue;
-    }
-    switch (ev.type) {
-      case 'moved':
-        hasMovedEvent = true;
-        break;
-      case 'encounter_triggered':
-        hasBattleEnteredEvent = true;
-        if (ev.tier === 'boss') {
-          hasBossEvent = true;
-        }
-        break;
-      case 'phase_changed':
-        if (ev.to === 'battle') {
-          hasBattleEnteredEvent = true;
-        }
-        break;
-      case 'action_ignored':
-        hasIgnoredBattleAction = true;
-        if (ev.inputType === 'use_skill') {
-          hasIgnoredUseSkillEvent = true;
-        }
-        break;
-      case 'attack_resolved':
-      case 'attack_missed':
-        if (typeof ev.actorUid === 'string' && getAllyUids().has(ev.actorUid)) {
-          hasAllyAttackEvent = true;
-          const isEotPassiveAttack =
-            typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
-          if (
-            !prevActiveFaintedInEvents &&
-            !isEotPassiveAttack &&
-            (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
-          ) {
-            hasPrevActiveDirectActionBeforeFaint = true;
-            hasPrevActiveActiveAttackBeforeFaint = true;
+  if (deferredBattleEvents !== null) {
+    for (let i = 0; i < deferredBattleEvents.length; i += 1) {
+      const ev = deferredBattleEvents[i]!;
+      const evType = deferredBattleTypes![i]!;
+      switch (evType) {
+        case 'attack_resolved':
+        case 'attack_missed': {
+          const actorUid = safeReadProp(ev, 'actorUid');
+          const skillId = safeReadProp(ev, 'skillId');
+          if (typeof actorUid === 'string' && getAllyUids().has(actorUid)) {
+            hasAllyAttackEvent = true;
+            const isEotPassiveAttack =
+              typeof skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(skillId);
+            if (
+              !prevActiveFaintedInEvents &&
+              !isEotPassiveAttack &&
+              (prevActiveUid === undefined || actorUid === prevActiveUid)
+            ) {
+              hasPrevActiveDirectActionBeforeFaint = true;
+              hasPrevActiveActiveAttackBeforeFaint = true;
+            }
+          } else if (evType === 'attack_resolved') {
+            const isEotEnemyAttack =
+              typeof skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(skillId);
+            if (isEotEnemyAttack) {
+              inPostTurnQueuePhase = true;
+            }
+            const targetUid = safeReadProp(ev, 'targetUid');
+            if (
+              !prevActiveFaintedInEvents &&
+              prevActiveUid !== undefined &&
+              targetUid === prevActiveUid &&
+              typeof actorUid === 'string' &&
+              actorUid.length > 0
+            ) {
+              if (inPostTurnQueuePhase) {
+                prevActiveFaintCauseKind = 'end_of_turn_dot';
+                prevActiveFaintAttackerUid = undefined;
+              } else {
+                prevActiveFaintCauseKind = 'enemy_attack';
+                prevActiveFaintAttackerUid = actorUid;
+              }
+              const rawBlocked = safeReadProp(ev, 'blockedByShield');
+              const blocked =
+                typeof rawBlocked === 'number' && Number.isFinite(rawBlocked) && rawBlocked > 0
+                  ? rawBlocked
+                  : 0;
+              const rawDmg = safeReadProp(ev, 'damage');
+              const dmg =
+                typeof rawDmg === 'number' && Number.isFinite(rawDmg) && rawDmg > 0 ? rawDmg : 0;
+              if (!prevActiveTookHpDamageBeforeFaint) {
+                prevActiveShieldConsumedBeforeFirstHpHit += blocked;
+              } else {
+                prevActiveSurvivedHpHitBeforeFaint = true;
+              }
+              if (dmg > 0) {
+                prevActiveTookHpDamageBeforeFaint = true;
+              }
+            }
           }
-        } else if (ev.type === 'attack_resolved') {
-          const isEotEnemyAttack =
-            typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
-          if (isEotEnemyAttack) {
+          break;
+        }
+        case 'heal_resolved': {
+          const actorUid = safeReadProp(ev, 'actorUid');
+          if (typeof actorUid === 'string' && getAllyUids().has(actorUid)) {
+            hasAllyHealEvent = true;
+            if (
+              !prevActiveFaintedInEvents &&
+              (prevActiveUid === undefined || actorUid === prevActiveUid)
+            ) {
+              hasPrevActiveDirectActionBeforeFaint = true;
+            }
+          }
+          break;
+        }
+        case 'shield_broken': {
+          const targetUid = safeReadProp(ev, 'targetUid');
+          if (
+            typeof targetUid === 'string' &&
+            (getEnemyUids().has(targetUid) || !getAllyUids().has(targetUid))
+          ) {
+            hasEnemyShieldBrokenEvent = true;
+            if (!prevActiveFaintedInEvents) {
+              hasPrevActiveDirectActionBeforeFaint = true;
+            }
+          } else if (
+            !prevActiveFaintedInEvents &&
+            prevActiveUid !== undefined &&
+            targetUid === prevActiveUid &&
+            !prevActiveTookHpDamageBeforeFaint
+          ) {
+            prevActiveShieldBrokenBeforeFirstHpHit = true;
+          }
+          break;
+        }
+        case 'weakness_applied': {
+          const targetUid = safeReadProp(ev, 'targetUid');
+          if (
+            typeof targetUid === 'string' &&
+            (getEnemyUids().has(targetUid) || !getAllyUids().has(targetUid))
+          ) {
+            hasEnemyWeaknessEvent = true;
+            if (!prevActiveFaintedInEvents) {
+              hasPrevActiveDirectActionBeforeFaint = true;
+            }
+          }
+          break;
+        }
+        case 'status_applied': {
+          const targetUid = safeReadProp(ev, 'targetUid');
+          const statusId = safeReadProp(ev, 'statusId');
+          if (
+            typeof targetUid === 'string' &&
+            targetUid.length > 0 &&
+            !getAllyUids().has(targetUid) &&
+            statusId !== 'ember'
+          ) {
+            hasEnemyStatusAppliedEvent = true;
+            if (!prevActiveFaintedInEvents) {
+              hasEnemyNonEmberStatusBeforeFaint = true;
+            }
+          }
+          break;
+        }
+        case 'status_damage': {
+          const statusId = safeReadProp(ev, 'statusId');
+          if (statusId !== 'ember_recoil') {
             inPostTurnQueuePhase = true;
           }
+          const targetUid = safeReadProp(ev, 'targetUid');
           if (
             !prevActiveFaintedInEvents &&
             prevActiveUid !== undefined &&
-            ev.targetUid === prevActiveUid &&
-            typeof ev.actorUid === 'string' &&
-            ev.actorUid.length > 0
+            targetUid === prevActiveUid &&
+            statusId !== 'ember_recoil'
           ) {
-            if (inPostTurnQueuePhase) {
-              prevActiveFaintCauseKind = 'end_of_turn_dot';
-              prevActiveFaintAttackerUid = undefined;
-            } else {
-              prevActiveFaintCauseKind = 'enemy_attack';
-              prevActiveFaintAttackerUid = ev.actorUid;
-            }
+            prevActiveFaintCauseKind = 'end_of_turn_dot';
+            prevActiveFaintAttackerUid = undefined;
+            const rawBlocked = safeReadProp(ev, 'blockedByShield');
             const blocked =
-              typeof ev.blockedByShield === 'number' &&
-              Number.isFinite(ev.blockedByShield) &&
-              ev.blockedByShield > 0
-                ? ev.blockedByShield
+              typeof rawBlocked === 'number' && Number.isFinite(rawBlocked) && rawBlocked > 0
+                ? rawBlocked
                 : 0;
+            const rawDmg = safeReadProp(ev, 'damage');
             const dmg =
-              typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0
-                ? ev.damage
-                : 0;
+              typeof rawDmg === 'number' && Number.isFinite(rawDmg) && rawDmg > 0 ? rawDmg : 0;
             if (!prevActiveTookHpDamageBeforeFaint) {
               prevActiveShieldConsumedBeforeFirstHpHit += blocked;
-            } else {
+            } else if (dmg > 0) {
               prevActiveSurvivedHpHitBeforeFaint = true;
             }
             if (dmg > 0) {
               prevActiveTookHpDamageBeforeFaint = true;
             }
           }
+          break;
         }
-        break;
-      case 'heal_resolved':
-        if (typeof ev.actorUid === 'string' && getAllyUids().has(ev.actorUid)) {
-          hasAllyHealEvent = true;
-          if (
-            !prevActiveFaintedInEvents &&
-            (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
-          ) {
-            hasPrevActiveDirectActionBeforeFaint = true;
-          }
-        }
-        break;
-      case 'shield_broken':
-        if (
-          typeof ev.targetUid === 'string' &&
-          (getEnemyUids().has(ev.targetUid) || !getAllyUids().has(ev.targetUid))
-        ) {
-          hasEnemyShieldBrokenEvent = true;
-          if (!prevActiveFaintedInEvents) {
-            hasPrevActiveDirectActionBeforeFaint = true;
-          }
-        } else if (
-          !prevActiveFaintedInEvents &&
-          prevActiveUid !== undefined &&
-          ev.targetUid === prevActiveUid &&
-          !prevActiveTookHpDamageBeforeFaint
-        ) {
-          prevActiveShieldBrokenBeforeFirstHpHit = true;
-        }
-        break;
-      case 'weakness_applied':
-        if (
-          typeof ev.targetUid === 'string' &&
-          (getEnemyUids().has(ev.targetUid) || !getAllyUids().has(ev.targetUid))
-        ) {
-          hasEnemyWeaknessEvent = true;
-          if (!prevActiveFaintedInEvents) {
-            hasPrevActiveDirectActionBeforeFaint = true;
-          }
-        }
-        break;
-      case 'status_applied':
-        if (
-          typeof ev.targetUid === 'string' &&
-          ev.targetUid.length > 0 &&
-          !getAllyUids().has(ev.targetUid) &&
-          ev.statusId !== 'ember'
-        ) {
-          hasEnemyStatusAppliedEvent = true;
-          if (!prevActiveFaintedInEvents) {
-            hasEnemyNonEmberStatusBeforeFaint = true;
-          }
-        }
-        break;
-      case 'status_damage':
-        if (ev.statusId !== 'ember_recoil') {
+        case 'boss_ultimate_unleashed': {
           inPostTurnQueuePhase = true;
-        }
-        if (
-          !prevActiveFaintedInEvents &&
-          prevActiveUid !== undefined &&
-          ev.targetUid === prevActiveUid &&
-          ev.statusId !== 'ember_recoil'
-        ) {
-          prevActiveFaintCauseKind = 'end_of_turn_dot';
-          prevActiveFaintAttackerUid = undefined;
-          const blocked =
-            typeof ev.blockedByShield === 'number' &&
-            Number.isFinite(ev.blockedByShield) &&
-            ev.blockedByShield > 0
-              ? ev.blockedByShield
-              : 0;
-          const dmg =
-            typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0
-              ? ev.damage
-              : 0;
-          if (!prevActiveTookHpDamageBeforeFaint) {
-            prevActiveShieldConsumedBeforeFirstHpHit += blocked;
-          } else if (dmg > 0) {
-            prevActiveSurvivedHpHitBeforeFaint = true;
+          const bossUid = safeReadProp(ev, 'bossUid');
+          if (typeof bossUid === 'string' && bossUid.length > 0) {
+            bossUltimateUid = bossUid;
           }
-          if (dmg > 0) {
-            prevActiveTookHpDamageBeforeFaint = true;
-          }
+          break;
         }
-        break;
-      case 'boss_ultimate_unleashed':
-        inPostTurnQueuePhase = true;
-        if (typeof ev.bossUid === 'string' && ev.bossUid.length > 0) {
-          bossUltimateUid = ev.bossUid;
-        }
-        break;
-      case 'unit_fainted':
-        if (ev.side === 'player' && typeof ev.uid === 'string' && ev.uid.length > 0) {
-          if (faintedPlayerUids === null) {
-            faintedPlayerUids = new Set<string>();
-          }
-          faintedPlayerUids.add(ev.uid);
-          if (prevActiveUid !== undefined) {
-            if (ev.uid === prevActiveUid) {
-              prevActiveFaintedInEvents = true;
-            } else if (!prevActiveFaintedInEvents) {
-              otherAllyFaintedBeforePrevActive = true;
+        case 'unit_fainted': {
+          const side = safeReadProp(ev, 'side');
+          const uid = safeReadProp(ev, 'uid');
+          if (side === 'player' && typeof uid === 'string' && uid.length > 0) {
+            if (faintedPlayerUids === null) {
+              faintedPlayerUids = new Set<string>();
+            }
+            faintedPlayerUids.add(uid);
+            if (prevActiveUid !== undefined) {
+              if (uid === prevActiveUid) {
+                prevActiveFaintedInEvents = true;
+              } else if (!prevActiveFaintedInEvents) {
+                otherAllyFaintedBeforePrevActive = true;
+              }
             }
           }
+          break;
         }
-        break;
-      case 'active_switched': {
-        hasAnySwitchEvent = true;
-        const fromIndex =
-          typeof ev.fromIndex === 'number' &&
-          Number.isInteger(ev.fromIndex) &&
-          ev.fromIndex >= 0
-            ? ev.fromIndex
-            : prevActiveIndex;
-        const prevMembers = sameRunAsPrev ? getPrevMembers() : [];
-        const nextMembers = getNextMembers();
-        const prevFromMember =
-          sameRunAsPrev && fromIndex >= 0 && fromIndex < prevMembers.length
-            ? prevMembers[fromIndex]
+        case 'active_switched': {
+          hasAnySwitchEvent = true;
+          const rawFromIndex = safeReadProp(ev, 'fromIndex');
+          const fromIndex =
+            typeof rawFromIndex === 'number' &&
+            Number.isInteger(rawFromIndex) &&
+            rawFromIndex >= 0
+              ? rawFromIndex
+              : prevActiveIndex;
+          const prevMembers = sameRunAsPrev ? getPrevMembers() : [];
+          const nextMembers = getNextMembers();
+          const prevFromMember =
+            sameRunAsPrev &&
+            fromIndex >= 0 &&
+            fromIndex < safeArrayScanLimit(prevMembers, MAX_PARTY_MEMBERS_SCAN)
+              ? safeReadArrayElement(prevMembers, fromIndex)
+              : undefined;
+          const nextFromMember =
+            fromIndex >= 0 && fromIndex < safeArrayScanLimit(nextMembers, MAX_PARTY_MEMBERS_SCAN)
+              ? safeReadArrayElement(nextMembers, fromIndex)
+              : undefined;
+          const rawPrevFromUid = isPlainRecord(prevFromMember)
+            ? safeReadProp(prevFromMember, 'uid')
             : undefined;
-        const nextFromMember =
-          fromIndex >= 0 && fromIndex < nextMembers.length ? nextMembers[fromIndex] : undefined;
-        const prevFromUid =
-          isPlainRecord(prevFromMember) && typeof prevFromMember.uid === 'string'
-            ? prevFromMember.uid
+          const prevFromUid = typeof rawPrevFromUid === 'string' ? rawPrevFromUid : undefined;
+          const rawNextFromUid = isPlainRecord(nextFromMember)
+            ? safeReadProp(nextFromMember, 'uid')
             : undefined;
-        const nextFromUid =
-          isPlainRecord(nextFromMember) && typeof nextFromMember.uid === 'string'
-            ? nextFromMember.uid
-            : undefined;
-        const faintedBeforeSwitch =
-          isMemberFaintedRecord(prevFromMember) ||
-          (prevFromUid !== undefined &&
-            faintedPlayerUids !== null &&
-            faintedPlayerUids.has(prevFromUid)) ||
-          (nextFromUid !== undefined &&
-            faintedPlayerUids !== null &&
-            faintedPlayerUids.has(nextFromUid)) ||
-          (!sameRunAsPrev && isMemberFaintedRecord(nextFromMember));
-        if (!faintedBeforeSwitch) {
-          hasNonFaintSwitchEvent = true;
+          const nextFromUid = typeof rawNextFromUid === 'string' ? rawNextFromUid : undefined;
+          const faintedBeforeSwitch =
+            isMemberFaintedRecord(prevFromMember) ||
+            (prevFromUid !== undefined &&
+              faintedPlayerUids !== null &&
+              faintedPlayerUids.has(prevFromUid)) ||
+            (nextFromUid !== undefined &&
+              faintedPlayerUids !== null &&
+              faintedPlayerUids.has(nextFromUid)) ||
+            (!sameRunAsPrev && isMemberFaintedRecord(nextFromMember));
+          if (!faintedBeforeSwitch) {
+            hasNonFaintSwitchEvent = true;
+          }
+          break;
         }
-        break;
+        default:
+          break;
       }
-      case 'pact_attempted':
-        hasPactEvent = true;
-        break;
-      case 'pact_resolved':
-        hasPactEvent = true;
-        if (ev.succeeded === true) {
-          hasPactSucceededEvent = true;
-        }
-        break;
-      case 'fled':
-        hasFleeEvent = true;
-        break;
-      case 'floor_descended':
-        hasFloorDescendedEvent = true;
-        break;
-      default:
-        break;
-    }
-    if (eventIsBossSignal(ev)) {
-      hasBossEvent = true;
-    }
-    if (eventGrantedExplicitRelic(ev)) {
-      hasExplicitRelicGrantEvent = true;
     }
   }
 
-  let next = safeFunnel;
+  let next = snapshot;
 
   // 2. first_move
   if (!hasCanonicalMilestone(next, 'first_move') && (safeSteps > 0 || hasMovedEvent)) {
@@ -1424,8 +1797,16 @@ export function observeRunStepForFunnel(
   }
 
   // Classify manual party switch vs automatic KO / battle-entry / flee promotion
-  const nextPactsAttempted = clampNonNegInt(nextStats?.pactsAttempted, 0, MAX_BOUNDED_FUNNEL_INT);
-  const prevPactsAttempted = clampNonNegInt(prevStats?.pactsAttempted, 0, MAX_BOUNDED_FUNNEL_INT);
+  const nextPactsAttempted = clampNonNegInt(
+    nextStats !== null ? safeReadProp(nextStats, 'pactsAttempted') : undefined,
+    0,
+    MAX_BOUNDED_FUNNEL_INT,
+  );
+  const prevPactsAttempted = clampNonNegInt(
+    prevStats !== null ? safeReadProp(prevStats, 'pactsAttempted') : undefined,
+    0,
+    MAX_BOUNDED_FUNNEL_INT,
+  );
   const effectivePactAction =
     hasPactEvent || (sameRunAsPrev && nextPactsAttempted > prevPactsAttempted);
 
@@ -1435,15 +1816,17 @@ export function observeRunStepForFunnel(
     if (!prevActiveFaintedResolved) {
       prevActiveFaintedResolved = true;
       const prevActiveMember = getPrevActiveMember();
+      const rawMemberUid = isPlainRecord(prevActiveMember)
+        ? safeReadProp(prevActiveMember, 'uid')
+        : undefined;
       const memberUid =
-        prevActiveUid ??
-        (isPlainRecord(prevActiveMember) && typeof prevActiveMember.uid === 'string'
-          ? prevActiveMember.uid
-          : undefined);
+        prevActiveUid ?? (typeof rawMemberUid === 'string' ? rawMemberUid : undefined);
       const nextMembers = sameRunAsPrev ? getNextMembers() : [];
       const nextPrevActiveMember =
-        sameRunAsPrev && prevActiveIndex >= 0 && prevActiveIndex < nextMembers.length
-          ? nextMembers[prevActiveIndex]
+        sameRunAsPrev &&
+        prevActiveIndex >= 0 &&
+        prevActiveIndex < safeArrayScanLimit(nextMembers, MAX_PARTY_MEMBERS_SCAN)
+          ? safeReadArrayElement(nextMembers, prevActiveIndex)
           : undefined;
       prevActiveFaintedCache =
         isMemberFaintedRecord(prevActiveMember) ||
@@ -1472,18 +1855,21 @@ export function observeRunStepForFunnel(
   // 4. first_skill_cast (direct Input classification when supplied, hardened fallback heuristic otherwise)
   if (
     !hasCanonicalMilestone(next, 'first_skill_cast') &&
-    (wasInBattle || (stepInput !== undefined && safePrev === null && (isInBattle || isGameoverPhase)))
+    (wasInBattle ||
+      (stepInputType !== undefined && safePrev === null && (isInBattle || isGameoverPhase)))
   ) {
+    const nextBattleTurn = nextBattle !== null ? safeReadProp(nextBattle, 'turn') : undefined;
+    const prevBattleTurn = prevBattle !== null ? safeReadProp(prevBattle, 'turn') : undefined;
     const battleTurnAdvanced =
       wasInBattle &&
       isInBattle &&
       prevBattle !== null &&
       nextBattle !== null &&
-      typeof nextBattle.turn === 'number' &&
-      typeof prevBattle.turn === 'number' &&
-      Number.isFinite(nextBattle.turn) &&
-      Number.isFinite(prevBattle.turn) &&
-      nextBattle.turn > prevBattle.turn;
+      typeof nextBattleTurn === 'number' &&
+      typeof prevBattleTurn === 'number' &&
+      Number.isFinite(nextBattleTurn) &&
+      Number.isFinite(prevBattleTurn) &&
+      nextBattleTurn > prevBattleTurn;
 
     const evaluatePrevActiveSameTurnKoSkillEvidence = (
       allowAllPhaseSpeedFallback: boolean,
@@ -1508,12 +1894,15 @@ export function observeRunStepForFunnel(
         } else if (
           prevActiveFaintCauseKind === 'enemy_attack' &&
           prevActiveFaintAttackerUid !== undefined &&
-          prevBattle !== null &&
-          Array.isArray(prevBattle.enemies)
+          prevBattle !== null
         ) {
           const prevActiveSpd = computeEffectiveUnitSpd(prevActiveMember);
           if (prevActiveSpd !== null) {
-            const killer = findUnitByUid(prevBattle.enemies, prevActiveFaintAttackerUid);
+            const killer = findUnitByUid(
+              getPrevEnemies(),
+              prevActiveFaintAttackerUid,
+              MAX_BATTLE_ENEMIES_SCAN,
+            );
             const killerSpd = computeEffectiveUnitSpd(killer);
             if (killerSpd !== null) {
               if (killerSpd > prevActiveSpd) {
@@ -1542,18 +1931,23 @@ export function observeRunStepForFunnel(
       if (
         nextBattle !== null &&
         prevActiveUid !== undefined &&
-        hasCooldownIncreaseForActor(prevBattle?.skillCooldowns, nextBattle.skillCooldowns, prevActiveUid)
+        hasCooldownIncreaseForActor(
+          prevBattle !== null ? safeReadProp(prevBattle, 'skillCooldowns') : undefined,
+          safeReadProp(nextBattle, 'skillCooldowns'),
+          prevActiveUid,
+        )
       ) {
         return true;
       }
 
       // (b) prevActive charge spent (always skill) or gained (when not outsped), or ally_all charge gain on bench
       const nextMembers = getNextMembers();
+      const nextMembersLimit = safeArrayScanLimit(nextMembers, MAX_PARTY_MEMBERS_SCAN);
       const nextPrevActiveMember =
         prevActiveUid !== undefined
-          ? findUnitByUid(nextMembers, prevActiveUid)
-          : prevActiveIndex >= 0 && prevActiveIndex < nextMembers.length
-            ? nextMembers[prevActiveIndex]
+          ? findUnitByUid(nextMembers, prevActiveUid, MAX_PARTY_MEMBERS_SCAN)
+          : prevActiveIndex >= 0 && prevActiveIndex < nextMembersLimit
+            ? safeReadArrayElement(nextMembers, prevActiveIndex)
             : undefined;
       const prevCharge = readFiniteNonNegNumber(prevActiveMember, 'charge');
       const nextCharge = readFiniteNonNegNumber(nextPrevActiveMember, 'charge');
@@ -1567,32 +1961,37 @@ export function observeRunStepForFunnel(
       }
       if (!wasOutspedBeforeFaint && !otherAllyFaintedBeforePrevActive) {
         const nextActiveMember =
-          !isGameoverPhase && nextActiveIndex >= 0 && nextActiveIndex < nextMembers.length
-            ? nextMembers[nextActiveIndex]
+          !isGameoverPhase && nextActiveIndex >= 0 && nextActiveIndex < nextMembersLimit
+            ? safeReadArrayElement(nextMembers, nextActiveIndex)
             : undefined;
+        const rawNextActiveUid = isPlainRecord(nextActiveMember)
+          ? safeReadProp(nextActiveMember, 'uid')
+          : undefined;
         const nextActiveUid =
-          isPlainRecord(nextActiveMember) &&
-          typeof nextActiveMember['uid'] === 'string' &&
-          nextActiveMember['uid'].length > 0
-            ? nextActiveMember['uid']
+          typeof rawNextActiveUid === 'string' && rawNextActiveUid.length > 0
+            ? rawNextActiveUid
             : undefined;
         const prevMembers = getPrevMembers();
-        for (let i = 0; i < prevMembers.length; i += 1) {
-          const prevM = prevMembers[i];
+        const prevMembersLimit = safeArrayScanLimit(prevMembers, MAX_PARTY_MEMBERS_SCAN);
+        for (let i = 0; i < prevMembersLimit; i += 1) {
+          const prevM = safeReadArrayElement(prevMembers, i);
+          if (!isPlainRecord(prevM)) {
+            continue;
+          }
+          const prevMUid = safeReadProp(prevM, 'uid');
           if (
-            !isPlainRecord(prevM) ||
-            typeof prevM['uid'] !== 'string' ||
-            prevM['uid'].length === 0 ||
-            prevM['uid'] === prevActiveUid ||
+            typeof prevMUid !== 'string' ||
+            prevMUid.length === 0 ||
+            prevMUid === prevActiveUid ||
             (!isGameoverPhase &&
-              (nextActiveUid !== undefined ? prevM['uid'] === nextActiveUid : i === nextActiveIndex)) ||
+              (nextActiveUid !== undefined ? prevMUid === nextActiveUid : i === nextActiveIndex)) ||
             isMemberFaintedRecord(prevM)
           ) {
             continue;
           }
           const prevBenchCharge = readFiniteNonNegNumber(prevM, 'charge');
           const nextBenchCharge = readFiniteNonNegNumber(
-            findUnitByUid(nextMembers, prevM['uid']),
+            findUnitByUid(nextMembers, prevMUid, MAX_PARTY_MEMBERS_SCAN),
             'charge',
           );
           if (
@@ -1624,7 +2023,7 @@ export function observeRunStepForFunnel(
         nextBattle !== null &&
         !wasOutspedBeforeFaint &&
         !otherAllyFaintedBeforePrevActive &&
-        hasEnemyHostilityDecrease(prevBattle.enemies, nextBattle.enemies)
+        hasEnemyHostilityDecrease(getPrevEnemies(), getNextEnemies())
       ) {
         return true;
       }
@@ -1641,9 +2040,9 @@ export function observeRunStepForFunnel(
     };
 
     let skillCastDuringBattle = false;
-    if (stepInput !== undefined) {
+    if (stepInputType !== undefined) {
       if (
-        stepInput.type === 'use_skill' &&
+        stepInputType === 'use_skill' &&
         !hasRunResetEvent &&
         !hasBattleEnteredEvent &&
         !hasIgnoredUseSkillEvent &&
@@ -1654,8 +2053,16 @@ export function observeRunStepForFunnel(
           skillCastDuringBattle = evaluatePrevActiveSameTurnKoSkillEvidence(true);
         } else if (wasInBattle) {
           const damageIncreased =
-            clampNonNegInt(nextStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT) >
-            clampNonNegInt(prevStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT);
+            clampNonNegInt(
+              nextStats !== null ? safeReadProp(nextStats, 'damageDealt') : undefined,
+              0,
+              MAX_BOUNDED_FUNNEL_INT,
+            ) >
+            clampNonNegInt(
+              prevStats !== null ? safeReadProp(prevStats, 'damageDealt') : undefined,
+              0,
+              MAX_BOUNDED_FUNNEL_INT,
+            );
           skillCastDuringBattle =
             battleTurnAdvanced ||
             !isInBattle ||
@@ -1683,8 +2090,16 @@ export function observeRunStepForFunnel(
           skillCastDuringBattle = evaluatePrevActiveSameTurnKoSkillEvidence(false);
         } else {
           const damageIncreasedInBattle =
-            clampNonNegInt(nextStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT) >
-            clampNonNegInt(prevStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT);
+            clampNonNegInt(
+              nextStats !== null ? safeReadProp(nextStats, 'damageDealt') : undefined,
+              0,
+              MAX_BOUNDED_FUNNEL_INT,
+            ) >
+            clampNonNegInt(
+              prevStats !== null ? safeReadProp(prevStats, 'damageDealt') : undefined,
+              0,
+              MAX_BOUNDED_FUNNEL_INT,
+            );
           skillCastDuringBattle =
             hasAllyAttackEvent ||
             battleTurnAdvanced ||
@@ -1704,25 +2119,30 @@ export function observeRunStepForFunnel(
 
   // 5. first_weakness_applied
   if (!hasCanonicalMilestone(next, 'first_weakness_applied')) {
-    const nextPactFactors =
-      isInBattle && nextBattle !== null && isPlainRecord(nextBattle.pactFactors)
-        ? nextBattle.pactFactors
-        : null;
-    const enemyHasWeakness =
-      isInBattle &&
-      nextBattle !== null &&
-      ((Array.isArray(nextBattle.enemies) &&
-        nextBattle.enemies.some(
-          (e) =>
-            isPlainRecord(e) &&
-            typeof e.weakness === 'number' &&
-            Number.isFinite(e.weakness) &&
-            e.weakness > 0,
-        )) ||
-        (nextPactFactors !== null &&
-          typeof nextPactFactors.weakness === 'number' &&
-          Number.isFinite(nextPactFactors.weakness) &&
-          nextPactFactors.weakness > 0));
+    let enemyHasWeakness = false;
+    if (!hasEnemyWeaknessEvent && isInBattle && nextBattle !== null) {
+      const nextEnemies = getNextEnemies();
+      const enemyLimit = safeArrayScanLimit(nextEnemies, MAX_BATTLE_ENEMIES_SCAN);
+      for (let i = 0; i < enemyLimit; i += 1) {
+        const e = safeReadArrayElement(nextEnemies, i);
+        if (isPlainRecord(e)) {
+          const weakness = safeReadProp(e, 'weakness');
+          if (typeof weakness === 'number' && Number.isFinite(weakness) && weakness > 0) {
+            enemyHasWeakness = true;
+            break;
+          }
+        }
+      }
+      if (!enemyHasWeakness) {
+        const rawPactFactors = safeReadProp(nextBattle, 'pactFactors');
+        if (isPlainRecord(rawPactFactors)) {
+          const pfWeakness = safeReadProp(rawPactFactors, 'weakness');
+          if (typeof pfWeakness === 'number' && Number.isFinite(pfWeakness) && pfWeakness > 0) {
+            enemyHasWeakness = true;
+          }
+        }
+      }
+    }
     if (enemyHasWeakness || hasEnemyWeaknessEvent) {
       next = recordFunnelMilestone(next, 'first_weakness_applied', getBaseCtx());
     }
@@ -1741,7 +2161,11 @@ export function observeRunStepForFunnel(
   // 8. first_pact_succeeded
   if (
     !hasCanonicalMilestone(next, 'first_pact_succeeded') &&
-    (clampNonNegInt(nextStats?.pactsSucceeded, 0, MAX_BOUNDED_FUNNEL_INT) > 0 ||
+    (clampNonNegInt(
+      nextStats !== null ? safeReadProp(nextStats, 'pactsSucceeded') : undefined,
+      0,
+      MAX_BOUNDED_FUNNEL_INT,
+    ) > 0 ||
       hasPactSucceededEvent)
   ) {
     next = recordFunnelMilestone(next, 'first_pact_succeeded', getBaseCtx());
@@ -1749,12 +2173,12 @@ export function observeRunStepForFunnel(
 
   // 9. first_relic_claimed (valid non-null relic count growth or explicit non-skip relic grant)
   if (!hasCanonicalMilestone(next, 'first_relic_claimed')) {
-    const nextRelicCount = countValidRelics(nextState.relics);
+    const nextRelicCount = countValidRelics(safeReadProp(nextState, 'relics'));
     const prevRelicCount = sameRunAsPrev
-      ? countValidRelics(safePrev.relics)
-      : countValidStartingRelicIds(nextState.startingRelicIds);
-    const hasPendingShrineOffer =
-      nextState.pendingShrineOffer !== null && nextState.pendingShrineOffer !== undefined;
+      ? countValidRelics(safeReadProp(safePrev, 'relics'))
+      : countValidStartingRelicIds(safeReadProp(nextState, 'startingRelicIds'));
+    const pendingShrineOffer = safeReadProp(nextState, 'pendingShrineOffer');
+    const hasPendingShrineOffer = pendingShrineOffer !== null && pendingShrineOffer !== undefined;
     if (nextRelicCount > prevRelicCount || (!hasPendingShrineOffer && hasExplicitRelicGrantEvent)) {
       next = recordFunnelMilestone(next, 'first_relic_claimed', getBaseCtx());
     }
@@ -1763,7 +2187,11 @@ export function observeRunStepForFunnel(
   // 10. first_floor_descended
   const maxFloorReached = Math.max(
     safeFloor,
-    clampNonNegInt(nextStats?.maxFloorReached, safeFloor, MAX_FUNNEL_FLOOR),
+    clampNonNegInt(
+      nextStats !== null ? safeReadProp(nextStats, 'maxFloorReached') : undefined,
+      safeFloor,
+      MAX_FUNNEL_FLOOR,
+    ),
   );
   if (
     !hasCanonicalMilestone(next, 'first_floor_descended') &&
@@ -1777,7 +2205,8 @@ export function observeRunStepForFunnel(
     const inBossBattle =
       isInBattle &&
       nextBattle !== null &&
-      (nextBattle.isBoss === true || isPlainRecord(nextBattle.bossState));
+      (safeReadProp(nextBattle, 'isBoss') === true ||
+        isPlainRecord(safeReadProp(nextBattle, 'bossState')));
     if (inBossBattle || hasBossEvent) {
       next = recordFunnelMilestone(next, 'first_boss_encountered', getBaseCtx());
     }
@@ -1798,7 +2227,10 @@ export function observeRunStepForFunnel(
         outcome === 'victory'
           ? null
           : (sanitizeOptionalText(deathCauseName, MAX_DEATH_CAUSE_LEN) ??
-            sanitizeOptionalText(nextStats?.deathCause, MAX_DEATH_CAUSE_LEN) ??
+            sanitizeOptionalText(
+              nextStats !== null ? safeReadProp(nextStats, 'deathCause') : undefined,
+              MAX_DEATH_CAUSE_LEN,
+            ) ??
             null);
       next = finalizeCanonicalFunnel({
         schemaVersion: ONBOARDING_FUNNEL_SCHEMA_VERSION,
@@ -1812,7 +2244,7 @@ export function observeRunStepForFunnel(
     }
   }
 
-  return next;
+  return next === snapshot && passthrough !== null ? passthrough : next;
 }
 
 export function observeBaseCampVisitForFunnel(
@@ -1820,16 +2252,20 @@ export function observeBaseCampVisitForFunnel(
   runsAttempted: number,
   nowMs: number,
 ): OnboardingFunnelState {
-  const safeFunnel = normalizeFunnelBase(funnel);
+  const cached = isCachedCanonicalFunnel(funnel);
+  const resolved = cached ? null : resolveNonCachedFunnelBase(funnel);
+  const snapshot = cached ? funnel : resolved!.snapshot;
+  const passthrough = cached ? funnel : resolved!.canonicalOriginal;
   const safeRunsAttempted = clampNonNegInt(runsAttempted, 0, MAX_BOUNDED_FUNNEL_INT);
-  const safeRunsObserved = clampNonNegInt(safeFunnel.runsObserved, 0, MAX_BOUNDED_FUNNEL_INT);
-  return recordFunnelMilestone(safeFunnel, 'first_basecamp_visited', {
+  const safeRunsObserved = snapshot.runsObserved;
+  const next = recordFunnelMilestone(snapshot, 'first_basecamp_visited', {
     nowMs,
     runNumber: Math.max(safeRunsObserved, safeRunsAttempted),
     floor: 0,
     stepsTaken: 0,
     detail: safeRunsAttempted > 0 ? 'post_run' : 'initial',
   });
+  return next === snapshot && passthrough !== null ? passthrough : next;
 }
 
 // ---------------------------------------------------------------------------
