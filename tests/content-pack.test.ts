@@ -557,12 +557,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -2100 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1300, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -807,8 +807,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(f1Rust?.enemySlots?.[0]).toEqual({
       speciesId: 'corrode_rust',
       row: 'front',
-      levelScaleBp: 5800,
-      extraShield: 10,
+      levelScaleBp: 5600,
+      extraShield: 6,
     });
     expect(
       CONTENT_PACK.encounters.find(
@@ -3034,7 +3034,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 168 遭遇 count').toContain('168 遭遇');
     expect(unlocksDoc, 'docs/UNLOCKS.md must align 半谱里程碑 to 42').toContain('**42** 种（半谱里程碑）');
     expect(unlocksDoc, 'docs/UNLOCKS.md must not label 36 as 半谱里程碑').not.toContain('**36** 种（半谱里程碑）');
-    expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +26 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +26');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +24 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +24');
     expect(unlocksDoc, 'docs/UNLOCKS.md must not retain stale +30 hostility for relic_incense_censer').not.toContain('初始敌意 +30');
     expect(unlocksDoc, 'docs/UNLOCKS.md must include full-36 pacing validation row').toContain('全 36 条现行实测');
     for (const stale of ['60 兽', '132 技', '102 遭遇', '每族 15 兽', '每族 18 兽', '48/60', '48/72', '12/15', '12/18', '四成入谱', '六成入谱', '七成入谱', '八成入谱', '三分之一入谱里程碑'] as const) {
@@ -3689,8 +3689,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('bc5b2af3');
-    expect(parityDoc).toContain('bc5b2af3');
+    expect(balanceDoc).toContain('a2098807');
+    expect(parityDoc).toContain('a2098807');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3767,7 +3767,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/168-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['2dd67595d2af418f', '253a4a01b3122e4e', 'bc5b2af3', '377f0ae7', '0eab7210ba0f9f0a', '4297318b4f62fe13', '2fb294252262b97f', '9441e488184e4f58'] as const) {
+    for (const hash of ['2dd67595d2af418f', '253a4a01b3122e4e', 'a2098807', 'b202f583', 'e416ca30d81f8414', 'd6ea3c7bc561fd35', 'c2e882567cb843c2', '32bf7656c980a9b4'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3860,8 +3860,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('377f0ae7');
-    expect(parityDoc).toContain('377f0ae7');
+    expect(balanceDoc).toContain('b202f583');
+    expect(parityDoc).toContain('b202f583');
     expect(parityDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('120 遗物');

@@ -2551,7 +2551,7 @@ describe('CodexDataset static validation', () => {
     for (const enc of CODEX_DATASET.encounters) {
       if (enc.floorMax === 1) {
         if (enc.id === 'enc_f1_elite_knell') {
-          expect(enc.enemies[0]?.levelScale).toBe(0.58);
+          expect(enc.enemies[0]?.levelScale).toBe(0.56);
           expect(enc.enemies[1]?.levelScale).toBe(0.6);
           continue;
         }
@@ -6506,14 +6506,14 @@ describe('CodexDataset static validation', () => {
       };
       return step(readyToDescend, { type: 'descend' }, CONTENT_PACK);
     };
-    const afterCasket = runWithRelic('relic_cinnabar_casket'); // -15% -> revive 10%
+    const afterCasket = runWithRelic('relic_cinnabar_casket'); // -13% -> revive 12%
     const afterGourd = runWithRelic('relic_moss_gourd'); // +9% -> revive 34%
     expect(afterCasket.floor, '[R69 F2] casket run descended to floor 2').toBe(2);
     expect(afterGourd.floor, '[R69 F2] gourd run descended to floor 2').toBe(2);
     const casketRevived = afterCasket.party.members[1]!;
     const gourdRevived = afterGourd.party.members[1]!;
-    expect(casketRevived.hp, '[R69 F2] relic_cinnabar_casket (-15%) revives fainted ally at 10% maxHp').toBe(
-      Math.max(1, Math.floor((casketRevived.maxHp * 1000) / 10000)),
+    expect(casketRevived.hp, '[R69 F2] relic_cinnabar_casket (-13%) revives fainted ally at 12% maxHp').toBe(
+      Math.max(1, Math.floor((casketRevived.maxHp * 1200) / 10000)),
     );
     expect(gourdRevived.hp, '[R69 F2] relic_moss_gourd (+9%) revives fainted ally at 34% maxHp').toBe(
       Math.max(1, Math.floor((gourdRevived.maxHp * 3400) / 10000)),
@@ -7075,17 +7075,17 @@ describe('CodexDataset static validation', () => {
       '[R72 F3/P1] copper_gong + cinder_flint must not activate burst synergy tier',
     ).toBe(false);
 
-    // 3. [R72 F4/P2 + R91 F3] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -13% uncalmed hostility offset (+9% net)
+    // 3. [R72 F4/P2 + R91 F3 + Q2] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -12% uncalmed hostility offset (+10% net)
     const censerUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_incense_censer')!;
-    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3] unlocks.ts relic_start_incense_censer must disclose 13% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*13%/,
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + Q2] unlocks.ts relic_start_incense_censer must disclose 12% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*12%/,
     );
-    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3] unlocks.ts relic_start_incense_censer must disclose +9% net').toMatch(/净\s*\+9%/);
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + Q2] unlocks.ts relic_start_incense_censer must disclose +10% net').toMatch(/净\s*\+10%/);
     const censerUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('`relic_start_incense_censer`')) ?? '';
-    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3] docs/UNLOCKS.md relic_start_incense_censer row must disclose 13% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*13%/,
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + Q2] docs/UNLOCKS.md relic_start_incense_censer row must disclose 12% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*12%/,
     );
-    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3] docs/UNLOCKS.md relic_start_incense_censer row must disclose +9% net').toMatch(/净\s*\+9%/);
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + Q2] docs/UNLOCKS.md relic_start_incense_censer row must disclose +10% net').toMatch(/净\s*\+10%/);
   });
 
   it('[R73] closes 619f63ae 3xP1+1xP2 (zero heal_between_floors<0 sustain relics via watch_buckler/gauze_cloak->seal + live synergy/profile proof, corrode_seep live player-before-enemy EOT 0-corrode proof & copy, echo_snap/20x enemy_back live manual front-row step() proof & CODEX §2.2, and 96/96 CODEX affix scope/cap parity)', () => {
@@ -7935,8 +7935,8 @@ describe('CodexDataset static validation', () => {
     expect(byId.get('relic_bone_harpoon')!.drawbackText).toContain('7%');
     expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.13 });
     expect(byId.get('relic_shatter_net')!.drawbackText).toContain('13%');
-    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.27 });
-    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('27%');
+    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.28 });
+    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('28%');
     expect(byId.get('relic_bastion_mail')!.benefit).toEqual({ type: 'max_hp_mult', value: 1.18 });
     expect(byId.get('relic_bastion_mail')!.benefitText).toContain('18%');
     expect(byId.get('relic_bastion_mail')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
@@ -7959,7 +7959,7 @@ describe('CodexDataset static validation', () => {
     expect(codexLines.find((l) => l.startsWith('| `relic_bronze_tally` |')) ?? '').toContain('-6%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bone_harpoon` |')) ?? '').toContain('7%');
     expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('13%');
-    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('27%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('28%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('+18%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('-24%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+13%');
@@ -8197,7 +8197,7 @@ describe('CodexDataset static validation', () => {
     expect(relById.get('relic_wutong_se')!.benefit).toEqual({ type: 'damage_mult', clan: 'echo', value: 1.44 });
     expect(relById.get('relic_wutong_se')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.91 });
     expect(relById.get('relic_incense_censer')!.benefit).toEqual({ type: 'bond_rate_bonus', value: 0.22 });
-    expect(relById.get('relic_incense_censer')!.drawback).toEqual({ type: 'hostility_delta', value: 26 });
+    expect(relById.get('relic_incense_censer')!.drawback).toEqual({ type: 'hostility_delta', value: 24 });
     expect(relById.get('relic_threshold_buckler')!.benefit).toEqual({ type: 'echo_ratio_bonus', value: 0.35 });
     expect(relById.get('relic_threshold_buckler')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.97 });
     expect(relById.get('relic_bronze_ruler')!.benefit).toEqual({ type: 'start_shield', value: 14 });

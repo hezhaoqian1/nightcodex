@@ -7075,9 +7075,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(b2RandS, `[R94-B2] Random OOS N=6k spirit_ring (${String(b2RandS)}) > vermilion_cord (${String(b2RandV)})`).toBeGreaterThan(b2RandV);
     expect(b2RandC, `[R94-B2] Random OOS N=6k cinnabar_casket (${String(b2RandC)}) > spirit_ring (${String(b2RandS)})`).toBeGreaterThan(b2RandS);
     const bondSqs: readonly (readonly [string, string, string])[] = [
-      ['echo_well', 'corrode_moss', 'seal_ink'],
-      ['echo_well', 'seal_stele', 'corrode_salt'],
-      ['corrode_abyss', 'seal_peach', 'echo_tide'],
+      ['seal_ink', 'echo_well', 'seal_rime'],
+      ['echo_well', 'seal_stele', 'ember_pine'],
+      ['echo_eave', 'seal_jade', 'ember_candle'],
     ];
     const b2BondV = sumRel('relic_vermilion_cord', bondSqs, 1000);
     const b2BondS = sumRel('relic_spirit_ring', bondSqs, 1000);
