@@ -4,6 +4,8 @@ import type {
   AltarNode,
   CorrodeTidePhase,
   CorrodeTideTileState,
+  CourtyardHearthNode,
+  CourtyardHearthState,
   Direction,
   DungeonFloor,
   EliteTrialKind,
@@ -52,6 +54,8 @@ export type {
   AltarNode,
   CorrodeTidePhase,
   CorrodeTideTileState,
+  CourtyardHearthNode,
+  CourtyardHearthState,
   Direction,
   DungeonFloor,
   EliteTrialKind,
@@ -82,6 +86,7 @@ export type {
 export interface FloorThemeRuntimeState {
   readonly ruleId: FloorRuleId;
   readonly turn: number;
+  readonly courtyardHearths?: readonly CourtyardHearthNode[];
   readonly steleBraziers?: readonly SteleBrazierNode[];
   readonly patrolLanterns?: readonly PatrolLanternNode[];
   readonly corrodeTide?: CorrodeTideTileState;
@@ -724,6 +729,18 @@ export type SimEvent =
       readonly lightRadius: number;
       readonly durationTurns: number;
       readonly alertedEncounterIds: readonly string[];
+      readonly floorTurn: number;
+    }
+  | {
+      readonly type: 'courtyard_hearth_kindled';
+      readonly hearthId: string;
+      readonly pos: Point;
+      readonly kindledRadius: number;
+      readonly emberRadius: number;
+      readonly durationTurns: number;
+      readonly bankedHearthId?: string;
+      readonly newlyRevealedTiles: number;
+      readonly revealedCrackedWallIds: readonly string[];
       readonly floorTurn: number;
     }
   | { readonly type: 'waited'; readonly tick: number }

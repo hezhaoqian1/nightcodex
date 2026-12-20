@@ -26,10 +26,16 @@ export const LOW_HZ_NON_COMPARABLE_TAG = '[LOW-HZ / NON-COMPARABLE WITH 60Hz]';
 export const SHOTS_ON_NON_COMPARABLE_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
 
 export function effectiveHzFromMedianMs(medianMs: number): number {
-  if (!Number.isFinite(medianMs) || medianMs <= 0) {
+  // Aligns with probe.ts (1296/3093/3722): medianMs <= 0.5ms is unmeasured (0Hz),
+  // and subnormal values that overflow 1000 / medianMs to Infinity fail closed to 0Hz.
+  if (!Number.isFinite(medianMs) || medianMs <= 0.5) {
     return 0;
   }
-  return Math.max(1, Math.round(1000 / medianMs));
+  const rawHz = 1000 / medianMs;
+  if (!Number.isFinite(rawHz)) {
+    return 0;
+  }
+  return Math.max(1, Math.round(rawHz));
 }
 
 export function isLowHzMedianMs(medianMs: number): boolean {
@@ -46,11 +52,11 @@ export function resolveEffectiveMeasuredHz(fp: {
       ? Math.max(1, Math.round(fp.effectiveHz))
       : 0;
   if (fp.medianMs !== undefined) {
-    if (!Number.isFinite(fp.medianMs) || fp.medianMs <= 0) {
+    const hzFromMedian = effectiveHzFromMedianMs(fp.medianMs);
+    if (hzFromMedian <= 0) {
       return 0;
     }
-    const hzFromMedian = effectiveHzFromMedianMs(fp.medianMs);
-    return hzFromMedian > 0 && reportedHz > 0 ? Math.min(hzFromMedian, reportedHz) : hzFromMedian;
+    return reportedHz > 0 ? Math.min(hzFromMedian, reportedHz) : hzFromMedian;
   }
   return reportedHz;
 }
@@ -1225,6 +1231,17 @@ export class CdpPage {
   }
 }
 
+export function buildManagedChromeSpawnOptions(): {
+  readonly stdio: ['ignore', 'ignore', 'pipe'];
+  readonly windowsHide: true;
+} {
+  // [QA-R58-2 / R59-5] Do not leave child.stdout piped and unconsumed (Windows 4KB pipe deadlock).
+  return {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    windowsHide: true,
+  };
+}
+
 export async function launchManagedChrome(options?: {
   readonly chromePath?: string;
   readonly tmpRoot?: string;
@@ -1310,10 +1327,7 @@ export async function launchManagedChrome(options?: {
   };
 
   try {
-    child = spawn(chromePath, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    child = spawn(chromePath, args, buildManagedChromeSpawnOptions());
 
     const spawnState: { error: Error | null } = { error: null };
     child.once('error', (err) => {

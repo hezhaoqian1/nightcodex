@@ -3034,8 +3034,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 168 遭遇 count').toContain('168 遭遇');
     expect(unlocksDoc, 'docs/UNLOCKS.md must align 半谱里程碑 to 42').toContain('**42** 种（半谱里程碑）');
     expect(unlocksDoc, 'docs/UNLOCKS.md must not label 36 as 半谱里程碑').not.toContain('**36** 种（半谱里程碑）');
-    expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +30 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +30');
-    expect(unlocksDoc, 'docs/UNLOCKS.md must not retain stale +28 hostility for relic_incense_censer').not.toContain('初始敌意 +28');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +26 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +26');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must not retain stale +30 hostility for relic_incense_censer').not.toContain('初始敌意 +30');
     expect(unlocksDoc, 'docs/UNLOCKS.md must include full-36 pacing validation row').toContain('全 36 条现行实测');
     for (const stale of ['60 兽', '132 技', '102 遭遇', '每族 15 兽', '每族 18 兽', '48/60', '48/72', '12/15', '12/18', '四成入谱', '六成入谱', '七成入谱', '八成入谱', '三分之一入谱里程碑'] as const) {
       expect(unlocksDoc, `docs/UNLOCKS.md must not retain stale pre-8B phrase: ${stale}`).not.toContain(stale);
@@ -4532,7 +4532,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 2800 } }],
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 3500 } }],
       downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);

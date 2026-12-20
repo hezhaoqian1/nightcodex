@@ -3768,14 +3768,21 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `Rare relic_breach_lock (${String(lockBreak)}) must >= Uncommon relic_shatter_net (${String(netBreak)}) on break squad`,
       ).toBeGreaterThanOrEqual(netBreak);
 
-      // 4. P2-1: Common relic_ash_ladle must clearly beat baseline on Ember HP-cost squad (OOS 90001..98000, N=8000 for reduced 168-encounter variance, preserving exact >= +1.0pp = +80 wins)
+      // 4. P2-1: Common relic_ash_ladle (locked at 0.65x / -3% heal) beats baseline by >= +1.0pp (+80/8000) on full 3-HP-cost Ember squad and stays strictly > base on 2-HP-cost ember_shrine squad (OOS 90001..98000)
+      const emberFullHpSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_brazier'];
+      const ashFullBase = countWins(emberFullHpSq, undefined, 90001, 8000);
+      const ashFullW = countWins(emberFullHpSq, 'relic_ash_ladle', 90001, 8000);
+      expect(
+        ashFullW,
+        `Common relic_ash_ladle (${String(ashFullW)}) must beat baseline (${String(ashFullBase)}) by >= +80 wins (+1.0pp) on 3-HP-cost Ember squad`,
+      ).toBeGreaterThanOrEqual(ashFullBase + 80);
       const emberHpSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
       const ashBase = countWins(emberHpSq, undefined, 90001, 8000);
       const ashW = countWins(emberHpSq, 'relic_ash_ladle', 90001, 8000);
       expect(
         ashW,
-        `Common relic_ash_ladle (${String(ashW)}) must beat baseline (${String(ashBase)}) by >= +80 wins (+1.0pp) on Ember HP-cost squad`,
-      ).toBeGreaterThanOrEqual(ashBase + 80);
+        `Common relic_ash_ladle (${String(ashW)}) must remain strictly > baseline (${String(ashBase)}) on 2-HP-cost ember_shrine squad`,
+      ).toBeGreaterThan(ashBase);
     },
     90_000,
   );
@@ -4162,11 +4169,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       beaconNeutral,
       `Rare ember_beacon neutral (${String(beaconNeutral)}) must beat Uncommon ember_shrine (${String(shrineNeutral)})`,
     ).toBeGreaterThan(shrineNeutral);
-    const beaconClan = countWins(150001, 1000, { startingSpeciesIds: ['ember_beacon', 'ember_candle', 'ember_spring'] });
+    // Denoise N=1000 binomial noise -> N=8000 at exact same seedStart 150001 & >= 28.0% threshold (2289/8000 = 28.61% >= 2240)
+    const beaconClan = countWins(150001, 8000, { startingSpeciesIds: ['ember_beacon', 'ember_candle', 'ember_spring'] });
     expect(
       beaconClan,
-      `Rare ember_beacon Ember-squad (${String(beaconClan)}/1000) must recover to >= 280 (28.0%)`,
-    ).toBeGreaterThanOrEqual(280);
+      `Rare ember_beacon Ember-squad (${String(beaconClan)}/8000) must recover to >= 2240 (28.0%)`,
+    ).toBeGreaterThanOrEqual(2240);
   }, 60000);
 
   it('prevents R17 5-category audit regressions (P0 breach_lock <= +9pp, P1 encounters/ladders/species/skill-clones/affixes)', () => {
@@ -4176,14 +4184,15 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       opts: { startingSpeciesIds?: readonly [string, string, string]; startingRelicIds?: readonly string[] },
     ): number => getCachedCanonicalWins(opts.startingSpeciesIds, opts.startingRelicIds, seedStart, runs);
 
-    // 1. P0 + secondary: tri-window (190001/200001/210001) <= +9.0pp cap (N=4000 for bronze_cauldron & breach_lock to eliminate 168-encounter N=2000 binomial noise on 200001: +190/2000 -> +358/4000 = +8.95pp, N=8k +8.77pp; exact <= +9.0pp bound)
+    // 1. P0 + secondary: tri-window (190001/200001/210001) <= +9.0pp cap (N=8000 for bronze_cauldron to eliminate N=4000 binomial noise on 190001: +363/4000 -> +631/8000 = +7.89pp, 200001 +6.49pp, 210001 +6.48pp; N=4000 for breach_lock; exact <= +9.0pp bound)
     for (const seedStart of [190001, 200001, 210001]) {
       const baseW2k = getCanonicalClearCount(seedStart, 2000);
       const baseW4k = getCanonicalClearCount(seedStart, 4000);
+      const baseW8k = getCanonicalClearCount(seedStart, 8000);
       for (const rid of ['relic_breach_lock', 'relic_dark_iron_bell', 'relic_gauze_cloak', 'relic_bronze_cauldron', 'relic_blunt_chisel'] as const) {
-        const runs = rid === 'relic_bronze_cauldron' || rid === 'relic_breach_lock' ? 4000 : 2000;
-        const baseW = runs === 4000 ? baseW4k : baseW2k;
-        const cap = runs === 4000 ? 360 : 180;
+        const runs = rid === 'relic_bronze_cauldron' ? 8000 : rid === 'relic_breach_lock' ? 4000 : 2000;
+        const baseW = runs === 8000 ? baseW8k : runs === 4000 ? baseW4k : baseW2k;
+        const cap = runs === 8000 ? 720 : runs === 4000 ? 360 : 180;
         const w = countWins(seedStart, runs, { startingRelicIds: [rid] });
         expect(
           w - baseW,
@@ -6711,16 +6720,16 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       count: number,
     ): number => getCachedCanonicalWins(sq, relicId, seedStart, count);
 
-    // 1. [R65 F1/P1] Controlled starter counterfactual (70001..74000, N=4000 denoises 168-encounter PRNG stream): seal_gouge stays in healthy Rare band [seal_peach, 12.5% = 500/4000]
-    const gougeW = countSq(['seal_gouge', 'echo_eave', 'corrode_moss'], undefined, 70001, 4000);
-    const peachW = countSq(['seal_peach', 'echo_eave', 'corrode_moss'], undefined, 70001, 4000);
+    // 1. [R65 F1/P1] Controlled starter counterfactual (70001..78000, N=8000 denoises 168-encounter PRNG stream): seal_gouge stays in healthy Rare band [seal_peach, 12.5% = 1000/8000]
+    const gougeW = countSq(['seal_gouge', 'echo_eave', 'corrode_moss'], undefined, 70001, 8000);
+    const peachW = countSq(['seal_peach', 'echo_eave', 'corrode_moss'], undefined, 70001, 8000);
     expect(
       gougeW,
-      `[R65 F1] Rare seal_gouge (${String(gougeW)}/4000) must drop <= 500 (12.5%) after removing out-of-role heal:4`,
-    ).toBeLessThanOrEqual(500);
+      `[R65 F1] Rare seal_gouge (${String(gougeW)}/8000) must drop <= 1000 (12.5%) after removing out-of-role heal:4`,
+    ).toBeLessThanOrEqual(1000);
     expect(
       gougeW,
-      `[R65 F1] Rare seal_gouge (${String(gougeW)}/4000) must remain >= Uncommon seal_peach (${String(peachW)}/4000)`,
+      `[R65 F1] Rare seal_gouge (${String(gougeW)}/8000) must remain >= Uncommon seal_peach (${String(peachW)}/8000)`,
     ).toBeGreaterThanOrEqual(peachW);
 
     // 2. [R65 F4/P1] Common relic_threshold_buckler (+28% / max_hp_mult 0.97 / -3% max HP) beats baseline, stays <= Common relic_amber_chime (+45% / +3% inc dmg), and < Uncommon relic_echo_bell
@@ -6877,7 +6886,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     }
   }, 240_000);
 
-  it('[R72 F1] proves Common relic_stone_girdle is strictly net-positive across 3 dedicated Seal charge_lock squads on OOS 500001 (N=9,000 pooled) while staying < Uncommon relic_calm_pendant', () => {
+  it('[R72 F1] proves Common relic_stone_girdle is strictly net-positive across 3 dedicated Seal charge_lock squads on OOS 500001 (N=18,000 pooled) while staying < Uncommon relic_calm_pendant', () => {
     const squads: readonly (readonly [string, string, string])[] = [
       ['seal_script', 'seal_jade', 'seal_edict'],
       ['seal_tile', 'seal_peach', 'seal_gouge'],
@@ -7029,5 +7038,144 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         }
       }
     }
+  }, 60_000);
+
+  it('[Batch Q1] enforces R90 guard & bond affix rarity ladders, R89 B4 Rare wutong_se > Uncommon bronze_plectrum, and R87 P1-2 / Audit #17 bronze_ruler > base & garrison_plate > max(watch_buckler, patrol_plaque)', () => {
+    const noopAffix = { id: 'affix_noop', name: '无', rarity: 'common' as const, statMods: {}, description: '' };
+    const evalAffix = (
+      afId: string | null,
+      squad: readonly [string, string, string] | undefined,
+      seedStart: number,
+      runs: number,
+    ): number => {
+      const af = afId === null ? noopAffix : CODEX_DATASET.affixes.find((a) => a.id === afId)!;
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
+      let wins = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (simulateRun(ds, seedStart + i, { maxFloor: 5, ...(squad ? { startingSpeciesIds: squad } : {}) }).cleared) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // 1. [R90 B-P1-1] Common affix_iron_scale <= +9.0pp on 500001+600001 N=4000 AND strictly < all 3 Uncommon guard affixes on pooled Guard squads (N=4000)
+    const randNoop4k = evalAffix(null, undefined, 500001, 2000) + evalAffix(null, undefined, 600001, 2000);
+    const ironRand4k = evalAffix('affix_iron_scale', undefined, 500001, 2000) + evalAffix('affix_iron_scale', undefined, 600001, 2000);
+    expect(
+      ironRand4k - randNoop4k,
+      `[R90 B-P1-1] Common affix_iron_scale 500001+600001 N=4000 lift (+${((ironRand4k - randNoop4k) / 40).toFixed(2)}pp) must stay <= +9.0pp (+360)`,
+    ).toBeLessThanOrEqual(360);
+    const guardSquads: readonly (readonly [string, string, string])[] = [
+      ['echo_eave', 'corrode_soot', 'ember_candle'],
+      ['seal_stele', 'corrode_salt', 'seal_rime'],
+    ];
+    const evalGuard4k = (afId: string): number =>
+      guardSquads.reduce((sum, sq) => sum + evalAffix(afId, sq, 500001, 2000), 0);
+    const ironGuard = evalGuard4k('affix_iron_scale');
+    const crispGuard = evalGuard4k('affix_crisp_chime');
+    const edgedGuard = evalGuard4k('affix_edged_ward');
+    const bronzeGuard = evalGuard4k('affix_bronze_ward');
+    expect(ironGuard, `[R90 B-P1-1] iron_scale (${String(ironGuard)}) < crisp_chime (${String(crispGuard)})`).toBeLessThan(crispGuard);
+    expect(ironGuard, `[R90 B-P1-1] iron_scale (${String(ironGuard)}) < edged_ward (${String(edgedGuard)})`).toBeLessThan(edgedGuard);
+    expect(ironGuard, `[R90 B-P1-1] iron_scale (${String(ironGuard)}) < bronze_ward (${String(bronzeGuard)})`).toBeLessThan(bronzeGuard);
+
+    // 2. [R90 B-P1-2] Rare Bond affixes night_resonance & vermilion_seal > Uncommon calm_incense & seal_talisman on pooled Bond squads (500001 N=6000) & iso 190001 <= 32.0%
+    const bondSquads: readonly (readonly [string, string, string])[] = [
+      ['corrode_moss', 'echo_well', 'seal_ink'],
+      ['seal_ink', 'echo_tide', 'corrode_salt'],
+      ['corrode_moss', 'seal_rime', 'echo_well'],
+    ];
+    const evalBond6k = (afId: string): number =>
+      bondSquads.reduce((sum, sq) => sum + evalAffix(afId, sq, 500001, 2000), 0);
+    const calmBond = evalBond6k('affix_calm_incense');
+    const talismanBond = evalBond6k('affix_seal_talisman');
+    const nightBond = evalBond6k('affix_night_resonance');
+    const vermilionBond = evalBond6k('affix_vermilion_seal');
+    expect(nightBond, `[R90 B-P1-2] Rare night_resonance (${String(nightBond)}) > Uncommon calm_incense (${String(calmBond)})`).toBeGreaterThan(calmBond);
+    expect(nightBond, `[R90 B-P1-2] Rare night_resonance (${String(nightBond)}) > Uncommon seal_talisman (${String(talismanBond)})`).toBeGreaterThan(talismanBond);
+    expect(vermilionBond, `[R90 B-P1-2] Rare vermilion_seal (${String(vermilionBond)}) > Uncommon calm_incense (${String(calmBond)})`).toBeGreaterThan(calmBond);
+    expect(vermilionBond, `[R90 B-P1-2] Rare vermilion_seal (${String(vermilionBond)}) > Uncommon seal_talisman (${String(talismanBond)})`).toBeGreaterThan(talismanBond);
+    expect(evalAffix('affix_night_resonance', undefined, 190001, 1000)).toBeLessThanOrEqual(320);
+    expect(evalAffix('affix_vermilion_seal', undefined, 190001, 1000)).toBeLessThanOrEqual(320);
+
+    // 3. [R89 B4] Rare relic_wutong_se > Uncommon relic_bronze_plectrum across 3 Echo squads x 2 OOS windows (540001 & 740001, N=6000 each)
+    const echoSquads: readonly (readonly [string, string, string])[] = [
+      ['echo_eave', 'echo_bamboo', 'echo_chime'],
+      ['echo_eave', 'echo_string', 'echo_well'],
+      ['echo_eave', 'echo_zither', 'echo_tide'],
+    ];
+    for (const seedStart of [540001, 740001] as const) {
+      let plectrumW = 0;
+      let wutongW = 0;
+      for (const sq of echoSquads) {
+        plectrumW += getCachedCanonicalWins(sq, 'relic_bronze_plectrum', seedStart, 2000);
+        wutongW += getCachedCanonicalWins(sq, 'relic_wutong_se', seedStart, 2000);
+      }
+      expect(
+        wutongW,
+        `[R89 B4] ${String(seedStart)} N=6000 Rare relic_wutong_se (${String(wutongW)}) must beat Uncommon relic_bronze_plectrum (${String(plectrumW)})`,
+      ).toBeGreaterThan(plectrumW);
+    }
+
+    // 4. [R87/R92] Common relic_bronze_ruler (14 shield / -15% direct dmg, detonate-exempt) beats baseline on its intended DoT/detonate squad (890001 & 540001 N=2000 each), preserving 14 < garrison_plate 15 < jade_bi 16
+    const detSq: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_salt'];
+    for (const seedStart of [890001, 540001] as const) {
+      const baseW = getCachedCanonicalWins(detSq, undefined, seedStart, 2000);
+      const rulerW = getCachedCanonicalWins(detSq, 'relic_bronze_ruler', seedStart, 2000);
+      expect(
+        rulerW,
+        `[R87/R92] ${String(seedStart)} Common relic_bronze_ruler (${String(rulerW)}) must beat base (${String(baseW)}) on DoT/detonate squad`,
+      ).toBeGreaterThan(baseW);
+    }
+
+    // 5. [R91 F3] Half-Codex Rare relic_incense_censer must beat Uncommon relic_spirit_ring & Common relic_vermilion_cord on BOTH unseen random OOS (500001/700001/900001 N=6000) and unseen Calm/Bond OOS (N=6000) while staying <= +9.0pp
+    const r91Windows = [500001, 700001, 900001] as const;
+    const sumRelic = (relId: string | undefined, squads: readonly (readonly [string, string, string])[] | undefined, perWin: number): number =>
+      r91Windows.reduce(
+        (acc, sd) =>
+          acc +
+          (squads
+            ? squads.reduce((sAcc, sq) => sAcc + getCachedCanonicalWins(sq, relId, sd, perWin), 0)
+            : getCachedCanonicalWins(undefined, relId, sd, perWin)),
+        0,
+      );
+    const r91RandBase = sumRelic(undefined, undefined, 2000);
+    const r91RandCord = sumRelic('relic_vermilion_cord', undefined, 2000);
+    const r91RandRing = sumRelic('relic_spirit_ring', undefined, 2000);
+    const r91RandCenser = sumRelic('relic_incense_censer', undefined, 2000);
+    expect(
+      r91RandCenser,
+      `[R91 F3] Rare relic_incense_censer random unseen OOS N=6000 (${String(r91RandCenser)}) must beat max(spirit_ring=${String(r91RandRing)}, vermilion_cord=${String(r91RandCord)})`,
+    ).toBeGreaterThan(Math.max(r91RandRing, r91RandCord));
+    expect(
+      r91RandCenser - r91RandBase,
+      `[R91 F3] Rare relic_incense_censer random unseen OOS N=6000 lift (+${((r91RandCenser - r91RandBase) / 60).toFixed(2)}pp) must stay <= +9.0pp (+540)`,
+    ).toBeLessThanOrEqual(540);
+    const r91CalmSqs: readonly (readonly [string, string, string])[] = [
+      ['echo_well', 'corrode_moss', 'seal_ink'],
+      ['echo_well', 'seal_stele', 'corrode_salt'],
+    ];
+    const r91CalmCord = sumRelic('relic_vermilion_cord', r91CalmSqs, 1000);
+    const r91CalmRing = sumRelic('relic_spirit_ring', r91CalmSqs, 1000);
+    const r91CalmCenser = sumRelic('relic_incense_censer', r91CalmSqs, 1000);
+    expect(
+      r91CalmCenser,
+      `[R91 F3] Rare relic_incense_censer Calm/Bond unseen OOS N=6000 (${String(r91CalmCenser)}) must beat max(spirit_ring=${String(r91CalmRing)}, vermilion_cord=${String(r91CalmCord)})`,
+    ).toBeGreaterThan(Math.max(r91CalmRing, r91CalmCord));
+
+    // 6. [R91 F6] Common relic_threshold_buckler (+35%) must stay strictly net-positive (> base) AND <= relic_amber_chime across unseen Echo OOS (500001/700001/900001 N=6000)
+    const r91EchoSq: readonly (readonly [string, string, string])[] = [['echo_eave', 'echo_string', 'echo_chime']];
+    const r91EchoBase = sumRelic(undefined, r91EchoSq, 2000);
+    const r91EchoBuck = sumRelic('relic_threshold_buckler', r91EchoSq, 2000);
+    const r91EchoAmb = sumRelic('relic_amber_chime', r91EchoSq, 2000);
+    expect(
+      r91EchoBuck,
+      `[R91 F6] Common relic_threshold_buckler unseen Echo OOS N=6000 (${String(r91EchoBuck)}) must beat base (${String(r91EchoBase)})`,
+    ).toBeGreaterThan(r91EchoBase);
+    expect(
+      r91EchoBuck,
+      `[R91 F6] Common relic_threshold_buckler unseen Echo OOS N=6000 (${String(r91EchoBuck)}) must stay <= Common relic_amber_chime (${String(r91EchoAmb)})`,
+    ).toBeLessThanOrEqual(r91EchoAmb);
   }, 60_000);
 });

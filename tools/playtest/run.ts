@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CODEX_DATASET } from '../../src/data/index';
 import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
   resolveBrowserRunModeFlags,
@@ -243,8 +244,12 @@ interface FullPlaytestReport {
 }
 
 function parseIntArg(raw: string, name: string, min: number, max: number): number {
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n < min || n > max) {
+  const trimmed = raw.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${name}="${raw}" (expected integer in [${min}, ${max}])`);
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
     throw new Error(`Invalid ${name}="${raw}" (expected integer in [${min}, ${max}])`);
   }
   return n;
@@ -378,6 +383,9 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     }
   }
 
+  if (hasSeedArg && hasSeedsArg) {
+    throw new Error('Cannot combine --seed and --seeds (use either --seed=<int> or --seeds=<a,b,...>)');
+  }
   if (campaign && (hasSeedArg || hasSeedsArg)) {
     throw new Error(
       'Cannot combine --campaign with --seed or --seeds (--campaign uses canonical Base Camp seeds 20261128 -> 20261129)',
@@ -1229,7 +1237,7 @@ export function collectSuiteHzSamples(
     for (const entry of r.battleEntries ?? []) {
       if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
         const ownHz =
-          Number.isFinite(entry.medianMs) && entry.medianMs > 0
+          effectiveHzFromMedianMs(entry.medianMs) > 0
             ? resolveEffectiveMeasuredHz({
                 medianMs: entry.medianMs,
                 effectiveHz: entry.effectiveHz,
@@ -1240,11 +1248,11 @@ export function collectSuiteHzSamples(
           effectiveHz: ownHz,
         });
       }
-      const segHz = resolveEffectiveMeasuredHz({
-        medianMs: entry.segmentMedianMs,
-        effectiveHz: entry.segmentEffectiveHz,
-      });
-      if (segHz > 0) {
+      if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined) {
+        const segHz = resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        });
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
           effectiveHz: segHz,
@@ -1578,6 +1586,27 @@ export function auditPlaytestDocSyntax(
         `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${bareFile}"`,
       );
     }
+
+    // (5) [R59-6] Cross-check `内容包` count tuple against live `CODEX_DATASET` lengths so
+    //     content expansions (e.g. Ship #7 150 -> 168 encounters) never leave PLAYTEST.md stale.
+    const packTupleRe =
+      /内容包[^`\n]*`(\d+)`\s*兽\s*\/\s*`(\d+)`\s*技\s*\/\s*`(\d+)`\s*遗物\s*\/\s*`(\d+)`\s*词条\s*\/\s*`(\d+)`\s*遭遇/g;
+    for (const m of docText.matchAll(packTupleRe)) {
+      const checks: readonly [string, string, number, number][] = [
+        ['species', '兽', Number.parseInt(m[1]!, 10), CODEX_DATASET.species.length],
+        ['skills', '技', Number.parseInt(m[2]!, 10), CODEX_DATASET.skills.length],
+        ['relics', '遗物', Number.parseInt(m[3]!, 10), CODEX_DATASET.relics.length],
+        ['affixes', '词条', Number.parseInt(m[4]!, 10), CODEX_DATASET.affixes.length],
+        ['encounters', '遭遇', Number.parseInt(m[5]!, 10), CODEX_DATASET.encounters.length],
+      ];
+      for (const [key, label, docCount, liveCount] of checks) {
+        if (docCount !== liveCount) {
+          errors.push(
+            `content pack count mismatch (${key}/${label}): doc=${docCount} vs live CODEX_DATASET=${liveCount}`,
+          );
+        }
+      }
+    }
   }
 
   return errors;
@@ -1589,7 +1618,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${(r.layoutCheckPausedMs ?? 0) > 0 ? ` layoutPause=${r.layoutCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}${(r.resumeTimeoutCount ?? 0) > 0 ? ` resumeTimeouts=${r.resumeTimeoutCount}` : ''}`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${(r.courtyardHearthsKindled ?? 0) > 0 ? ` hearths=${r.courtyardHearthsKindled}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${(r.layoutCheckPausedMs ?? 0) > 0 ? ` layoutPause=${r.layoutCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}${(r.resumeTimeoutCount ?? 0) > 0 ? ` resumeTimeouts=${r.resumeTimeoutCount}` : ''}`,
   );
   console.log(formatFramePacingLine(r.framePacing, constituentLowHz, r.screenshotsEnabled));
   console.log(formatBattleEntryLine(r));

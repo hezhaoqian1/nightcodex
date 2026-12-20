@@ -314,6 +314,7 @@ export interface PlaythroughSummary {
   readonly secretRoomsClaimed?: number;
   readonly maxRelicSynergiesActive?: number;
   readonly trapsTriggered: number;
+  readonly courtyardHearthsKindled?: number;
   readonly floorThemeRulesSeen: readonly string[];
   readonly corrodeTideSurges: number;
   readonly corrodeTideDamage: number;
@@ -720,6 +721,47 @@ export function shouldSampleMidRunLayoutCheckpoint(
     (!prev.altarOpen && cur.altarOpen) ||
     (!prev.eliteTrialOpen && cur.eliteTrialOpen) ||
     (!prev.pactReplaceOpen && cur.pactReplaceOpen)
+  );
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a 1F `standard_lantern` kindled courtyard hearth
+ * frame (`courtyard-hearth-kindled`) once kindled (`[R59-4]`).
+ */
+export function shouldCaptureCourtyardHearthKindledShot(
+  state: RunState,
+  dom: DomSnapshot | null | undefined,
+  kindledHearthThisStep: boolean,
+): boolean {
+  if (state.phase !== 'explore' || hasActivePendingExploreOffer(state)) {
+    return false;
+  }
+  if (
+    dom != null &&
+    (dom.baseCampOpen ||
+      dom.shrineOpen ||
+      dom.sanctuaryOpen ||
+      dom.vaultOpen ||
+      dom.altarOpen === true ||
+      dom.eliteTrialOpen === true ||
+      dom.pactReplaceOpen ||
+      dom.settlementOpen)
+  ) {
+    return false;
+  }
+  if (
+    state.floor !== 1 ||
+    state.floorThemeMode !== true ||
+    state.floorTheme?.ruleId !== 'standard_lantern'
+  ) {
+    return false;
+  }
+  if (kindledHearthThisStep) {
+    return true;
+  }
+  return (
+    Array.isArray(state.floorTheme.courtyardHearths) &&
+    state.floorTheme.courtyardHearths.some((h) => h != null && h.state === 'kindled')
   );
 }
 
@@ -1532,58 +1574,144 @@ export function resolveBattleTargetPactUnlockState(
   battle: RunState['battle'] | null | undefined,
   selectedTargetIndex?: number,
 ): { readonly unlocked: boolean; readonly targetUid: string | null } {
-  if (battle == null || !Array.isArray(battle.enemies) || battle.enemies.length === 0) {
+  // [AUD-11G-7] Single-read snapshot with fail-closed try/catch so hostile/flipping getters
+  // on battle.enemies, battle.pactTargetUid, enemy.{hp,uid}, or bossState cannot throw or drift.
+  if (battle == null || typeof battle !== 'object') {
     return { unlocked: false, targetUid: null };
   }
-  const isLivingEnemy = (
-    e: NonNullable<RunState['battle']>['enemies'][number] | null | undefined,
-  ): e is NonNullable<RunState['battle']>['enemies'][number] =>
-    e != null && typeof e.hp === 'number' && Number.isFinite(e.hp) && e.hp > 0;
+  let rawEnemies: unknown;
+  try {
+    rawEnemies = battle.enemies;
+  } catch {
+    return { unlocked: false, targetUid: null };
+  }
+  if (!Array.isArray(rawEnemies) || rawEnemies.length === 0) {
+    return { unlocked: false, targetUid: null };
+  }
+  interface EnemyPactSnapshot {
+    readonly living: boolean;
+    readonly uid: string;
+    readonly trimmedUid: string;
+  }
+  const MAX_BATTLE_ENEMIES_SNAPSHOT = 64;
+  const enemyLen = Math.min(rawEnemies.length, MAX_BATTLE_ENEMIES_SNAPSHOT);
+  const snapshots: Array<EnemyPactSnapshot | null> = new Array(enemyLen);
+  for (let i = 0; i < enemyLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawEnemies, i)) {
+      snapshots[i] = null;
+      continue;
+    }
+    let rawEnemy: unknown;
+    try {
+      rawEnemy = rawEnemies[i];
+    } catch {
+      snapshots[i] = null;
+      continue;
+    }
+    if (rawEnemy == null || typeof rawEnemy !== 'object') {
+      snapshots[i] = null;
+      continue;
+    }
+    let rawHp: unknown;
+    let rawUid: unknown;
+    try {
+      rawHp = (rawEnemy as { readonly hp?: unknown }).hp;
+    } catch {
+      rawHp = Number.NaN;
+    }
+    const living = typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0;
+    if (!living) {
+      snapshots[i] = { living: false, uid: '', trimmedUid: '' };
+      continue;
+    }
+    try {
+      rawUid = (rawEnemy as { readonly uid?: unknown }).uid;
+    } catch {
+      rawUid = '';
+    }
+    const uid = typeof rawUid === 'string' ? rawUid : '';
+    snapshots[i] = { living: true, uid, trimmedUid: uid.trim() };
+  }
+  let rawPactUid: unknown;
+  try {
+    rawPactUid = battle.pactTargetUid;
+  } catch {
+    rawPactUid = null;
+  }
+  const explicitPactUid =
+    typeof rawPactUid === 'string' && rawPactUid.trim().length > 0 ? rawPactUid : null;
   // Mirrors src/ui/liveAdapter.ts:21405-21428 & ExploreScene.ts:11236-11240:
   // selectedTargetIndex (living finite hp) -> battle.pactTargetUid (non-blank living) -> first living enemy.
-  const indexed =
+  const indexedSnap =
     selectedTargetIndex !== undefined &&
     Number.isInteger(selectedTargetIndex) &&
     selectedTargetIndex >= 0 &&
-    selectedTargetIndex < battle.enemies.length
-      ? battle.enemies[selectedTargetIndex]
-      : undefined;
-  const hasExplicitPactUid =
-    typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.trim().length > 0;
-  const target =
-    (isLivingEnemy(indexed) ? indexed : undefined) ??
-    (hasExplicitPactUid
-      ? battle.enemies.find((e) => isLivingEnemy(e) && e.uid === battle.pactTargetUid)
-      : undefined) ??
-    battle.enemies.find((e) => isLivingEnemy(e)) ??
-    null;
+    selectedTargetIndex < snapshots.length
+      ? (snapshots[selectedTargetIndex] ?? null)
+      : null;
+  let target: EnemyPactSnapshot | null = indexedSnap !== null && indexedSnap.living ? indexedSnap : null;
+  if (target === null && explicitPactUid !== null) {
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const snap = snapshots[i] ?? null;
+      if (snap !== null && snap.living && snap.uid === explicitPactUid) {
+        target = snap;
+        break;
+      }
+    }
+  }
+  if (target === null) {
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const snap = snapshots[i] ?? null;
+      if (snap !== null && snap.living) {
+        target = snap;
+        break;
+      }
+    }
+  }
   if (target === null) {
     return { unlocked: false, targetUid: null };
   }
-  const bossState = battle.bossState;
-  const trimmedBossUid =
-    bossState != null &&
-    typeof bossState === 'object' &&
-    !Array.isArray(bossState) &&
-    typeof bossState.bossUid === 'string'
-      ? bossState.bossUid.trim()
-      : '';
-  const trimmedTargetUid = typeof target.uid === 'string' ? target.uid.trim() : '';
-  // Mirrors src/sim/boss/mechanics.ts isBossPhaseLockedForPact & src/ui/liveAdapter.ts
-  // without violating tests/sim-core.test.ts's no-deep-sim-import architecture boundary.
-  const bossPhaseLocked =
-    bossState != null &&
-    typeof bossState === 'object' &&
-    !Array.isArray(bossState) &&
-    trimmedBossUid.length > 0 &&
-    trimmedTargetUid.length > 0 &&
-    trimmedBossUid === trimmedTargetUid &&
-    Number.isFinite(bossState.phase) &&
-    Number.isFinite(bossState.maxPhases) &&
-    bossState.phase < bossState.maxPhases;
+  let rawBossState: unknown;
+  try {
+    rawBossState = battle.bossState;
+  } catch {
+    rawBossState = null;
+  }
+  let bossPhaseLocked = false;
+  if (
+    rawBossState != null &&
+    typeof rawBossState === 'object' &&
+    !Array.isArray(rawBossState) &&
+    target.trimmedUid.length > 0
+  ) {
+    let rawBossUid: unknown;
+    let rawPhase: unknown;
+    let rawMaxPhases: unknown;
+    try {
+      rawBossUid = (rawBossState as { readonly bossUid?: unknown }).bossUid;
+      rawPhase = (rawBossState as { readonly phase?: unknown }).phase;
+      rawMaxPhases = (rawBossState as { readonly maxPhases?: unknown }).maxPhases;
+    } catch {
+      rawBossUid = '';
+      rawPhase = Number.NaN;
+      rawMaxPhases = Number.NaN;
+    }
+    const bossUid = typeof rawBossUid === 'string' ? rawBossUid : '';
+    // Mirrors src/sim/boss/mechanics.ts isBossPhaseLockedForPact & src/ui/liveAdapter.ts:
+    // requires non-blank bossUid + exact untrimmed equality (`bossUid === target.uid`)
+    // without violating tests/sim-core.test.ts's no-deep-sim-import architecture boundary.
+    bossPhaseLocked =
+      bossUid.trim().length > 0 &&
+      bossUid === target.uid &&
+      typeof rawPhase === 'number' &&
+      Number.isFinite(rawPhase) &&
+      typeof rawMaxPhases === 'number' &&
+      Number.isFinite(rawMaxPhases) &&
+      rawPhase < rawMaxPhases;
+  }
   return {
     unlocked: !bossPhaseLocked,
-    targetUid: trimmedTargetUid.length > 0 ? target.uid : null,
+    targetUid: target.trimmedUid.length > 0 ? target.uid : null,
   };
 }
 
@@ -1867,14 +1995,25 @@ export async function inspectDeepLiveBattlePopovers(
                 try {
                   const cr = cue.getBoundingClientRect();
                   const pr = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
-                  const bottomBound = pr && Number.isFinite(pr.bottom) && pr.bottom > 0 ? pr.bottom : 0;
+                  const vpBottom = typeof window.innerHeight === 'number' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 0;
+                  const topBound = pr && Number.isFinite(pr.top) ? Math.max(0, pr.top) : 0;
+                  const bottomBound =
+                    pr && Number.isFinite(pr.bottom) && pr.bottom > 0
+                      ? vpBottom > 0
+                        ? Math.min(pr.bottom, vpBottom)
+                        : pr.bottom
+                      : vpBottom;
                   if (
                     !cr ||
                     !Number.isFinite(cr.width) ||
                     cr.width <= 0 ||
                     !Number.isFinite(cr.height) ||
                     cr.height <= 0 ||
-                    (bottomBound > 0 && (!Number.isFinite(cr.top) || cr.top >= bottomBound))
+                    (bottomBound > 0 &&
+                      (!Number.isFinite(cr.top) ||
+                        cr.top >= bottomBound ||
+                        !Number.isFinite(cr.bottom) ||
+                        cr.bottom <= topBound))
                   ) {
                     cueVisible = false;
                   }
@@ -2158,14 +2297,25 @@ export async function inspectDeepLiveBattlePopovers(
               try {
                 const cr = cue.getBoundingClientRect();
                 const pr = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
-                const bottomBound = pr && Number.isFinite(pr.bottom) && pr.bottom > 0 ? pr.bottom : 0;
+                const vpBottom = typeof window.innerHeight === 'number' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 0;
+                const topBound = pr && Number.isFinite(pr.top) ? Math.max(0, pr.top) : 0;
+                const bottomBound =
+                  pr && Number.isFinite(pr.bottom) && pr.bottom > 0
+                    ? vpBottom > 0
+                      ? Math.min(pr.bottom, vpBottom)
+                      : pr.bottom
+                    : vpBottom;
                 if (
                   !cr ||
                   !Number.isFinite(cr.width) ||
                   cr.width <= 0 ||
                   !Number.isFinite(cr.height) ||
                   cr.height <= 0 ||
-                  (bottomBound > 0 && (!Number.isFinite(cr.top) || cr.top >= bottomBound))
+                  (bottomBound > 0 &&
+                    (!Number.isFinite(cr.top) ||
+                      cr.top >= bottomBound ||
+                      !Number.isFinite(cr.bottom) ||
+                      cr.bottom <= topBound))
                 ) {
                   cueVisible = false;
                 }
@@ -2681,7 +2831,7 @@ export function validateBattleEntries(
       }
       if (
         entry.segmentMedianMs !== undefined &&
-        (!Number.isFinite(entry.segmentMedianMs) || entry.segmentMedianMs <= 0)
+        effectiveHzFromMedianMs(entry.segmentMedianMs) <= 0
       ) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid segmentMedianMs=${String(entry.segmentMedianMs)}`,
@@ -2710,9 +2860,8 @@ export function validateBattleEntries(
       }
       const hasSegmentMedian =
         entry.segmentMedianMs !== undefined &&
-        Number.isFinite(entry.segmentMedianMs) &&
-        entry.segmentMedianMs > 0;
-      const hasPositiveEntryMedian = Number.isFinite(entry.medianMs) && entry.medianMs > 0;
+        effectiveHzFromMedianMs(entry.segmentMedianMs) > 0;
+      const hasPositiveEntryMedian = effectiveHzFromMedianMs(entry.medianMs) > 0;
       const hasOwnEntryMedian =
         hasPositiveEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
       const entryMedianMs = hasSegmentMedian
@@ -2751,7 +2900,10 @@ export function validateBattleEntries(
       const ownResolvedHz = hasOwnEntryMedian
         ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: ownReportedHz })
         : 0;
-      if (entry.frameCount > 0 && (!hasPositiveEntryMedian || entryMedianMs <= 0)) {
+      if (
+        entry.frameCount > 0 &&
+        (!hasPositiveEntryMedian || entryResolvedHz <= 0 || (hasOwnEntryMedian && ownResolvedHz <= 0))
+      ) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${entryMedianMs}ms)`,
         );
@@ -3901,6 +4053,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedSecretRoomClaimShot = false;
   let capturedTrapShot = false;
   let capturedLanternLitShot = false;
+  let capturedCourtyardHearthKindledShot = false;
   let capturedTideSurgeShot = false;
   const pendingBattlePopoverSelectors = new Set<LiveBattlePopoverSelector>(
     LIVE_BATTLE_POPOVER_SELECTORS,
@@ -4022,6 +4175,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let secretRoomsClaimed = 0;
   let maxRelicSynergiesActive = bootSync.dom.relicSynergyActiveCount ?? 0;
   let trapsTriggered = 0;
+  let courtyardHearthsKindled = 0;
   let corrodeTideSurges = 0;
   let corrodeTideDamage = 0;
   let pactHintSeenCount = 0;
@@ -4274,6 +4428,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     let triggeredTrapThisStep = false;
     let triggeredTideSurgeThisStep = false;
     let ignitedSteleBrazierThisStep = false;
+    let kindledCourtyardHearthThisStep = false;
     let revealedSecretRoomThisStep = false;
     let claimedSecretRoomThisStep = false;
     for (const ev of shadow.lastEvents) {
@@ -4286,6 +4441,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         triggeredTideSurgeThisStep = true;
       } else if (ev.type === 'stele_brazier_ignited') {
         ignitedSteleBrazierThisStep = true;
+      } else if (ev.type === 'courtyard_hearth_kindled') {
+        courtyardHearthsKindled += 1;
+        kindledCourtyardHearthThisStep = true;
       } else if (ev.type === 'secret_room_revealed') {
         secretRoomsRevealed += 1;
         revealedSecretRoomThisStep = true;
@@ -4661,6 +4819,17 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       // incurs zero extra checks and zero mid-run F5 reload timing shift.
       if (options.screenshotsDir !== null) {
         if (
+          !capturedCourtyardHearthKindledShot &&
+          shouldCaptureCourtyardHearthKindledShot(
+            shadow,
+            stepSync.dom,
+            kindledCourtyardHearthThisStep,
+          )
+        ) {
+          capturedCourtyardHearthKindledShot = true;
+          await maybeShot('courtyard-hearth-kindled', 60);
+        }
+        if (
           !capturedLanternLitShot &&
           shouldCaptureLanternLitShot(shadow, ignitedSteleBrazierThisStep)
         ) {
@@ -4842,6 +5011,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     ...(secretRoomsClaimed > 0 ? { secretRoomsClaimed } : {}),
     ...(maxRelicSynergiesActive > 0 ? { maxRelicSynergiesActive } : {}),
     trapsTriggered,
+    ...(courtyardHearthsKindled > 0 ? { courtyardHearthsKindled } : {}),
     floorThemeRulesSeen,
     corrodeTideSurges,
     corrodeTideDamage,

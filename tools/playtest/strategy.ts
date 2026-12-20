@@ -938,41 +938,103 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
   return bonusBp;
 }
 
+function isLivingFiniteHp(raw: unknown): boolean {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0;
+}
+
+function readBattleEnemies(
+  battle: BattleState,
+): readonly (CreatureInstance | null | undefined)[] {
+  const raw = battle.enemies;
+  return Array.isArray(raw) ? raw : [];
+}
+
+interface BossStateSnapshot {
+  readonly bossUid: unknown;
+  readonly phase: unknown;
+  readonly maxPhases: unknown;
+}
+
+function isBossStateRecord(
+  value: unknown,
+): value is NonNullable<BattleState['bossState']> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function snapshotBossState(rawBossState: unknown): BossStateSnapshot | null {
+  if (!isBossStateRecord(rawBossState)) {
+    return null;
+  }
+  return {
+    bossUid: rawBossState.bossUid,
+    phase: rawBossState.phase,
+    maxPhases: rawBossState.maxPhases,
+  };
+}
+
 function evaluateBondConditionForEnemy(
   condition: PactConditionDef | null | undefined,
   enemy: CreatureInstance,
   battle: BattleState,
+  preRead?: {
+    readonly enemies?: readonly (CreatureInstance | null | undefined)[];
+    readonly livingMask?: readonly boolean[];
+    readonly enemyHp?: number;
+    readonly enemyUid?: unknown;
+    readonly weakness?: number;
+  },
 ): boolean {
   if (condition == null || condition.kind === 'none') {
     return true;
   }
   if (condition.kind === 'shield_broken') {
-    if (Array.isArray(battle.brokenEnemyUids)) {
-      return battle.brokenEnemyUids.includes(enemy.uid);
+    const brokenUids = battle.brokenEnemyUids;
+    if (Array.isArray(brokenUids)) {
+      const uid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : enemy.uid;
+      return typeof uid === 'string' && brokenUids.includes(uid);
     }
     return battle.enemyShieldBroken;
   }
   if (condition.kind === 'min_weakness') {
     const req = Math.max(1, Math.floor(condition.value ?? 1));
-    return enemy.weakness >= req;
+    const weakness =
+      preRead !== undefined && preRead.weakness !== undefined ? preRead.weakness : enemy.weakness;
+    return weakness >= req;
   }
   if (condition.kind === 'clear_adds') {
-    const condEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
-    const livingCount = condEnemies.filter((e) => e != null && e.hp > 0).length;
+    if (preRead !== undefined && preRead.livingMask !== undefined) {
+      let livingCount = 0;
+      for (let i = 0; i < preRead.livingMask.length; i += 1) {
+        if (preRead.livingMask[i] === true) {
+          livingCount += 1;
+        }
+      }
+      return livingCount <= 1;
+    }
+    const condEnemies =
+      preRead !== undefined && preRead.enemies !== undefined
+        ? preRead.enemies
+        : readBattleEnemies(battle);
+    const livingCount = condEnemies.filter((e) => e != null && isLivingFiniteHp(e.hp)).length;
     return livingCount <= 1;
   }
   if (condition.kind === 'advantage_hits') {
     const req = Math.max(1, Math.floor(condition.value ?? 1));
     const byUid = battle.enemyAdvantageHitsByUid;
     if (byUid != null && typeof byUid === 'object' && !Array.isArray(byUid)) {
-      const cur = Object.prototype.hasOwnProperty.call(byUid, enemy.uid) ? (byUid[enemy.uid] ?? 0) : 0;
+      const uid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : enemy.uid;
+      const cur =
+        typeof uid === 'string' && Object.prototype.hasOwnProperty.call(byUid, uid)
+          ? (byUid[uid] ?? 0)
+          : 0;
       return cur >= req;
     }
     return battle.enemyAdvantageHits >= req;
   }
   if (condition.kind === 'hp_below_pct') {
     const req = Math.max(1, Math.min(99, Math.floor(condition.value ?? 50)));
-    return enemy.maxHp > 0 && enemy.hp * 100 < enemy.maxHp * req;
+    const hp = preRead !== undefined && preRead.enemyHp !== undefined ? preRead.enemyHp : enemy.hp;
+    return Number.isFinite(enemy.maxHp) && enemy.maxHp > 0 && Number.isFinite(hp) && hp * 100 < enemy.maxHp * req;
   }
   return false;
 }
@@ -984,12 +1046,17 @@ function isNonBlankUid(value: unknown): value is string {
 function isSameEnemy(
   a: CreatureInstance | null | undefined,
   b: CreatureInstance | null | undefined,
+  preRead?: { readonly aUid?: unknown; readonly bUid?: unknown },
 ): boolean {
-  return (
-    a != null &&
-    b != null &&
-    (a === b || (isNonBlankUid(a.uid) && isNonBlankUid(b.uid) && a.uid === b.uid))
-  );
+  if (a == null || b == null) {
+    return false;
+  }
+  if (a === b) {
+    return true;
+  }
+  const aUid = preRead !== undefined && 'aUid' in preRead ? preRead.aUid : a.uid;
+  const bUid = preRead !== undefined && 'bUid' in preRead ? preRead.bUid : b.uid;
+  return isNonBlankUid(aUid) && isNonBlankUid(bUid) && aUid === bUid;
 }
 
 function findPreviewEnemy(
@@ -1029,22 +1096,83 @@ function findPreviewEnemy(
     : undefined;
 }
 
-function resolveDefaultPactTarget(battle: BattleState): CreatureInstance | null {
-  const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
-  return (
-    (isNonBlankUid(battle.pactTargetUid)
-      ? battleEnemies.find((e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0)
-      : undefined) ??
-    battleEnemies.find((e) => e != null && e.hp > 0) ??
-    battleEnemies.find((e) => e != null) ??
-    null
-  );
+function resolveDefaultPactTargetWithMeta(
+  battle: BattleState,
+  preRead?: {
+    readonly enemies?: readonly (CreatureInstance | null | undefined)[];
+    readonly livingMask?: readonly boolean[];
+    readonly pactTargetUid?: unknown;
+  },
+): {
+  readonly target: CreatureInstance | null;
+  readonly index: number;
+  readonly hasTargetUid: boolean;
+  readonly targetUid: unknown;
+} {
+  const battleEnemies =
+    preRead !== undefined && preRead.enemies !== undefined
+      ? preRead.enemies
+      : readBattleEnemies(battle);
+  const livingMask = preRead?.livingMask;
+  const pactTargetUid =
+    preRead !== undefined && 'pactTargetUid' in preRead ? preRead.pactTargetUid : battle.pactTargetUid;
+  let firstLiving: CreatureInstance | null = null;
+  let firstLivingIdx = -1;
+  let firstLivingHasUid = false;
+  let firstLivingUid: unknown;
+  let firstValid: CreatureInstance | null = null;
+  let firstValidIdx = -1;
+  const matchExplicitUid = isNonBlankUid(pactTargetUid);
+  for (let i = 0; i < battleEnemies.length; i += 1) {
+    const e = battleEnemies[i];
+    if (e == null) {
+      continue;
+    }
+    if (firstValid === null) {
+      firstValid = e;
+      firstValidIdx = i;
+    }
+    const isLiving =
+      livingMask !== undefined && i < livingMask.length
+        ? livingMask[i] === true
+        : isLivingFiniteHp(e.hp);
+    if (isLiving) {
+      if (firstLiving === null) {
+        firstLiving = e;
+        firstLivingIdx = i;
+      }
+      if (matchExplicitUid) {
+        const uid = e.uid;
+        if (i === firstLivingIdx) {
+          firstLivingHasUid = true;
+          firstLivingUid = uid;
+        }
+        if (uid === pactTargetUid) {
+          return { target: e, index: i, hasTargetUid: true, targetUid: uid };
+        }
+      }
+    }
+  }
+  if (firstLiving !== null) {
+    return {
+      target: firstLiving,
+      index: firstLivingIdx,
+      hasTargetUid: firstLivingHasUid,
+      targetUid: firstLivingUid,
+    };
+  }
+  return { target: firstValid, index: firstValidIdx, hasTargetUid: false, targetUid: undefined };
 }
 
-function isBossStateRecord(
-  value: unknown,
-): value is NonNullable<BattleState['bossState']> {
-  return value != null && typeof value === 'object' && !Array.isArray(value);
+function resolveDefaultPactTarget(
+  battle: BattleState,
+  preRead?: {
+    readonly enemies?: readonly (CreatureInstance | null | undefined)[];
+    readonly livingMask?: readonly boolean[];
+    readonly pactTargetUid?: unknown;
+  },
+): CreatureInstance | null {
+  return resolveDefaultPactTargetWithMeta(battle, preRead).target;
 }
 
 /**
@@ -1056,39 +1184,70 @@ function isBossStateRecord(
 function isBossTargetEnemy(
   battle: BattleState,
   enemy: CreatureInstance | null | undefined,
+  preRead?: {
+    readonly enemies?: readonly (CreatureInstance | null | undefined)[];
+    readonly bossStateSnap?: BossStateSnapshot | null;
+    readonly enemyUid?: unknown;
+  },
 ): boolean {
   if (!battle.isBoss || enemy == null) {
     return false;
   }
-  if (isBossStateRecord(battle.bossState)) {
-    return (
-      isNonBlankUid(battle.bossState.bossUid) &&
-      isNonBlankUid(enemy.uid) &&
-      enemy.uid === battle.bossState.bossUid
-    );
+  const bossSnap =
+    preRead !== undefined && 'bossStateSnap' in preRead
+      ? preRead.bossStateSnap
+      : snapshotBossState(battle.bossState);
+  if (bossSnap != null) {
+    const enemyUid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : enemy.uid;
+    return isNonBlankUid(bossSnap.bossUid) && isNonBlankUid(enemyUid) && enemyUid === bossSnap.bossUid;
   }
-  const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const battleEnemies =
+    preRead !== undefined && preRead.enemies !== undefined
+      ? preRead.enemies
+      : readBattleEnemies(battle);
   const firstValidEnemy = battleEnemies.find((e) => e != null) ?? null;
-  return isSameEnemy(firstValidEnemy, enemy);
+  const enemyUidOpts =
+    preRead !== undefined && 'enemyUid' in preRead ? { bUid: preRead.enemyUid } : undefined;
+  return isSameEnemy(firstValidEnemy, enemy, enemyUidOpts);
 }
 
 /**
  * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts`:
  * multi-phase bosses cannot be pacted before reaching their final phase.
  */
-function isBossPhaseLockedForTarget(battle: BattleState, enemy: CreatureInstance): boolean {
+function isBossPhaseLockedForTarget(
+  battle: BattleState,
+  enemy: CreatureInstance,
+  preRead?: {
+    readonly bossStateSnap?: BossStateSnapshot | null;
+    readonly enemyUid?: unknown;
+  },
+): boolean {
+  const bossSnap =
+    preRead !== undefined && 'bossStateSnap' in preRead
+      ? preRead.bossStateSnap
+      : snapshotBossState(battle.bossState);
+  if (bossSnap == null) {
+    return false;
+  }
+  const enemyUid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : enemy.uid;
+  const phase = bossSnap.phase;
+  const maxPhases = bossSnap.maxPhases;
   return (
-    isBossStateRecord(battle.bossState) &&
-    isNonBlankUid(battle.bossState.bossUid) &&
-    isNonBlankUid(enemy.uid) &&
-    battle.bossState.bossUid === enemy.uid &&
-    battle.bossState.phase < battle.bossState.maxPhases
+    isNonBlankUid(bossSnap.bossUid) &&
+    isNonBlankUid(enemyUid) &&
+    bossSnap.bossUid === enemyUid &&
+    typeof phase === 'number' &&
+    Number.isFinite(phase) &&
+    typeof maxPhases === 'number' &&
+    Number.isFinite(maxPhases) &&
+    phase < maxPhases
   );
 }
 
 const MAX_WEAKNESS_STACKS_VIEW = 5;
 const MAX_SAFE_HOSTILITY_VIEW = 1_000_000;
-const MAX_SAFE_BP_VIEW = 1_000_000;
+const MAX_SAFE_BP_VIEW = 100_000;
 
 function clampIntView(raw: unknown, min: number, max: number, fallback: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
@@ -1122,36 +1281,72 @@ function createFallbackPactFactors(state: RunState): PactFactors {
  * Mirrors `src/ui/liveAdapter.ts:projectBattle` & `src/sim/battle/combat.ts:computePactFactors`
  * so pact decisions and DOM verification stay 100% accurate even after `[Tab]` target switches.
  */
-function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number): PactFactors {
+function computeEffectivePactFactorsForTarget(
+  state: RunState,
+  targetIdx: number,
+  preRead?: {
+    readonly enemies?: readonly (CreatureInstance | null | undefined)[];
+    readonly livingMask?: readonly boolean[];
+    readonly enemyHp?: number;
+    readonly pactTargetUid?: unknown;
+    readonly bossStateSnap?: BossStateSnapshot | null;
+    readonly enemyUid?: unknown;
+  },
+): PactFactors {
   const battle = state.battle;
   if (battle == null) {
     throw new Error('computeEffectivePactFactorsForTarget called without battle');
   }
-  const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const battleEnemies =
+    preRead !== undefined && preRead.enemies !== undefined
+      ? preRead.enemies
+      : readBattleEnemies(battle);
+  const livingMask = preRead?.livingMask;
   const enemy = battleEnemies[targetIdx];
+  const cachedPactFactors = battle.pactFactors;
   if (enemy == null) {
-    return battle.pactFactors ?? createFallbackPactFactors(state);
+    return cachedPactFactors ?? createFallbackPactFactors(state);
   }
   // When `battle.pactTargetUid` is non-empty, require an exact UID match so stale/mismatched
   // `pactTargetUid` forces fresh recomputation instead of reusing cached factors for another foe;
   // when blank, separate Boss vs Escort by object-reference identity via `resolveDefaultPactTarget`.
-  const hasExplicitPactTargetUid = isNonBlankUid(battle.pactTargetUid);
+  const rawPactTargetUid =
+    preRead !== undefined && 'pactTargetUid' in preRead ? preRead.pactTargetUid : battle.pactTargetUid;
+  const bossStateSnap =
+    preRead !== undefined && 'bossStateSnap' in preRead
+      ? preRead.bossStateSnap
+      : snapshotBossState(battle.bossState);
+  const enemyUid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : enemy.uid;
+  const hasExplicitPactTargetUid = isNonBlankUid(rawPactTargetUid);
   const matchesCachedPactTarget = hasExplicitPactTargetUid
-    ? enemy.uid === battle.pactTargetUid
-    : isSameEnemy(enemy, resolveDefaultPactTarget(battle));
-  if (matchesCachedPactTarget && battle.pactFactors != null) {
-    return isBossPhaseLockedForTarget(battle, enemy) && battle.pactFactors.conditionMet
-      ? { ...battle.pactFactors, conditionMet: false }
-      : battle.pactFactors;
+    ? enemyUid === rawPactTargetUid
+    : isSameEnemy(
+        enemy,
+        resolveDefaultPactTarget(battle, {
+          enemies: battleEnemies,
+          ...(livingMask !== undefined ? { livingMask } : {}),
+          pactTargetUid: rawPactTargetUid,
+        }),
+        { aUid: enemyUid },
+      );
+  if (matchesCachedPactTarget && cachedPactFactors != null) {
+    return isBossPhaseLockedForTarget(battle, enemy, { bossStateSnap, enemyUid }) &&
+      cachedPactFactors.conditionMet
+      ? { ...cachedPactFactors, conditionMet: false }
+      : cachedPactFactors;
   }
   const speciesDef = SPECIES_BY_ID.get(enemy.speciesId);
-  const isTargetBoss = isBossTargetEnemy(battle, enemy);
+  const isTargetBoss = isBossTargetEnemy(battle, enemy, {
+    enemies: battleEnemies,
+    bossStateSnap,
+    enemyUid,
+  });
   const baseBp = clampIntView(speciesDef?.basePactBp, 0, MAX_SAFE_BP_VIEW, 2500);
   const weakness = clampIntView(enemy.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
   let sameClanCount = 0;
   const partyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   for (const member of partyMembers) {
-    if (member != null && member.hp > 0 && member.clan === enemy.clan) {
+    if (member != null && isLivingFiniteHp(member.hp) && member.clan === enemy.clan) {
       sameClanCount += 1;
     }
   }
@@ -1185,8 +1380,14 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
         ? { kind: 'shield_broken' }
         : null;
   const conditionMet =
-    !isBossPhaseLockedForTarget(battle, enemy) &&
-    evaluateBondConditionForEnemy(bondCondition, enemy, battle);
+    !isBossPhaseLockedForTarget(battle, enemy, { bossStateSnap, enemyUid }) &&
+    evaluateBondConditionForEnemy(bondCondition, enemy, battle, {
+      enemies: battleEnemies,
+      ...(livingMask !== undefined ? { livingMask } : {}),
+      ...(preRead?.enemyHp !== undefined ? { enemyHp: preRead.enemyHp } : {}),
+      enemyUid,
+      weakness,
+    });
   return {
     weakness,
     sameClanCount,
@@ -4358,6 +4559,51 @@ export function decideExploreAction(
 
   const finalFloorVictoryUnlocked = dungeon.stairsUnlocked && state.floor === state.maxFloors;
 
+  // 4b. 1F Courtyard Hearths (`[R59-4]` / `src/sim/index.ts:8090-8126`): if currently standing
+  //     on a `'dim'` 1F courtyard hearth (and not on another active tile interactable), kindle
+  //     it in-place via `[Enter]` (`{ type: 'interact' }`) rather than walking away.
+  if (
+    !finalFloorVictoryUnlocked &&
+    state.floor === 1 &&
+    state.floorThemeMode === true &&
+    state.floorTheme?.ruleId === 'standard_lantern' &&
+    Array.isArray(state.floorTheme.courtyardHearths)
+  ) {
+    const onDimCourtyardHearth = state.floorTheme.courtyardHearths.some(
+      (h) => h != null && h.state === 'dim' && hasValidPoint(h.pos) && h.pos.x === pos.x && h.pos.y === pos.y,
+    );
+    if (onDimCourtyardHearth) {
+      const onUnlockedStairs =
+        dungeon.stairsUnlocked && stairsPos !== null && stairsPos.x === pos.x && stairsPos.y === pos.y;
+      const onOtherInteractable =
+        onUnlockedStairs ||
+        (Array.isArray(dungeon.shrines) &&
+          dungeon.shrines.some((s) => s != null && !s.claimed && hasValidPoint(s.pos) && s.pos.x === pos.x && s.pos.y === pos.y)) ||
+        (state.vaultMode === true &&
+          Array.isArray(dungeon.vaults) &&
+          dungeon.vaults.some((v) => v != null && !v.opened && hasValidPoint(v.pos) && v.pos.x === pos.x && v.pos.y === pos.y)) ||
+        (state.sanctuaryMode === true &&
+          Array.isArray(dungeon.sanctuaries) &&
+          dungeon.sanctuaries.some((s) => s != null && !s.used && hasValidPoint(s.pos) && s.pos.x === pos.x && s.pos.y === pos.y)) ||
+        (state.secretRoomMode === true &&
+          Array.isArray(dungeon.secretRooms) &&
+          dungeon.secretRooms.some((sr) => sr != null && sr.revealed && !sr.claimed && hasValidPoint(sr.pos) && sr.pos.x === pos.x && sr.pos.y === pos.y)) ||
+        (state.altarMode === true &&
+          Array.isArray(dungeon.altars) &&
+          dungeon.altars.some((a) => a != null && !a.used && hasValidPoint(a.pos) && a.pos.x === pos.x && a.pos.y === pos.y)) ||
+        (state.eliteTrialMode === true &&
+          Array.isArray(dungeon.eliteTrials) &&
+          dungeon.eliteTrials.some((t) => t != null && !t.resolved && hasValidPoint(t.pos) && t.pos.x === pos.x && t.pos.y === pos.y));
+      if (!onOtherInteractable) {
+        return {
+          keys: ['Enter'],
+          simInput: { type: 'interact' },
+          reason: 'kindle_1f_courtyard_hearth',
+        };
+      }
+    }
+  }
+
   // 5. Sanctuary when hurt or fainted (strictly gated on `sanctuaryMode === true`;
   //    skipped after final-floor boss victory so post-dispersal bot walks straight to exit stairs)
   const unusedSanctuaries =
@@ -5042,11 +5288,28 @@ export function verifyDomMatchesShadow(
     if (dom.floorTelemetryVisible === true) {
       errors.push(`${prefix}unexpected .nc-floor-telemetry visible during battle`);
     }
-    const shadowEnemies =
-      shadow.battle != null && Array.isArray(shadow.battle.enemies) ? shadow.battle.enemies : [];
-    const hasLivingEnemy = shadowEnemies.some((e) => e != null && e.hp > 0);
-    if (dom.bindingBarVisible && hasLivingEnemy && shadow.battle != null) {
-      const battle = shadow.battle;
+    const shadowBattle = shadow.battle;
+    const shadowEnemies = shadowBattle != null ? readBattleEnemies(shadowBattle) : [];
+    const shadowEnemyHps: number[] = new Array(shadowEnemies.length);
+    const shadowEnemyLivingMask: boolean[] = new Array(shadowEnemies.length);
+    let hasLivingEnemy = false;
+    for (let i = 0; i < shadowEnemies.length; i += 1) {
+      const e = shadowEnemies[i];
+      if (e == null) {
+        shadowEnemyHps[i] = Number.NaN;
+        shadowEnemyLivingMask[i] = false;
+        continue;
+      }
+      const rawHp = e.hp;
+      shadowEnemyHps[i] = typeof rawHp === 'number' ? rawHp : Number.NaN;
+      const living = isLivingFiniteHp(rawHp);
+      shadowEnemyLivingMask[i] = living;
+      if (living) {
+        hasLivingEnemy = true;
+      }
+    }
+    if (dom.bindingBarVisible && hasLivingEnemy && shadowBattle != null) {
+      const battle = shadowBattle;
       const selectedIdx = options?.selectedTargetIndex;
       const selectedCandidate =
         selectedIdx !== undefined &&
@@ -5056,13 +5319,35 @@ export function verifyDomMatchesShadow(
           ? shadowEnemies[selectedIdx]
           : undefined;
       const selectedLivingEnemy =
-        selectedCandidate != null && selectedCandidate.hp > 0 ? selectedCandidate : null;
-      const defaultPactTarget = resolveDefaultPactTarget(battle);
-      const rawPactTarget = selectedLivingEnemy ?? defaultPactTarget;
-      const rawPactTargetIdx =
-        rawPactTarget !== null
-          ? shadowEnemies.findIndex((e) => isSameEnemy(e, rawPactTarget))
-          : -1;
+        selectedCandidate != null &&
+        selectedIdx !== undefined &&
+        shadowEnemyLivingMask[selectedIdx] === true
+          ? selectedCandidate
+          : null;
+      const rawPactTargetUid = battle.pactTargetUid;
+      const bossStateSnap = snapshotBossState(battle.bossState);
+      let rawPactTarget: CreatureInstance | null;
+      let rawPactTargetIdx: number;
+      let targetEnemyUid: unknown;
+      if (selectedLivingEnemy !== null && selectedIdx !== undefined) {
+        rawPactTarget = selectedLivingEnemy;
+        rawPactTargetIdx = selectedIdx;
+        targetEnemyUid = selectedLivingEnemy.uid;
+      } else {
+        const resolved = resolveDefaultPactTargetWithMeta(battle, {
+          enemies: shadowEnemies,
+          livingMask: shadowEnemyLivingMask,
+          pactTargetUid: rawPactTargetUid,
+        });
+        rawPactTarget = resolved.target;
+        rawPactTargetIdx = resolved.index;
+        targetEnemyUid =
+          resolved.hasTargetUid
+            ? resolved.targetUid
+            : rawPactTarget !== null
+              ? rawPactTarget.uid
+              : undefined;
+      }
 
       if (rawPactTarget !== null && rawPactTargetIdx >= 0) {
         const expectedTargetName =
@@ -5075,9 +5360,19 @@ export function verifyDomMatchesShadow(
 
         // R55 (`9fe4af0`) aligned `[Tab]` pact bonus parity; `b464453` (`cdac3cb`) added Phase-1
         // multi-phase boss pact lock (`showPhaseLockLabel` forces `.nc-condition-pill` = `'unmet'`).
-        const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx);
+        const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx, {
+          enemies: shadowEnemies,
+          livingMask: shadowEnemyLivingMask,
+          enemyHp: shadowEnemyHps[rawPactTargetIdx],
+          pactTargetUid: rawPactTargetUid,
+          bossStateSnap,
+          enemyUid: targetEnemyUid,
+        });
         const cond = effectiveFactors.bondCondition;
-        const isPactTargetPhaseLocked = isBossPhaseLockedForTarget(battle, rawPactTarget);
+        const isPactTargetPhaseLocked = isBossPhaseLockedForTarget(battle, rawPactTarget, {
+          bossStateSnap,
+          enemyUid: targetEnemyUid,
+        });
         const expectedConditionPillState: 'hidden' | 'met' | 'unmet' = isPactTargetPhaseLocked
           ? 'unmet'
           : cond == null || cond.kind === 'none'
@@ -5122,10 +5417,10 @@ export function verifyDomMatchesShadow(
         // Boss, Elite Trial, and non-boss `allowEvade === false` (5F R60-C) fights MUST disable `.nc-battle-action-btn--flee`;
         // fleeable encounters MUST keep it enabled.
         const expectFleeDisabled =
-          shadow.battle.isBoss ||
-          (typeof shadow.battle.eliteTrialId === 'string' &&
-            shadow.battle.eliteTrialId.trim().length > 0) ||
-          shadow.battle.allowEvade === false;
+          battle.isBoss ||
+          (typeof battle.eliteTrialId === 'string' &&
+            battle.eliteTrialId.trim().length > 0) ||
+          battle.allowEvade === false;
         if (dom.battleFleeDisabled !== expectFleeDisabled) {
           errors.push(
             `${prefix}battle flee button mismatch: DOM disabled=${String(dom.battleFleeDisabled)} vs expected ${String(expectFleeDisabled)}`,
@@ -5135,9 +5430,9 @@ export function verifyDomMatchesShadow(
       // Core `b39afbc` battle input-buffer lockstep: verify DOM `.nc-binding-bar .nc-meta-pill` turn
       // and `.nc-whisper-bar` `#<tick>` match shadow so `waitForDomSync` waits for buffered next-frame
       // battle inputs to commit before sending the next key.
-      if (dom.battleTurn !== undefined && dom.battleTurn !== shadow.battle.turn) {
+      if (dom.battleTurn !== undefined && dom.battleTurn !== battle.turn) {
         errors.push(
-          `${prefix}battle turn mismatch: DOM=${String(dom.battleTurn)} vs shadow=${shadow.battle.turn}`,
+          `${prefix}battle turn mismatch: DOM=${String(dom.battleTurn)} vs shadow=${battle.turn}`,
         );
       }
       if (

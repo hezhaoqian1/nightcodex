@@ -180,11 +180,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_night_resonance',
     name: '夜韵',
     rarity: 'rare',
-    statMods: { spd: 5, hp: 4, def: -2 },
+    statMods: { spd: 5, hp: 12, def: -3 },
     statPctMods: { atk: 0.08 },
     bonusStatus: 'echo',
     bonusTag: 'bond',
-    description: '声息与夜廊同频共振，速度 +5、最大气血 +4、攻击 +8%，防御 -2；在场结契率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「回声」额外 +1 层。',
+    description: '声息与夜廊同频共振，速度 +5、最大气血 +12、攻击 +8%，防御 -3；在场结契率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「回声」额外 +1 层。',
   },
   // ==================== 扩充普通词条 (common +8 -> 共 16) ====================
   {
@@ -316,10 +316,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_edged_ward',
     name: '锋盾',
     rarity: 'uncommon',
-    statMods: { atk: 3, hp: 6, spd: -2 },
+    statMods: { atk: 3, hp: 6, spd: -1 },
     statPctMods: { atk: 0.06, def: -0.08 },
     bonusTag: 'guard',
-    description: '盾面嵌锋先声夺人，开场附带 6 点护盾（含备战席），攻击 +3 且 +6%、最大气血 +6，防御 -8%、速度 -2。',
+    description: '盾面嵌锋先声夺人，开场附带 6 点护盾（含备战席），攻击 +3 且 +6%、最大气血 +6，防御 -8%、速度 -1。',
   },
   // ==================== 扩充稀有词条 (rare +5 -> 共 10) ====================
   {
@@ -432,11 +432,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_crisp_chime',
     name: '清磬',
     rarity: 'uncommon',
-    statMods: { spd: 3, atk: 1, hp: -6, def: -1 },
+    statMods: { spd: 3, atk: 1, hp: -3, def: -1 },
     statPctMods: { hp: -0.04 },
     bonusStatus: 'echo',
     bonusTag: 'guard',
-    description: '清磬护身轻灵先发，开场附带 6 点护盾（含备战席），速度 +3、攻击 +1，最大气血 -6 且 -4%、防御 -1；每战首次施加「回声」额外 +1 层。',
+    description: '清磬护身轻灵先发，开场附带 6 点护盾（含备战席），速度 +3、攻击 +1，最大气血 -3 且 -4%、防御 -1；每战首次施加「回声」额外 +1 层。',
   },
 
   // ==================== Batch 4 新增稀有词条 (rare +3 -> 13) ====================
@@ -560,12 +560,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_vermilion_seal',
     name: '丹印',
     rarity: 'rare',
-    statMods: { hp: 4, atk: 4, spd: 3, def: -3 },
+    statMods: { hp: 6, atk: 5, spd: 3, def: -3 },
     statPctMods: { atk: 0.1 },
     bonusStatus: 'seal',
     bonusTag: 'bond',
     description:
-      '丹砂古印疾落威赫，最大气血 +4、攻击 +4 且 +10%、速度 +3，防御 -3；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「印记」额外 +1 层。',
+      '丹砂古印疾落威赫，最大气血 +6、攻击 +5 且 +10%、速度 +3，防御 -3；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_bronze_echo',
@@ -584,9 +584,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_iron_scale',
     name: '铁鳞',
     rarity: 'common',
-    statMods: { atk: 2, spd: 2, hp: -4, def: -1 },
+    statMods: { atk: 2, spd: 2, hp: -6, def: -2 },
     bonusTag: 'guard',
-    description: '细铁叠鳞轻灵护身，开场附带 6 点护盾（含备战席），攻击 +2、速度 +2，最大气血 -4、防御 -1。',
+    description: '细铁叠鳞轻灵护身，开场附带 6 点护盾（含备战席），攻击 +2、速度 +2，最大气血 -6、防御 -2。',
   },
   {
     id: 'affix_dew_breath',

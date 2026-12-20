@@ -23,6 +23,9 @@ export const MAX_DEATH_CAUSE_LEN = 256 as const;
 export const MAX_NOTICE_TITLE_LEN = 128 as const;
 export const MAX_NOTICE_DETAIL_LEN = 512 as const;
 export const MAX_SAFE_JSON_SCAN_DEPTH = 32 as const;
+export const MAX_SAFE_META_ARRAY_SCAN = 4096 as const;
+export const MAX_SAFE_ID_LIST_SCAN = 1024 as const;
+const MAX_SAFE_UNSAFE_KEY_ARRAY_LEN = 65536 as const;
 
 export const DIFFICULTY_IDS = ['standard', 'ashen', 'abyssal'] as const;
 export type DifficultyId = (typeof DIFFICULTY_IDS)[number];
@@ -156,24 +159,61 @@ export function hasOnlyAllowedKeys(
   return true;
 }
 
+export function readBoundedArrayLength(value: unknown, maxLen: number): number | null {
+  if (typeof maxLen !== 'number' || !Number.isSafeInteger(maxLen) || maxLen < 0) {
+    return null;
+  }
+  try {
+    if (!Array.isArray(value)) {
+      return null;
+    }
+    const len: unknown = value.length;
+    if (
+      typeof len !== 'number' ||
+      !Number.isSafeInteger(len) ||
+      len < 0 ||
+      len > maxLen
+    ) {
+      return null;
+    }
+    return len === 0 ? 0 : len;
+  } catch {
+    return null;
+  }
+}
+
 export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
   if (depth > MAX_SAFE_JSON_SCAN_DEPTH || typeof value !== 'object' || value === null) {
     return depth > MAX_SAFE_JSON_SCAN_DEPTH;
   }
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      if (containsUnsafeOwnKey(value[i], depth + 1)) {
+  let isArr: boolean;
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(value, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(value, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(value, 'prototype')
+    ) {
+      return true;
+    }
+    isArr = Array.isArray(value);
+  } catch {
+    return true;
+  }
+  if (isArr) {
+    const len = readBoundedArrayLength(value, MAX_SAFE_UNSAFE_KEY_ARRAY_LEN);
+    if (len === null) {
+      return true;
+    }
+    const list = value as readonly unknown[];
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        continue;
+      }
+      if (containsUnsafeOwnKey(list[i], depth + 1)) {
         return true;
       }
     }
     return false;
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  ) {
-    return true;
   }
   const keys = Object.keys(value);
   for (let i = 0; i < keys.length; i += 1) {
@@ -234,15 +274,17 @@ export function isValidSafeIdArray(
   maxItems: number = MAX_ID_ARRAY_LEN,
   maxIdLen: number = MAX_ID_LENGTH,
 ): value is readonly string[] {
-  if (!Array.isArray(value) || value.length > maxItems) {
+  const len = readBoundedArrayLength(value, maxItems);
+  if (len === null) {
     return false;
   }
+  const list = value as readonly unknown[];
   const seen = requireUnique ? new Set<string>() : null;
-  for (let i = 0; i < value.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, i)) {
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
       return false;
     }
-    const item = value[i];
+    const item = list[i];
     if (!isValidBoundedId(item, maxIdLen)) {
       return false;
     }
@@ -308,11 +350,13 @@ export function isValidChronicleEntry(value: unknown): value is RunChronicleEntr
 }
 
 export function isValidRunChronicle(value: unknown): value is readonly RunChronicleEntry[] {
-  if (!Array.isArray(value) || value.length > MAX_CHRONICLE_ENTRIES) {
+  const len = readBoundedArrayLength(value, MAX_CHRONICLE_ENTRIES);
+  if (len === null) {
     return false;
   }
-  for (let i = 0; i < value.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, i) || !isValidChronicleEntry(value[i])) {
+  const list = value as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i) || !isValidChronicleEntry(list[i])) {
       return false;
     }
   }
@@ -428,6 +472,24 @@ export function isConsistentDifficultyRecords(
   return true;
 }
 
+function cloneBoundedChronicleIdArray(value: unknown, maxLen: number): readonly string[] {
+  const len = readBoundedArrayLength(value, maxLen);
+  if (len === null) {
+    // Fail-closed invalid sentinel so post-clone `isValidChronicleEntry` rejects TOCTOU-flipped arrays.
+    return [''];
+  }
+  const list = value as readonly unknown[];
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
+      out.push('');
+      continue;
+    }
+    out.push(list[i] as string);
+  }
+  return out;
+}
+
 export function cloneChronicleEntry(entry: RunChronicleEntry): RunChronicleEntry {
   return {
     runNumber: entry.runNumber,
@@ -438,8 +500,8 @@ export function cloneChronicleEntry(entry: RunChronicleEntry): RunChronicleEntry
     turns: entry.turns,
     defeatedCount: entry.defeatedCount,
     bondedCount: entry.bondedCount,
-    partySpeciesIds: [...entry.partySpeciesIds],
-    relicIds: [...entry.relicIds],
+    partySpeciesIds: cloneBoundedChronicleIdArray(entry.partySpeciesIds, MAX_CHRONICLE_PARTY_LEN),
+    relicIds: cloneBoundedChronicleIdArray(entry.relicIds, MAX_CHRONICLE_RELICS_LEN),
     ...(entry.finalFoeSpeciesId !== undefined ? { finalFoeSpeciesId: entry.finalFoeSpeciesId } : {}),
     ...(entry.recordedOrder !== undefined ? { recordedOrder: entry.recordedOrder } : {}),
   };
@@ -448,7 +510,19 @@ export function cloneChronicleEntry(entry: RunChronicleEntry): RunChronicleEntry
 export function cloneChronicleEntries(
   entries: readonly RunChronicleEntry[],
 ): readonly RunChronicleEntry[] {
-  return entries.slice(0, MAX_CHRONICLE_ENTRIES).map(cloneChronicleEntry);
+  const len = readBoundedArrayLength(entries, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
+    return [];
+  }
+  const limit = Math.min(len, MAX_CHRONICLE_ENTRIES);
+  const out: RunChronicleEntry[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(entries, i)) {
+      continue;
+    }
+    out.push(cloneChronicleEntry(entries[i]!));
+  }
+  return out;
 }
 
 export function cloneDifficultyClearRecord(record: DifficultyClearRecord): DifficultyClearRecord {
@@ -482,18 +556,26 @@ export function sanitizeChronicleForMeta(
   runsAttempted: number,
   authDifficultySet?: ReadonlySet<string>,
 ): readonly RunChronicleEntry[] | undefined {
-  if (candidate === undefined || !Array.isArray(candidate)) {
+  if (candidate === undefined) {
+    return undefined;
+  }
+  const len = readBoundedArrayLength(candidate, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
     return undefined;
   }
   if (runsAttempted < 1) {
     return [];
   }
+  const list = candidate as readonly unknown[];
   const clean: RunChronicleEntry[] = [];
-  for (let i = 0; i < candidate.length && clean.length < MAX_CHRONICLE_ENTRIES; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(candidate, i)) {
+  for (let i = 0; i < len; i += 1) {
+    if (clean.length >= MAX_CHRONICLE_ENTRIES) {
+      break;
+    }
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
       continue;
     }
-    const item = candidate[i];
+    const item = list[i];
     if (!isValidChronicleEntry(item)) {
       continue;
     }
@@ -506,7 +588,16 @@ export function sanitizeChronicleForMeta(
     if (authDifficultySet !== undefined && !authDifficultySet.has(item.difficulty)) {
       continue;
     }
-    clean.push(cloneChronicleEntry(item));
+    const cloned = cloneChronicleEntry(item);
+    if (
+      !isValidChronicleEntry(cloned) ||
+      cloned.maxFloor > bestFloor ||
+      (cloned.outcome === 'victory' && runsCompleted < 1) ||
+      (authDifficultySet !== undefined && !authDifficultySet.has(cloned.difficulty))
+    ) {
+      continue;
+    }
+    clean.push(cloned);
   }
   return clean;
 }
@@ -574,15 +665,29 @@ export function recordRunChronicleEntry(
   entry: RunChronicleEntry,
 ): readonly RunChronicleEntry[] {
   const prevValid: RunChronicleEntry[] = [];
-  if (Array.isArray(prevChronicle)) {
-    for (let i = 0; i < prevChronicle.length && prevValid.length < MAX_CHRONICLE_ENTRIES; i += 1) {
-      const item = prevChronicle[i];
+  const prevLen = readBoundedArrayLength(prevChronicle, MAX_SAFE_META_ARRAY_SCAN);
+  if (prevLen !== null) {
+    const list = prevChronicle as readonly unknown[];
+    for (let i = 0; i < prevLen; i += 1) {
+      if (prevValid.length >= MAX_CHRONICLE_ENTRIES) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        continue;
+      }
+      const item = list[i];
       if (isValidChronicleEntry(item)) {
-        prevValid.push(cloneChronicleEntry(item));
+        const cloned = cloneChronicleEntry(item);
+        if (isValidChronicleEntry(cloned)) {
+          prevValid.push(cloned);
+        }
       }
     }
   }
   const nextEntry = cloneChronicleEntry(entry);
+  if (!isValidChronicleEntry(nextEntry)) {
+    return prevValid.slice(0, MAX_CHRONICLE_ENTRIES);
+  }
   return [nextEntry, ...prevValid].slice(0, MAX_CHRONICLE_ENTRIES);
 }
 
@@ -745,23 +850,29 @@ export function mergeChronicleEntries(
   const seen = new Set<string>();
   const combined: RunChronicleEntry[] = [];
   const pushValid = (list: readonly RunChronicleEntry[] | undefined): void => {
-    if (!Array.isArray(list)) {
+    const listLen = readBoundedArrayLength(list, MAX_SAFE_META_ARRAY_SCAN);
+    if (listLen === null) {
       return;
     }
-    for (let i = 0; i < list.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+    const arr = list as readonly unknown[];
+    for (let i = 0; i < listLen; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
         continue;
       }
-      const item = list[i];
+      const item = arr[i];
       if (!isValidChronicleEntry(item)) {
         continue;
       }
-      const key = chronicleEntryFingerprint(item);
+      const cloned = cloneChronicleEntry(item);
+      if (!isValidChronicleEntry(cloned)) {
+        continue;
+      }
+      const key = chronicleEntryFingerprint(cloned);
       if (seen.has(key)) {
         continue;
       }
       seen.add(key);
-      combined.push(cloneChronicleEntry(item));
+      combined.push(cloned);
     }
   };
   pushValid(existing);
@@ -871,13 +982,18 @@ export function buildChronicleEntryFromRunState(
   );
 
   const partySpeciesIds: string[] = [];
-  if (Array.isArray(terminalState.party?.members)) {
-    for (
-      let i = 0;
-      i < terminalState.party.members.length && partySpeciesIds.length < MAX_CHRONICLE_PARTY_LEN;
-      i += 1
-    ) {
-      const rawSpecies = terminalState.party.members[i]?.speciesId;
+  const rawPartyMembers = terminalState.party?.members;
+  const partyMembersLen = readBoundedArrayLength(rawPartyMembers, MAX_SAFE_META_ARRAY_SCAN);
+  if (partyMembersLen !== null) {
+    const members = rawPartyMembers as readonly (typeof terminalState.party.members[number] | undefined)[];
+    for (let i = 0; i < partyMembersLen; i += 1) {
+      if (partySpeciesIds.length >= MAX_CHRONICLE_PARTY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(members, i)) {
+        continue;
+      }
+      const rawSpecies = members[i]?.speciesId;
       if (typeof rawSpecies === 'string') {
         const trimmed = rawSpecies.trim();
         if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
@@ -888,13 +1004,18 @@ export function buildChronicleEntryFromRunState(
   }
 
   const relicIds: string[] = [];
-  if (Array.isArray(terminalState.relics)) {
-    for (
-      let i = 0;
-      i < terminalState.relics.length && relicIds.length < MAX_CHRONICLE_RELICS_LEN;
-      i += 1
-    ) {
-      const rawId = terminalState.relics[i]?.id;
+  const rawRelics = terminalState.relics;
+  const relicsLen = readBoundedArrayLength(rawRelics, MAX_SAFE_META_ARRAY_SCAN);
+  if (relicsLen !== null) {
+    const relics = rawRelics as readonly (typeof terminalState.relics[number] | undefined)[];
+    for (let i = 0; i < relicsLen; i += 1) {
+      if (relicIds.length >= MAX_CHRONICLE_RELICS_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(relics, i)) {
+        continue;
+      }
+      const rawId = relics[i]?.id;
       if (typeof rawId === 'string') {
         const trimmed = rawId.trim();
         if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN) && !relicIds.includes(trimmed)) {
@@ -906,8 +1027,13 @@ export function buildChronicleEntryFromRunState(
 
   let finalFoeSpeciesId: string | undefined;
   const battleEnemies = terminalState.battle?.enemies;
-  if (Array.isArray(battleEnemies) && battleEnemies.length > 0) {
-    const candidate = battleEnemies[0]?.speciesId;
+  const battleEnemiesLen = readBoundedArrayLength(battleEnemies, MAX_SAFE_META_ARRAY_SCAN);
+  if (
+    battleEnemiesLen !== null &&
+    battleEnemiesLen > 0 &&
+    Object.prototype.hasOwnProperty.call(battleEnemies, 0)
+  ) {
+    const candidate = (battleEnemies as readonly { readonly speciesId?: unknown }[])[0]?.speciesId;
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
       if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
@@ -915,6 +1041,8 @@ export function buildChronicleEntryFromRunState(
       }
     }
   }
+  const rawEncounters = terminalState.dungeon?.encounters;
+  const encountersLen = readBoundedArrayLength(rawEncounters, MAX_SAFE_META_ARRAY_SCAN);
   if (
     finalFoeSpeciesId === undefined &&
     outcome === 'defeat' &&
@@ -932,11 +1060,20 @@ export function buildChronicleEntryFromRunState(
       const seenInCodex =
         isPlainRecord(terminalState.codex?.entries) &&
         Object.prototype.hasOwnProperty.call(terminalState.codex.entries, trimmed);
-      const presentInFloor =
-        Array.isArray(terminalState.dungeon?.encounters) &&
-        terminalState.dungeon.encounters.some(
-          (enc) => isPlainRecord(enc) && enc['speciesId'] === trimmed,
-        );
+      let presentInFloor = false;
+      if (encountersLen !== null) {
+        const encList = rawEncounters as readonly unknown[];
+        for (let i = 0; i < encountersLen; i += 1) {
+          if (!Object.prototype.hasOwnProperty.call(encList, i)) {
+            continue;
+          }
+          const enc = encList[i];
+          if (isPlainRecord(enc) && enc['speciesId'] === trimmed) {
+            presentInFloor = true;
+            break;
+          }
+        }
+      }
       if (knownInPack || seenInCodex || presentInFloor) {
         finalFoeSpeciesId = trimmed;
       }
@@ -945,16 +1082,20 @@ export function buildChronicleEntryFromRunState(
   if (
     finalFoeSpeciesId === undefined &&
     outcome === 'defeat' &&
-    Array.isArray(terminalState.dungeon?.encounters) &&
-    isPlainRecord(terminalState.dungeon.playerPos)
+    encountersLen !== null &&
+    isPlainRecord(terminalState.dungeon?.playerPos)
   ) {
     const px = terminalState.dungeon.playerPos['x'];
     const py = terminalState.dungeon.playerPos['y'];
     if (isSafeInt(px) && isSafeInt(py)) {
+      const encList = rawEncounters as readonly unknown[];
       let bestDist = 2;
       let bestSpeciesId: string | undefined;
-      for (let i = 0; i < terminalState.dungeon.encounters.length; i += 1) {
-        const enc = terminalState.dungeon.encounters[i];
+      for (let i = 0; i < encountersLen; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(encList, i)) {
+          continue;
+        }
+        const enc = encList[i];
         if (
           !isPlainRecord(enc) ||
           enc['resolved'] === true ||
@@ -978,14 +1119,19 @@ export function buildChronicleEntryFromRunState(
       }
     }
   }
-  if (finalFoeSpeciesId === undefined && Array.isArray(terminalState.dungeon?.encounters)) {
-    const bossEnc = terminalState.dungeon.encounters.find(
-      (enc) => isPlainRecord(enc) && enc['tier'] === 'boss',
-    );
-    if (bossEnc !== undefined && typeof bossEnc.speciesId === 'string') {
-      const trimmed = bossEnc.speciesId.trim();
-      if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
-        finalFoeSpeciesId = trimmed;
+  if (finalFoeSpeciesId === undefined && encountersLen !== null) {
+    const encList = rawEncounters as readonly unknown[];
+    for (let i = 0; i < encountersLen; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(encList, i)) {
+        continue;
+      }
+      const enc = encList[i];
+      if (isPlainRecord(enc) && enc['tier'] === 'boss' && typeof enc['speciesId'] === 'string') {
+        const trimmed = enc['speciesId'].trim();
+        if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
+          finalFoeSpeciesId = trimmed;
+        }
+        break;
       }
     }
   }

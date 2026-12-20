@@ -264,16 +264,26 @@ function tryReadProp(target: unknown, key: string): SafeReadResult {
   }
 }
 
-function tryReadArrayLength(value: unknown): number | null {
+const MAX_THEME_GRID_CELLS = 1_000_000;
+const MAX_SNAPSHOT_ARRAY_LEN = 65_536;
+
+function tryReadArrayLength(
+  value: unknown,
+  maxLength = MAX_SNAPSHOT_ARRAY_LEN,
+): number | null {
   if (!safeIsArray(value)) {
     return null;
   }
+  const cap =
+    Number.isInteger(maxLength) && maxLength >= 0 && maxLength <= 0xffffffff
+      ? maxLength
+      : MAX_SNAPSHOT_ARRAY_LEN;
   try {
     const len: unknown = value.length;
     return typeof len === 'number' &&
       Number.isInteger(len) &&
       len >= 0 &&
-      len <= 0xffffffff
+      len <= cap
       ? len
       : null;
   } catch {
@@ -432,7 +442,11 @@ function snapshotValidGrid(floor: DungeonFloor): ValidGridSnapshot | null {
     return null;
   }
   const total = width * height;
-  if (total > 0xffffffff || tilesLength !== total) {
+  if (
+    !Number.isSafeInteger(total) ||
+    total > MAX_THEME_GRID_CELLS ||
+    tilesLength !== total
+  ) {
     return null;
   }
   return {
@@ -585,15 +599,19 @@ type OptionalArrayPropSnapshot =
 function snapshotOptionalArrayProp(
   target: unknown,
   key: string,
+  maxLength?: number,
 ): OptionalArrayPropSnapshot {
   const read = tryReadProp(target, key);
   if (!read.ok) {
     return { ok: false };
   }
-  return snapshotOptionalArrayValue(read.value);
+  return snapshotOptionalArrayValue(read.value, maxLength);
 }
 
-function snapshotOptionalArrayValue(raw: unknown): OptionalArrayPropSnapshot {
+function snapshotOptionalArrayValue(
+  raw: unknown,
+  maxLength = MAX_SNAPSHOT_ARRAY_LEN,
+): OptionalArrayPropSnapshot {
   if (raw === undefined || raw === null || typeof raw !== 'object') {
     return { ok: true, raw, items: null };
   }
@@ -607,7 +625,11 @@ function snapshotOptionalArrayValue(raw: unknown): OptionalArrayPropSnapshot {
     return { ok: true, raw, items: null };
   }
   const arr = raw as readonly unknown[];
-  const len = tryReadArrayLength(arr);
+  const cap =
+    Number.isInteger(maxLength) && maxLength >= 0
+      ? Math.min(maxLength, MAX_SNAPSHOT_ARRAY_LEN)
+      : MAX_SNAPSHOT_ARRAY_LEN;
+  const len = tryReadArrayLength(arr, cap);
   if (len === null) {
     return { ok: false };
   }
@@ -763,6 +785,7 @@ function snapshotSafeSecretRoomsProp(
     return { ok: true, raw: arrSnap.raw, items: [] };
   }
   const items: SafeSecretRoomSnapshot[] = [];
+  let totalChamberTiles = 0;
   for (let i = 0; i < arrSnap.items.length; i++) {
     const rawSr = arrSnap.items[i];
     if (rawSr === undefined || rawSr === null || typeof rawSr !== 'object') {
@@ -787,7 +810,11 @@ function snapshotSafeSecretRoomsProp(
       width,
       height,
     );
-    const chamberSnap = snapshotOptionalArrayProp(rawSr, 'chamberTiles');
+    const chamberSnap = snapshotOptionalArrayProp(
+      rawSr,
+      'chamberTiles',
+      Math.max(0, MAX_SNAPSHOT_ARRAY_LEN - totalChamberTiles),
+    );
     if (
       !idRead.ok ||
       !revealedRead.ok ||
@@ -800,6 +827,7 @@ function snapshotSafeSecretRoomsProp(
     }
     const chamberTiles: Point[] = [];
     if (chamberSnap.items !== null) {
+      totalChamberTiles += chamberSnap.items.length;
       for (let j = 0; j < chamberSnap.items.length; j++) {
         const ctSnap = snapshotOptionalPoint(width, height, chamberSnap.items[j]);
         if (!ctSnap.ok) {
@@ -994,7 +1022,7 @@ function snapshotVisibilityMaskProp(
     return { ok: true, raw, mask: { exactDense: false, codes: null } };
   }
   const arr = raw as readonly unknown[];
-  const len = tryReadArrayLength(arr);
+  const len = tryReadArrayLength(arr, MAX_THEME_GRID_CELLS);
   if (len === null) {
     return { ok: false };
   }
@@ -1046,7 +1074,7 @@ function isStrictBooleanMask(
   mask: readonly boolean[] | undefined,
   expectedLength: number,
 ): mask is readonly boolean[] {
-  const len = tryReadArrayLength(mask);
+  const len = tryReadArrayLength(mask, MAX_THEME_GRID_CELLS);
   if (len === null || len !== expectedLength || !safeIsArray(mask)) {
     return false;
   }
@@ -3173,33 +3201,64 @@ export function advancePatrolLanterns(
 
   for (let i = 0; i < items.length; i++) {
     const lantern = items[i];
-    if (!isNonArrayObject(lantern)) {
+    if (lantern === undefined || lantern === null || typeof lantern !== 'object') {
       result[i] = lantern as unknown as PatrolLanternNode;
       continue;
     }
+    let isLanternArr: boolean;
+    try {
+      isLanternArr = Array.isArray(lantern);
+    } catch {
+      return lanterns;
+    }
+    if (isLanternArr) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+
     const routeRead = tryReadProp(lantern, 'route');
-    if (!routeRead.ok) {
-      result[i] = lantern as unknown as PatrolLanternNode;
-      continue;
-    }
-    const rawRoute = routeRead.value;
-    const len = tryReadArrayLength(rawRoute);
-    if (len === null || len === 0 || !safeIsArray(rawRoute)) {
-      result[i] = lantern as unknown as PatrolLanternNode;
-      continue;
-    }
     const routeIndexRead = tryReadProp(lantern, 'routeIndex');
     const idRead = tryReadProp(lantern, 'id');
     const lightRadiusRead = tryReadProp(lantern, 'lightRadius');
-    if (!routeIndexRead.ok || !idRead.ok || !lightRadiusRead.ok) {
+    if (
+      !routeRead.ok ||
+      !routeIndexRead.ok ||
+      !idRead.ok ||
+      !lightRadiusRead.ok
+    ) {
+      return lanterns;
+    }
+
+    const rawRoute = routeRead.value;
+    if (rawRoute === undefined || rawRoute === null || typeof rawRoute !== 'object') {
       result[i] = lantern as unknown as PatrolLanternNode;
       continue;
     }
+    let isRouteArr: boolean;
+    try {
+      isRouteArr = Array.isArray(rawRoute);
+    } catch {
+      return lanterns;
+    }
+    if (!isRouteArr) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+    const len = tryReadArrayLength(rawRoute);
+    if (len === null) {
+      return lanterns;
+    }
+    if (len === 0) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+
     const rawRouteIndex = routeIndexRead.value;
-    const baseIndex = normalizeRouteIndex(
-      typeof rawRouteIndex === 'number' ? rawRouteIndex : Number.NaN,
-      len,
-    );
+    if (typeof rawRouteIndex !== 'number' || !Number.isFinite(rawRouteIndex)) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+    const baseIndex = normalizeRouteIndex(rawRouteIndex, len);
     const nextIndex = (baseIndex + (safeSteps % len)) % len;
     result[i] = {
       id: idRead.value as string,
@@ -3256,6 +3315,125 @@ export function getPatrolLanternPosition(lantern: PatrolLanternNode): Point | nu
   return { x: xRead.value + 0, y: yRead.value + 0 };
 }
 
+interface SafePatrolLanternVisibilitySnapshot {
+  readonly pos: Point;
+  readonly lightRadius: number;
+}
+
+type SafePatrolLanternVisResult =
+  | {
+      readonly ok: true;
+      readonly snapshot: SafePatrolLanternVisibilitySnapshot | null;
+    }
+  | { readonly ok: false };
+
+function snapshotPatrolLanternForVisibility(
+  lantern: unknown,
+): SafePatrolLanternVisResult {
+  if (lantern === null || lantern === undefined || typeof lantern !== 'object') {
+    return { ok: true, snapshot: null };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(lantern);
+  } catch {
+    return { ok: false };
+  }
+  if (isArr) {
+    return { ok: true, snapshot: null };
+  }
+
+  const lrRead = tryReadProp(lantern, 'lightRadius');
+  if (!lrRead.ok) {
+    return { ok: false };
+  }
+  const routeRead = tryReadProp(lantern, 'route');
+  if (!routeRead.ok) {
+    return { ok: false };
+  }
+  const idxRead = tryReadProp(lantern, 'routeIndex');
+  if (!idxRead.ok) {
+    return { ok: false };
+  }
+
+  const rawRoute = routeRead.value;
+  if (
+    rawRoute === null ||
+    rawRoute === undefined ||
+    typeof rawRoute !== 'object'
+  ) {
+    return { ok: true, snapshot: null };
+  }
+  let routeIsArr: boolean;
+  try {
+    routeIsArr = Array.isArray(rawRoute);
+  } catch {
+    return { ok: false };
+  }
+  if (!routeIsArr) {
+    return { ok: true, snapshot: null };
+  }
+
+  const routeArr = rawRoute as readonly unknown[];
+  const len = tryReadArrayLength(routeArr);
+  if (len === null) {
+    return { ok: false };
+  }
+  if (
+    len === 0 ||
+    typeof idxRead.value !== 'number' ||
+    !Number.isFinite(idxRead.value)
+  ) {
+    return { ok: true, snapshot: null };
+  }
+
+  const idx = normalizeRouteIndex(idxRead.value, len);
+  const ptRead = tryReadArrayElement(routeArr, idx);
+  if (!ptRead.ok) {
+    return { ok: false };
+  }
+
+  const rawPt = ptRead.value;
+  if (rawPt === null || rawPt === undefined || typeof rawPt !== 'object') {
+    return { ok: true, snapshot: null };
+  }
+  let ptIsArr: boolean;
+  try {
+    ptIsArr = Array.isArray(rawPt);
+  } catch {
+    return { ok: false };
+  }
+  if (ptIsArr) {
+    return { ok: true, snapshot: null };
+  }
+
+  const xRead = tryReadProp(rawPt, 'x');
+  const yRead = tryReadProp(rawPt, 'y');
+  if (!xRead.ok || !yRead.ok) {
+    return { ok: false };
+  }
+
+  if (
+    typeof lrRead.value !== 'number' ||
+    !Number.isFinite(lrRead.value) ||
+    Math.floor(lrRead.value) <= 0 ||
+    typeof xRead.value !== 'number' ||
+    typeof yRead.value !== 'number' ||
+    !Number.isInteger(xRead.value) ||
+    !Number.isInteger(yRead.value)
+  ) {
+    return { ok: true, snapshot: null };
+  }
+
+  return {
+    ok: true,
+    snapshot: {
+      pos: { x: xRead.value + 0, y: yRead.value + 0 },
+      lightRadius: lrRead.value,
+    },
+  };
+}
+
 /**
  * Purely recomputes clean player shadowcast FOV (`computeVisible` from
  * `floor.playerPos` within `floor.visionRadius`), unions real shadowcast FOV
@@ -3306,6 +3484,41 @@ export function applyPatrolLanternVisibility(
     return floor;
   }
 
+  let lanternsIsArr = false;
+  if (
+    lanterns !== null &&
+    lanterns !== undefined &&
+    typeof lanterns === 'object'
+  ) {
+    try {
+      lanternsIsArr = Array.isArray(lanterns);
+    } catch {
+      return floor;
+    }
+  }
+  const lanternsLen = lanternsIsArr ? tryReadArrayLength(lanterns) : null;
+  if (lanternsIsArr && lanternsLen === null) {
+    return floor;
+  }
+
+  let lanternsVisList: SafePatrolLanternVisibilitySnapshot[] | null = null;
+  if (lanternsLen !== null && lanternsIsArr) {
+    lanternsVisList = [];
+    for (let li = 0; li < lanternsLen; li++) {
+      const elem = tryReadArrayElement(lanterns, li);
+      if (!elem.ok) {
+        return floor;
+      }
+      const snapRes = snapshotPatrolLanternForVisibility(elem.value);
+      if (!snapRes.ok) {
+        return floor;
+      }
+      if (snapRes.snapshot !== null) {
+        lanternsVisList.push(snapRes.snapshot);
+      }
+    }
+  }
+
   let snapGrid: ValidGridSnapshot | null = null;
   const getSnapGrid = (): ValidGridSnapshot => {
     if (snapGrid === null) {
@@ -3333,28 +3546,15 @@ export function applyPatrolLanternVisibility(
       : null;
 
   let mergedLanternLit: Uint8Array | null = null;
-  const lanternsLen = tryReadArrayLength(lanterns);
-  if (lanternsLen !== null && safeIsArray(lanterns)) {
-    for (let li = 0; li < lanternsLen; li++) {
-      const elem = tryReadArrayElement(lanterns, li);
-      if (!elem.ok || !isNonArrayObject(elem.value)) {
+  if (lanternsVisList !== null) {
+    for (let li = 0; li < lanternsVisList.length; li++) {
+      const snap: SafePatrolLanternVisibilitySnapshot | undefined =
+        lanternsVisList[li];
+      if (snap === undefined) {
         continue;
       }
-      const lrRead = tryReadProp(elem.value, 'lightRadius');
-      if (
-        !lrRead.ok ||
-        typeof lrRead.value !== 'number' ||
-        !Number.isFinite(lrRead.value) ||
-        Math.floor(lrRead.value) <= 0
-      ) {
-        continue;
-      }
-      const pos = getPatrolLanternPosition(
-        elem.value as unknown as PatrolLanternNode,
-      );
-      if (pos === null) {
-        continue;
-      }
+      const pos: Point = snap.pos;
+      const lightRadius: number = snap.lightRadius;
       const effectiveGrid = getSnapGrid();
       if (!isWalkableAt(floor, pos.x, pos.y, effectiveGrid)) {
         continue;
@@ -3368,7 +3568,7 @@ export function applyPatrolLanternVisibility(
         height,
         effectiveGrid.tiles,
         pos,
-        lrRead.value,
+        lightRadius,
       );
       if (mergedLanternLit === null) {
         mergedLanternLit = new Uint8Array(total);
@@ -5874,7 +6074,8 @@ export function advanceCorrodeTide(
     typeof rawPeriod === 'number' && Number.isFinite(rawPeriod) ? rawPeriod : 0;
   const phase = computeCorrodeTidePhase(normalizedTurn, period);
   const floodedMask: readonly boolean[] =
-    safeIsArray(rawMask) && tryReadArrayLength(rawMask) !== null
+    safeIsArray(rawMask) &&
+    tryReadArrayLength(rawMask, MAX_THEME_GRID_CELLS) !== null
       ? (rawMask as readonly boolean[])
       : [];
 
@@ -5931,7 +6132,7 @@ export function isTileUnderCorrodeTide(
     return false;
   }
   const mask = maskRead.value;
-  const len = tryReadArrayLength(mask);
+  const len = tryReadArrayLength(mask, MAX_THEME_GRID_CELLS);
   if (len === null) {
     return false;
   }
@@ -6610,14 +6811,30 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
   };
 
   const roomCandidates: SteleBrazierRoomCandidate[] = [];
+  const allSeenRoomIds = new Set<number>();
+  const duplicateRoomIds = new Set<number>();
+  for (const room of sortedRooms) {
+    if (!Number.isInteger(room.id)) {
+      continue;
+    }
+    if (allSeenRoomIds.has(room.id)) {
+      duplicateRoomIds.add(room.id);
+    } else {
+      allSeenRoomIds.add(room.id);
+    }
+  }
   const seenRoomIds = new Set<number>();
   const usedTileIndices = new Set<number>();
 
   for (const room of sortedRooms) {
     if (
-      room.kind === 'spawn' ||
-      room.kind === 'stairs' ||
+      (room.kind !== 'normal' &&
+        room.kind !== 'shrine' &&
+        room.kind !== 'vault' &&
+        room.kind !== 'altar' &&
+        room.kind !== 'elite') ||
       !Number.isInteger(room.id) ||
+      duplicateRoomIds.has(room.id) ||
       seenRoomIds.has(room.id) ||
       !isValidInBoundsRoom(room, width, height)
     ) {
@@ -6963,46 +7180,69 @@ interface SafeSteleBrazierVisibilitySnapshot {
   readonly pos: Point | null;
 }
 
+type SafeLitBrazierVisResult =
+  | {
+      readonly ok: true;
+      readonly snapshot: SafeSteleBrazierVisibilitySnapshot | null;
+    }
+  | { readonly ok: false };
+
 function snapshotLitBrazierForVisibility(
   brazier: unknown,
   width: number,
   height: number,
   preReadState?: SafeReadResult,
-): SafeSteleBrazierVisibilitySnapshot | null {
-  if (!isNonArrayObject(brazier)) {
-    return null;
+): SafeLitBrazierVisResult {
+  if (brazier === null || brazier === undefined || typeof brazier !== 'object') {
+    return { ok: true, snapshot: null };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(brazier);
+  } catch {
+    return { ok: false };
+  }
+  if (isArr) {
+    return { ok: true, snapshot: null };
   }
   const stateRead = preReadState ?? tryReadProp(brazier, 'state');
-  if (!stateRead.ok || stateRead.value !== 'lit') {
-    return null;
+  if (!stateRead.ok) {
+    return { ok: false };
+  }
+  if (stateRead.value !== 'lit') {
+    return { ok: true, snapshot: null };
   }
   const turnsRead = tryReadProp(brazier, 'turnsRemaining');
-  if (
-    !turnsRead.ok ||
-    typeof turnsRead.value !== 'number' ||
-    !Number.isFinite(turnsRead.value) ||
-    Math.floor(turnsRead.value) <= 0
-  ) {
-    return null;
+  if (!turnsRead.ok) {
+    return { ok: false };
   }
   const lightRead = tryReadProp(brazier, 'lightRadius');
-  if (
-    !lightRead.ok ||
-    typeof lightRead.value !== 'number' ||
-    !Number.isFinite(lightRead.value) ||
-    Math.floor(lightRead.value) <= 0
-  ) {
-    return null;
+  if (!lightRead.ok) {
+    return { ok: false };
   }
   const posSnap = snapshotOptionalPointProp(brazier, 'pos', width, height);
-  if (!posSnap.ok || posSnap.point === null) {
-    return null;
+  if (!posSnap.ok) {
+    return { ok: false };
+  }
+  if (
+    typeof turnsRead.value !== 'number' ||
+    !Number.isFinite(turnsRead.value) ||
+    Math.floor(turnsRead.value) <= 0 ||
+    typeof lightRead.value !== 'number' ||
+    !Number.isFinite(lightRead.value) ||
+    Math.floor(lightRead.value) <= 0 ||
+    posSnap.point === null
+  ) {
+    return { ok: true, snapshot: null };
   }
   return {
-    state: 'lit',
-    turnsRemaining: turnsRead.value,
-    lightRadius: lightRead.value,
-    pos: posSnap.point,
+    ok: true,
+    snapshot: {
+      state: 'lit',
+      turnsRemaining: turnsRead.value,
+      lightRadius: lightRead.value,
+      pos: posSnap.point,
+    },
   };
 }
 
@@ -7177,18 +7417,37 @@ export function applySteleBrazierVisibility(
     return floor;
   }
 
+  let braziersIsArr = false;
+  if (
+    braziers !== null &&
+    braziers !== undefined &&
+    typeof braziers === 'object'
+  ) {
+    try {
+      braziersIsArr = Array.isArray(braziers);
+    } catch {
+      return floor;
+    }
+  }
+  const braziersLen = braziersIsArr ? tryReadArrayLength(braziers) : null;
+  if (braziersIsArr && braziersLen === null) {
+    return floor;
+  }
+
   let braziersVisList: SafeSteleBrazierVisibilitySnapshot[] | null = null;
-  const braziersLen = tryReadArrayLength(braziers);
-  if (braziersLen !== null && safeIsArray(braziers)) {
+  if (braziersLen !== null && braziersIsArr) {
     braziersVisList = [];
     for (let i = 0; i < braziersLen; i++) {
       const elem = tryReadArrayElement(braziers, i);
       if (!elem.ok) {
-        continue;
+        return floor;
       }
-      const snap = snapshotLitBrazierForVisibility(elem.value, width, height);
-      if (snap !== null) {
-        braziersVisList.push(snap);
+      const snapRes = snapshotLitBrazierForVisibility(elem.value, width, height);
+      if (!snapRes.ok) {
+        return floor;
+      }
+      if (snapRes.snapshot !== null) {
+        braziersVisList.push(snapRes.snapshot);
       }
     }
   }
@@ -7668,54 +7927,48 @@ export function igniteSteleBrazier(
   // snapshots while locating and igniting the first matching 'unlit' target.
   for (let i = 0; i < braziersArrSnap.items.length; i++) {
     const b = braziersArrSnap.items[i];
-    if (!isNonArrayObject(b)) {
+    if (b === undefined || b === null || typeof b !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(b);
+    } catch {
+      return failClosed();
+    }
+    if (isArr) {
       continue;
     }
     const stateRead = tryReadProp(b, 'state');
     if (!stateRead.ok) {
-      continue;
+      return failClosed();
     }
     if (stateRead.value === 'lit') {
-      const litSnap = snapshotLitBrazierForVisibility(
+      const litRes = snapshotLitBrazierForVisibility(
         b,
         width,
         height,
         stateRead,
       );
-      if (litSnap !== null) {
-        brazierVisSnapshots.push(litSnap);
+      if (!litRes.ok) {
+        return failClosed();
+      }
+      if (litRes.snapshot !== null) {
+        brazierVisSnapshots.push(litRes.snapshot);
       }
       continue;
     }
-    if (stateRead.value !== 'unlit' || matchedIdx !== -1) {
+    if (stateRead.value !== 'unlit') {
       continue;
     }
-    const idRead = tryReadProp(b, 'id');
-    if (!idRead.ok || typeof idRead.value !== 'string') {
-      continue;
-    }
-    const lightRead = tryReadProp(b, 'lightRadius');
-    if (
-      !lightRead.ok ||
-      typeof lightRead.value !== 'number' ||
-      !Number.isFinite(lightRead.value) ||
-      Math.floor(lightRead.value) <= 0
-    ) {
-      continue;
-    }
-    const alertRead = tryReadProp(b, 'alertRadius');
-    if (
-      !alertRead.ok ||
-      typeof alertRead.value !== 'number' ||
-      !Number.isFinite(alertRead.value) ||
-      alertRead.value < 0
-    ) {
-      continue;
-    }
-    // Snapshot b.pos strictly ONCE into plain coordinates before matching,
-    // cloning, alerting, and visibility application.
+    // Snapshot b.pos strictly ONCE into plain coordinates for every 'unlit'
+    // sibling (both before and after matchedIdx) so throwing .pos getters
+    // fail closed independent of array order.
     const posSnap = snapshotOptionalPointProp(b, 'pos', width, height);
-    if (!posSnap.ok || posSnap.point === null) {
+    if (!posSnap.ok) {
+      return failClosed();
+    }
+    if (matchedIdx !== -1 || posSnap.point === null) {
       continue;
     }
     const bPos = posSnap.point;
@@ -7728,6 +7981,24 @@ export function igniteSteleBrazier(
     }
     const bIdx = bPos.y * width + bPos.x;
     if (unrevealedSecretMask !== null && unrevealedSecretMask[bIdx] === 1) {
+      continue;
+    }
+
+    const idRead = tryReadProp(b, 'id');
+    const lightRead = tryReadProp(b, 'lightRadius');
+    const alertRead = tryReadProp(b, 'alertRadius');
+    if (!idRead.ok || !lightRead.ok || !alertRead.ok) {
+      return failClosed();
+    }
+    if (
+      typeof idRead.value !== 'string' ||
+      typeof lightRead.value !== 'number' ||
+      !Number.isFinite(lightRead.value) ||
+      Math.floor(lightRead.value) <= 0 ||
+      typeof alertRead.value !== 'number' ||
+      !Number.isFinite(alertRead.value) ||
+      alertRead.value < 0
+    ) {
       continue;
     }
 
@@ -8892,14 +9163,11 @@ function snapshotActiveHearthForVisibility(
   } else {
     return { ok: true, snapshot: null };
   }
-  if (radius <= 0) {
-    return { ok: true, snapshot: null };
-  }
   const posSnap = snapshotOptionalPointProp(hearth, 'pos', width, height);
   if (!posSnap.ok) {
     return { ok: false };
   }
-  if (posSnap.point === null) {
+  if (radius <= 0 || posSnap.point === null) {
     return { ok: true, snapshot: null };
   }
   return { ok: true, snapshot: { pos: posSnap.point, radius } };
@@ -9084,7 +9352,10 @@ export function applyCourtyardHearthVisibility(
     return floor;
   }
 
-  const hearthsArrSnap = snapshotOptionalArrayValue(hearths);
+  const hearthsArrSnap = snapshotOptionalArrayValue(
+    hearths,
+    COURTYARD_HEARTH_MAX_COUNT,
+  );
   if (!hearthsArrSnap.ok) {
     return floor;
   }
@@ -9175,7 +9446,10 @@ export function kindleCourtyardHearth(
   if (grid === null) {
     return failClosed();
   }
-  const hearthsArrSnap = snapshotOptionalArrayValue(hearths);
+  const hearthsArrSnap = snapshotOptionalArrayValue(
+    hearths,
+    COURTYARD_HEARTH_MAX_COUNT,
+  );
   if (!hearthsArrSnap.ok || hearthsArrSnap.items === null) {
     return failClosed();
   }
@@ -9295,7 +9569,7 @@ export function kindleCourtyardHearth(
       }
       continue;
     }
-    if (stateRead.value !== 'dim' || matchedIdx !== -1) {
+    if (stateRead.value !== 'dim') {
       continue;
     }
 
@@ -9303,7 +9577,7 @@ export function kindleCourtyardHearth(
     if (!posSnap.ok) {
       return failClosed();
     }
-    if (posSnap.point === null) {
+    if (matchedIdx !== -1 || posSnap.point === null) {
       continue;
     }
     const hPos = posSnap.point;
@@ -9545,7 +9819,10 @@ export function advanceCourtyardHearths(
   if (!safeIsArray(hearths)) {
     return [];
   }
-  const arrSnap = snapshotOptionalArrayValue(hearths);
+  const arrSnap = snapshotOptionalArrayValue(
+    hearths,
+    COURTYARD_HEARTH_MAX_COUNT,
+  );
   if (!arrSnap.ok || arrSnap.items === null) {
     return [];
   }

@@ -59,6 +59,9 @@ function manhattan(a: Point, b: Point): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
 
+const MAX_MOVEMENT_GRID_CELLS = 1_000_000;
+const MAX_MOVEMENT_COLLECTION_LEN = 65_536;
+
 interface ValidGridSnapshot {
   readonly width: number;
   readonly height: number;
@@ -79,24 +82,27 @@ function snapshotValidGrid(floor: DungeonFloor): ValidGridSnapshot | null {
     }
     width = floor.width;
     height = floor.height;
+    if (
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      return null;
+    }
+    const total = width * height;
+    if (!Number.isSafeInteger(total) || total > MAX_MOVEMENT_GRID_CELLS) {
+      return null;
+    }
     tiles = floor.tiles;
     if (!Array.isArray(tiles)) {
       return null;
     }
     tilesLength = tiles.length;
+    if (tilesLength !== total) {
+      return null;
+    }
   } catch {
-    return null;
-  }
-  if (
-    !Number.isInteger(width) ||
-    !Number.isInteger(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return null;
-  }
-  const total = width * height;
-  if (total > 0xffffffff || tilesLength !== total) {
     return null;
   }
   return { width, height, tiles };
@@ -133,13 +139,20 @@ interface ArraySnapshot {
   readonly length: number;
 }
 
-function snapshotArray(raw: unknown): ArraySnapshot | null {
+function snapshotArray(
+  raw: unknown,
+  maxLength = MAX_MOVEMENT_COLLECTION_LEN,
+): ArraySnapshot | null {
   try {
     if (!Array.isArray(raw)) {
       return null;
     }
+    const cap =
+      Number.isInteger(maxLength) && maxLength >= 0 && maxLength <= 0xffffffff
+        ? maxLength
+        : MAX_MOVEMENT_COLLECTION_LEN;
     const length = raw.length;
-    if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) {
+    if (!Number.isInteger(length) || length < 0 || length > cap) {
       return null;
     }
     return { items: raw, length };
@@ -1487,6 +1500,23 @@ export function revealSecretRoom(
     return { floor, revealed: false };
   }
 
+  const chamberTilesRead = tryReadProp(matchedItem, 'chamberTiles');
+  if (!chamberTilesRead.ok) {
+    return { floor, revealed: false };
+  }
+  const rawChamberTiles = chamberTilesRead.value;
+  if (rawChamberTiles !== undefined) {
+    let chambersIsArray = false;
+    try {
+      chambersIsArray = Array.isArray(rawChamberTiles);
+    } catch {
+      return { floor, revealed: false };
+    }
+    if (chambersIsArray && snapshotArray(rawChamberTiles) === null) {
+      return { floor, revealed: false };
+    }
+  }
+
   const matchedWallIdx = matchedWallPos.y * width + matchedWallPos.x;
   const total = width * height;
   const tiles = new Array<TileKind>(total);
@@ -1519,6 +1549,7 @@ export function revealSecretRoom(
     {
       id: matchedId,
       claimed: false,
+      chamberTiles: rawChamberTiles,
     },
   );
   if (updatedSecret === null) {
@@ -2798,7 +2829,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     };
   }
 
-  const visibleSnap = snapshotArray(visibleRead.value);
+  const visibleSnap = snapshotArray(visibleRead.value, MAX_MOVEMENT_GRID_CELLS);
   const floorVisible =
     visibleSnap !== null ? (visibleSnap.items as readonly boolean[]) : null;
   const playerIdx = playerPos.y * width + playerPos.x;
