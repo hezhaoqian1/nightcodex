@@ -56,7 +56,15 @@ import {
   doesBossPhaseTransitionCleanseMinor,
   resolveDuplicateAwarePactReplaceSlot,
 } from '../../src/scenes/ExploreScene';
-import { resolveBossBattleTacticalHint } from '../../src/scenes/sceneHelpers';
+import {
+  canBufferPostBattleExitMove,
+  canFastFinishBattleOutroForExploreMove,
+  hasActiveBattleOutroState,
+} from '../../src/scenes/exploreSceneHelpers';
+import {
+  isBattleOutroBlockedKey,
+  resolveBossBattleTacticalHint,
+} from '../../src/scenes/sceneHelpers';
 import { isBossPhaseLockedForPact } from '../../src/sim/boss';
 import { getBossArchetypeSpec } from '../../src/sim/boss/registry';
 import {
@@ -141,6 +149,7 @@ import {
 } from '../../tools/playtest/playthrough';
 import {
   BASECAMP_SUBMODAL_SPECS,
+  captureBaseCampCodexVisualShot,
   collectCampaignRunHzSamples,
   inspectBaseCampSubModals,
   parseBaseCampSubModalPerfSample,
@@ -19997,7 +20006,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r55PlaytestMd).toContain('d10b76a7');
     expect(r55PlaytestMd).toContain('fa8668d6');
     expect(r55PlaytestMd).toContain('cf55dba7');
-    expect(r55PlaytestMd).toContain('811');
+    const r55TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r55PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r55TestFileCount).toBeGreaterThanOrEqual(811);
     expect(r55PlaytestMd).toContain('#44');
   });
 
@@ -21673,5 +21686,441 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r58PlaytestMd, diskShotsR58, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #48 (R59): shots=ON-only captureBaseCampCodexVisualShot (R69-B9C), Core [R150-Play-1] battle-outro immediate move parity, R69-B9C codex overflow probe parity & PLAYTEST.md Batch 12M-12N sync', async () => {
+    // 1. shots=ON-only `captureBaseCampCodexVisualShot`: fake-timer deterministic lifecycle,
+    //    post-hydration layout overflow surfacing, fail-closed open/close timeouts & throwing finally restore
+    vi.useFakeTimers();
+    try {
+      const runFake = async <T>(p: Promise<T>): Promise<T> => {
+        let done = false;
+        let out!: T;
+        let err: unknown;
+        let failed = false;
+        p.then(
+          (v) => {
+            done = true;
+            out = v;
+          },
+          (e) => {
+            done = true;
+            failed = true;
+            err = e;
+          },
+        );
+        for (let i = 0; i < 60 && !done; i += 1) {
+          await vi.advanceTimersByTimeAsync(25);
+        }
+        if (failed) throw err;
+        expect(done).toBe(true);
+        return out;
+      };
+
+      const makeMockCodexShotPage = (cfg: {
+        readonly opensOnKeyC: boolean;
+        readonly closesOnEscape: boolean;
+        readonly overflows?: readonly UiLayoutOverflowSample[];
+        readonly cardCountByHydrateRaf?: readonly number[];
+        readonly throwOnRafIndex?: number;
+      }) => {
+        let modalVisible = false;
+        let rafCount = 0;
+        let postOpenRafCount = 0;
+        const keys: string[] = [];
+        let blurCount = 0;
+        let cardCountAtLayoutRead = -1;
+        const currentCardCount = (): number => {
+          if (!cfg.cardCountByHydrateRaf || cfg.cardCountByHydrateRaf.length === 0) {
+            return -1;
+          }
+          const idx = Math.min(postOpenRafCount, cfg.cardCountByHydrateRaf.length - 1);
+          return cfg.cardCountByHydrateRaf[idx]!;
+        };
+        const page = {
+          pressKey: async (key: string) => {
+            keys.push(key);
+            if (key === 'KeyC' && cfg.opensOnKeyC) modalVisible = true;
+            if (key === 'Escape' && cfg.closesOnEscape) modalVisible = false;
+          },
+          waitAnimationFrame: async () => {
+            rafCount += 1;
+            if (modalVisible) {
+              postOpenRafCount += 1;
+            }
+            if (cfg.throwOnRafIndex !== undefined && rafCount === cfg.throwOnRafIndex) {
+              throw new Error('synthetic mid-hydration raf boom');
+            }
+          },
+          evaluate: async <T>(expr: string): Promise<T> => {
+            if (expr.includes('activeElement')) {
+              blurCount += 1;
+              return undefined as T;
+            }
+            if (expr.includes('.nc-codex-card')) {
+              return currentCardCount() as T;
+            }
+            if (expr.includes('readUiLayoutOverflows')) {
+              cardCountAtLayoutRead = currentCardCount();
+              return (cfg.overflows ?? []) as T;
+            }
+            if (expr.includes('.nc-codex-modal')) {
+              return modalVisible as T;
+            }
+            return undefined as T;
+          },
+        } as unknown as CdpPage;
+        return {
+          page,
+          getKeys: () => keys,
+          getRafCount: () => rafCount,
+          getBlurCount: () => blurCount,
+          getCardCountAtLayoutRead: () => cardCountAtLayoutRead,
+          isModalVisible: () => modalVisible,
+        };
+      };
+
+      // (1a) Happy path: opens with KeyC, settles full R69-B9C progressive 24 -> 96 card hydration
+      //      until mounted card count stabilizes across 2 consecutive rAFs (closing [R66-2]),
+      //      reads post-hydration layout, captures 'basecamp-codex', closes with Escape and blurs cleanly.
+      const progressive96 = makeMockCodexShotPage({
+        opensOnKeyC: true,
+        closesOnEscape: true,
+        // Simulates live R69-B9C 96-species cold open: 24 immediate + 10/rAF up to 96 + veil flush
+        cardCountByHydrateRaf: [24, 24, 30, 40, 50, 60, 70, 80, 90, 96, 96, 96],
+      });
+      const capturedTags: string[] = [];
+      const happyRes = await runFake(
+        captureBaseCampCodexVisualShot(
+          progressive96.page,
+          'r59-happy',
+          async (tag) => {
+            capturedTags.push(tag);
+          },
+          { timeoutMs: 200 },
+        ),
+      );
+      expect(happyRes).toEqual({ captured: true, samples: [], errors: [] });
+      expect(capturedTags).toEqual(['basecamp-codex']);
+      expect(progressive96.getCardCountAtLayoutRead()).toBe(96);
+      expect(progressive96.getKeys()).toEqual(['KeyC', 'Escape']);
+      expect(progressive96.getRafCount()).toBeGreaterThanOrEqual(12);
+      expect(progressive96.isModalVisible()).toBe(false);
+      expect(progressive96.getBlurCount()).toBeGreaterThanOrEqual(2);
+
+      // (1b) Post-hydration hard layout violation surfacing (e.g. codex_grid_overflow_cue_missing)
+      //      + hydrateFrames: 0 still waits >= 1 post-open veil rAF (never races queueGridScrollVeil)
+      const hardOverflowSample: UiLayoutOverflowSample = {
+        kind: 'codex_grid_overflow_cue_missing',
+        selector: '.nc-codex-grid-wrap .nc-codex-grid-scroll-cue',
+        axis: 'y',
+        scrollPx: 920,
+        clientPx: 420,
+        sampleText: 'class=false cue=false rect=false',
+      };
+      const ovMock = makeMockCodexShotPage({
+        opensOnKeyC: true,
+        closesOnEscape: true,
+        overflows: [hardOverflowSample],
+      });
+      const ovRes = await runFake(
+        captureBaseCampCodexVisualShot(ovMock.page, 'r59-ov', async () => {}, {
+          timeoutMs: 200,
+          hydrateFrames: 0,
+        }),
+      );
+      expect(ovRes.captured).toBe(true);
+      expect(ovRes.errors).toEqual([]);
+      expect(ovRes.samples).toEqual([hardOverflowSample]);
+      expect(isHardUiLayoutViolationKind(ovRes.samples[0]!.kind)).toBe(true);
+      expect(ovMock.getRafCount()).toBeGreaterThanOrEqual(4); // pre + post-KeyC + >=1 veil + close
+
+      // (1c) Open timeout fails closed without invoking captureShot
+      const stuckOpen = makeMockCodexShotPage({ opensOnKeyC: false, closesOnEscape: true });
+      let shotCalled = false;
+      const openTimeoutRes = await runFake(
+        captureBaseCampCodexVisualShot(
+          stuckOpen.page,
+          'r59-open-timeout',
+          async () => {
+            shotCalled = true;
+          },
+          { timeoutMs: 60 },
+        ),
+      );
+      expect(openTimeoutRes.captured).toBe(false);
+      expect(shotCalled).toBe(false);
+      expect(openTimeoutRes.errors.some((e) => e.includes('KeyC failed to open .nc-codex-modal'))).toBe(
+        true,
+      );
+
+      // (1d) Close timeout fails closed with explicit error
+      const stuckClose = makeMockCodexShotPage({ opensOnKeyC: true, closesOnEscape: false });
+      const closeTimeoutRes = await runFake(
+        captureBaseCampCodexVisualShot(stuckClose.page, 'r59-close-timeout', async () => {}, {
+          timeoutMs: 60,
+          hydrateFrames: 1,
+        }),
+      );
+      expect(closeTimeoutRes.captured).toBe(true);
+      expect(
+        closeTimeoutRes.errors.some((e) => e.includes('Escape failed to close .nc-codex-modal')),
+      ).toBe(true);
+
+      // (1e) Throwing captureShot (with invalid hydrateFrames: -5 falling back to safe >=10 default)
+      //      AND mid-hydration throw bypassing normal Escape path MUST both close modal & blur in finally ([R66-3])
+      const throwMock = makeMockCodexShotPage({ opensOnKeyC: true, closesOnEscape: true });
+      const throwRes = await runFake(
+        captureBaseCampCodexVisualShot(
+          throwMock.page,
+          'r59-throw',
+          async () => {
+            throw new Error('synthetic png write failed');
+          },
+          { timeoutMs: 200, hydrateFrames: -5 },
+        ),
+      );
+      expect(throwRes.captured).toBe(false);
+      expect(throwRes.errors.some((e) => e.includes('synthetic png write failed'))).toBe(true);
+      expect(throwMock.getRafCount()).toBeGreaterThanOrEqual(13); // 1 pre + 1 post-KeyC + 10 fallback + 1 close
+      expect(throwMock.isModalVisible()).toBe(false);
+      expect(throwMock.getKeys()).toContain('Escape');
+
+      // Mid-hydration throw on rAF #3 bypasses normal Escape path -> exercises `finally` recovery!
+      const midThrowMock = makeMockCodexShotPage({
+        opensOnKeyC: true,
+        closesOnEscape: true,
+        throwOnRafIndex: 3,
+      });
+      let midShotCalled = false;
+      const midThrowRes = await runFake(
+        captureBaseCampCodexVisualShot(
+          midThrowMock.page,
+          'r59-mid-throw',
+          async () => {
+            midShotCalled = true;
+          },
+          { timeoutMs: 200, hydrateFrames: 4 },
+        ),
+      );
+      expect(midThrowRes.captured).toBe(false);
+      expect(midShotCalled).toBe(false);
+      expect(midThrowRes.errors.some((e) => e.includes('synthetic mid-hydration raf boom'))).toBe(true);
+      expect(midThrowMock.isModalVisible()).toBe(false);
+      expect(midThrowMock.getKeys()).toEqual(['KeyC', 'Escape']);
+      expect(midThrowMock.getBlurCount()).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2. Core [R150-Play-1] (a1dde1e4) post-battle/flee immediate WASD/Arrow move feel parity
+    expect(
+      canFastFinishBattleOutroForExploreMove({
+        isPreview: false,
+        phase: 'explore',
+        isRepeat: false,
+        isBattleEntranceLocked: false,
+        isAnyModalOrPendingChoiceOpen: false,
+      }),
+    ).toBe(true);
+    expect(
+      canFastFinishBattleOutroForExploreMove({
+        isPreview: false,
+        phase: 'explore',
+        isRepeat: true,
+        isBattleEntranceLocked: false,
+        isAnyModalOrPendingChoiceOpen: false,
+      }),
+    ).toBe(false);
+    expect(
+      canFastFinishBattleOutroForExploreMove({
+        isPreview: false,
+        phase: 'explore',
+        isRepeat: false,
+        isBattleEntranceLocked: false,
+        isAnyModalOrPendingChoiceOpen: true,
+      }),
+    ).toBe(false);
+    expect(
+      canFastFinishBattleOutroForExploreMove({
+        isPreview: false,
+        phase: 'battle',
+        isRepeat: false,
+        isBattleEntranceLocked: false,
+        isAnyModalOrPendingChoiceOpen: false,
+      }),
+    ).toBe(false);
+    expect(
+      canBufferPostBattleExitMove({
+        isPreview: false,
+        phase: 'battle',
+        hasActiveBattle: true,
+        isRepeat: false,
+        isBattleEntranceLocked: false,
+        isAnyModalOrPendingChoiceOpen: false,
+        hasQueuedBattleExitAction: true,
+      }),
+    ).toBe(true);
+    expect(
+      canBufferPostBattleExitMove({
+        isPreview: false,
+        phase: 'battle',
+        hasActiveBattle: true,
+        isRepeat: false,
+        isBattleEntranceLocked: true,
+        isAnyModalOrPendingChoiceOpen: false,
+        hasQueuedBattleExitAction: true,
+      }),
+    ).toBe(false);
+    expect(hasActiveBattleOutroState(0.45, false)).toBe(true);
+    expect(hasActiveBattleOutroState(0, true)).toBe(true);
+    expect(hasActiveBattleOutroState(0, false)).toBe(false);
+    expect(hasActiveBattleOutroState(Number.NaN, false)).toBe(false);
+    for (const blocked of ['Space', 'Enter', 'KeyJ', 'KeyK', 'KeyP', 'KeyF', 'Tab', 'Digit1']) {
+      expect(isBattleOutroBlockedKey(blocked)).toBe(true);
+    }
+    for (const moveCode of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
+      expect(isBattleOutroBlockedKey(moveCode)).toBe(false);
+    }
+
+    // 3. @mon-ui R69-B9C (b0469872) Codex progressive 24-card open hydration & scroll-cue probe parity
+    const runCodexProbe = (cfg: {
+      readonly scrollHeight: number;
+      readonly clientHeight: number;
+      readonly hasMoreClass: boolean;
+      readonly cueHidden: boolean;
+    }): readonly UiLayoutOverflowSample[] => {
+      const cueEl = {
+        hidden: cfg.cueHidden,
+        textContent: '向下滚动查看更多夜兽',
+        closest: () => null,
+        getBoundingClientRect: () => ({ top: 616, bottom: 640, left: 100, right: 680, width: 580, height: 24 }),
+        _style: { display: cfg.cueHidden ? 'none' : 'flex', visibility: 'visible', opacity: '1' },
+      };
+      const gridEl = {
+        getBoundingClientRect: () => ({
+          top: 220,
+          bottom: 220 + cfg.scrollHeight,
+          left: 100,
+          right: 680,
+          width: 580,
+          height: cfg.scrollHeight,
+        }),
+      };
+      const paneEl = {
+        hidden: false,
+        clientHeight: cfg.clientHeight,
+        scrollHeight: cfg.scrollHeight,
+        scrollTop: 0,
+        firstElementChild: gridEl,
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          top: 220,
+          bottom: 220 + cfg.clientHeight,
+          left: 100,
+          right: 680,
+          width: 580,
+          height: cfg.clientHeight,
+        }),
+      };
+      const wrapEl = {
+        hidden: false,
+        classList: { contains: (c: string) => c === 'nc-codex-grid-wrap--has-more-below' && cfg.hasMoreClass },
+        closest: () => null,
+        querySelector: (sel: string) =>
+          sel === '.nc-codex-grid-pane' ? paneEl : sel === '.nc-codex-grid-scroll-cue' ? cueEl : null,
+        getBoundingClientRect: () => ({
+          top: 220,
+          bottom: 220 + cfg.clientHeight,
+          left: 100,
+          right: 680,
+          width: 580,
+          height: cfg.clientHeight,
+        }),
+        _style: { display: 'block', visibility: 'visible', opacity: '1' },
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => (sel === '.nc-codex-grid-wrap' ? wrapEl : null),
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: (el: { _style?: Record<string, string> }) => el._style ?? {},
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (
+        win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[] }
+      ).readUiLayoutOverflows();
+    };
+    // 24 immediate cards (~915px) inside 420px pane with active R69-B9C --has-more-below & cue -> 0 violations
+    expect(
+      runCodexProbe({ scrollHeight: 915, clientHeight: 420, hasMoreClass: true, cueHidden: false }),
+    ).toEqual([]);
+    // Short 4-card list (no scroll) -> 0 false positives even with --has-more-below off & cue hidden
+    expect(
+      runCodexProbe({ scrollHeight: 420, clientHeight: 420, hasMoreClass: false, cueHidden: true }),
+    ).toEqual([]);
+    // Overflowing hydrated grid with missing --has-more-below / hidden cue -> MUST fail hard!
+    expect(
+      runCodexProbe({ scrollHeight: 915, clientHeight: 420, hasMoreClass: false, cueHidden: true }).some(
+        (s) => s.kind === 'codex_grid_overflow_cue_missing',
+      ),
+    ).toBe(true);
+
+    // 4. [R66-4][P2] auditPlaytestDocSyntax Rule 6 MUST catch mixed-trigger untagged runs & `ms LT` / `LT=0`
+    expect(
+      auditPlaytestDocSyntax(
+        '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON max=33.4ms, 截屏采拍 VIS_EXIT=0\n',
+        [],
+      ).some((e) => /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e)),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax('- 捕获 `51–83ms` LT，`shots=ON` 独立录得 `6/9` 轮\n', []).some((e) =>
+        /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax('- `shots=ON` `LT=0`\n', []).some((e) =>
+        /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        '- 捕获 `51–83ms` LT，独立口径 `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` `shots=ON` 独立录得 `6/9` 轮\n',
+        [],
+      ),
+    ).toEqual([]);
+
+    // 5. [R66-1] docs/PLAYTEST.md synced through Batch 12M (e0055645), Batch 12N (42d53061) & Batch 12O (01611a43)
+    const r59PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r59PlaytestMd).toContain('e0055645');
+    expect(r59PlaytestMd).toContain('42d53061');
+    expect(r59PlaytestMd).toContain('01611a43');
+    expect(r59PlaytestMd).toContain('c592df91');
+    const r59TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r59PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r59TestFileCount).toBeGreaterThanOrEqual(834);
+    expect(r59PlaytestMd).toContain('#48');
+    expect(r59PlaytestMd).toContain('Visual QA Inspector R112');
+    const diskShotsR59 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r59PlaytestMd, diskShotsR59, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
