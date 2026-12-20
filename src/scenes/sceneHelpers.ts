@@ -427,7 +427,7 @@ const WUXING_COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = {
   earth: 'wood',
 };
 
-function getWuXingCounterLabelForDefender(element: ElementId): string {
+function getWuXingCounterLabelForDefender(element: ElementId | undefined): string {
   const counterEl: ElementId =
     typeof element === 'string' &&
     Object.prototype.hasOwnProperty.call(WUXING_COUNTER_BY_DEFENDER, element)
@@ -492,6 +492,7 @@ function getWuXingAdvantageTarget(element: unknown): ElementId | undefined {
 export function findCounteringLivingEnemyElement(
   battle: BattleState | null,
   defenderElement: ElementId,
+  coachCache?: CoachReadCache,
 ): ElementId | null {
   if (!battle || getWuXingAdvantageTarget(defenderElement) === undefined) {
     return null;
@@ -501,7 +502,11 @@ export function findCounteringLivingEnemyElement(
     if (!foe || !Number.isFinite(foe.hp) || foe.hp <= 0) {
       continue;
     }
-    const rawFoeEl = foe.element;
+    const rawFoeEl =
+      coachCache !== undefined ? coachCache.getUnitElement(foe) : readSafeUnitElement(foe);
+    if (rawFoeEl === undefined) {
+      continue;
+    }
     const foeTarget = getWuXingAdvantageTarget(rawFoeEl);
     if (foeTarget !== undefined && foeTarget === defenderElement) {
       return rawFoeEl;
@@ -669,7 +674,7 @@ function readUnitBoundedSkillIds(unit: CreatureInstance): readonly string[] | nu
   try {
     rawSkillIds = unit.skillIds;
   } catch {
-    return null;
+    return [];
   }
   return readBoundedOwnSkillIds(rawSkillIds);
 }
@@ -748,6 +753,9 @@ function createCoachReadCache(
   let activeClanSnap: CreatureInstance['clan'] | undefined;
   let activeElementLoaded = false;
   let activeElementSnap: ElementId | undefined;
+  let secondElementLoaded = false;
+  let secondElementUnit: CreatureInstance | undefined;
+  let secondElementSnap: ElementId | undefined;
   let activeSkillIdsLoaded = false;
   let activeSkillIdsSnap: readonly string[] | null = null;
   let relicIdsSnap: readonly string[] | undefined;
@@ -780,6 +788,16 @@ function createCoachReadCache(
         activeElementSnap = readSafeUnitElement(unit);
       }
       return activeElementSnap;
+    }
+    if (secondElementLoaded) {
+      if (unit === secondElementUnit) {
+        return secondElementSnap;
+      }
+    } else {
+      secondElementLoaded = true;
+      secondElementUnit = unit;
+      secondElementSnap = readSafeUnitElement(unit);
+      return secondElementSnap;
     }
     if (otherElementCache === null) {
       otherElementCache = new Map<CreatureInstance, ElementId | undefined>();
@@ -1714,7 +1732,9 @@ function findWeaknessBenchAllyInternal(
     const displayName = resolveUnitDisplayName(member, memberView, content);
     const memberEl = effectiveCache.getUnitElement(member);
     const counteredByEnemyElement =
-      memberEl !== undefined ? findCounteringLivingEnemyElement(state.battle, memberEl) : null;
+      memberEl !== undefined
+        ? findCounteringLivingEnemyElement(state.battle, memberEl, effectiveCache)
+        : null;
     const candidate: WeaknessBenchAllyRiskHint = {
       slotNumber: idx + 1,
       name: displayName,
@@ -2047,7 +2067,9 @@ function findStripShieldBenchAllyWithRisk(
     const displayName = resolveUnitDisplayName(member, memberView, content);
     const memberEl = effectiveCache.getUnitElement(member);
     const counteredByEnemyElement =
-      memberEl !== undefined ? findCounteringLivingEnemyElement(state.battle, memberEl) : null;
+      memberEl !== undefined
+        ? findCounteringLivingEnemyElement(state.battle, memberEl, effectiveCache)
+        : null;
     const needsBackLock = directSkill === undefined && backLockSkill !== undefined;
     const candidate: StripShieldBenchAllyRiskHint = {
       slotNumber: idx + 1,
@@ -2843,7 +2865,8 @@ export function resolveBossBattleTacticalHint(
       }
       const memberEl = coachCache.getUnitElement(m);
       return (
-        memberEl === undefined || findCounteringLivingEnemyElement(state.battle, memberEl) === null
+        memberEl === undefined ||
+        findCounteringLivingEnemyElement(state.battle, memberEl, coachCache) === null
       );
     });
     const firstLivingBenchIdx = members.findIndex(
@@ -3089,7 +3112,8 @@ export function resolveBossBattleTacticalHint(
       }
       return def.effect === 'damage' && def.power > 0;
     };
-    const counterElemLabel = getWuXingCounterLabelForDefender(boss.element);
+    const safeBossElement = coachCache.getUnitElement(boss);
+    const counterElemLabel = getWuXingCounterLabelForDefender(safeBossElement);
     const pierceWarn = bossCharge.pierceShield ? '（无视护盾，叠盾无效）' : '';
     const bossWeakness = readStatusStacks(boss, 'weakness');
     const requiredWeakness =
@@ -3192,7 +3216,11 @@ export function resolveBossBattleTacticalHint(
         : [];
       const activeElementCountersBoss = (): boolean => {
         const el = getActiveMemberElement();
-        return el !== undefined && getWuXingAdvantageTarget(el) === boss.element;
+        return (
+          safeBossElement !== undefined &&
+          el !== undefined &&
+          getWuXingAdvantageTarget(el) === safeBossElement
+        );
       };
       const isCounterSlot = (
         slot: (typeof activeSlots)[number],
@@ -3208,7 +3236,11 @@ export function resolveBossBattleTacticalHint(
           }
           const rawDefEl: unknown = def.element;
           const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
-          return effEl !== undefined && getWuXingAdvantageTarget(effEl) === boss.element;
+          return (
+            safeBossElement !== undefined &&
+            effEl !== undefined &&
+            getWuXingAdvantageTarget(effEl) === safeBossElement
+          );
         }
         const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
@@ -3373,7 +3405,11 @@ export function resolveBossBattleTacticalHint(
         : [];
       const activeElementCountersBossShield = (): boolean => {
         const el = getActiveMemberElement();
-        return el !== undefined && getWuXingAdvantageTarget(el) === boss.element;
+        return (
+          safeBossElement !== undefined &&
+          el !== undefined &&
+          getWuXingAdvantageTarget(el) === safeBossElement
+        );
       };
       const isCounterShieldSlot = (
         slot: (typeof activeSlots)[number],
@@ -3389,7 +3425,11 @@ export function resolveBossBattleTacticalHint(
           }
           const rawDefEl: unknown = def.element;
           const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
-          return effEl !== undefined && getWuXingAdvantageTarget(effEl) === boss.element;
+          return (
+            safeBossElement !== undefined &&
+            effEl !== undefined &&
+            getWuXingAdvantageTarget(effEl) === safeBossElement
+          );
         }
         const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
@@ -3946,7 +3986,11 @@ export function resolveBossBattleTacticalHint(
             const effEl = isValidElementId(rawDefEl)
               ? rawDefEl
               : coachCache.getUnitElement(member);
-            if (effEl === undefined || getWuXingAdvantageTarget(effEl) !== boss.element) {
+            if (
+              safeBossElement === undefined ||
+              effEl === undefined ||
+              getWuXingAdvantageTarget(effEl) !== safeBossElement
+            ) {
               continue;
             }
             const isDirectBossHit =
@@ -4868,12 +4912,11 @@ export function resolveBossBattleTacticalHint(
     bossUid === boss.uid &&
     bossPhase >= 2
   ) {
-    const rawBossElement: unknown = boss.element;
+    const bossElement = coachCache.getUnitElement(boss);
     if (
-      isValidElementId(rawBossElement) &&
-      hasBossElementShiftedInPhase(rawBossElement, bossSpecies, bossState.archetypeId, bossPhase)
+      bossElement !== undefined &&
+      hasBossElementShiftedInPhase(bossElement, bossSpecies, bossState.archetypeId, bossPhase)
     ) {
-      const bossElement: ElementId = rawBossElement;
       const activeElement = getActiveMemberElement();
       const rawBindingChancePct: unknown = bindingView?.chancePct;
       const safeBindingChancePct =

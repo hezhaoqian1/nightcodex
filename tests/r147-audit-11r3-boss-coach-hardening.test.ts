@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import {
+  findCounteringLivingEnemyElement,
   resolveBossBattleTacticalHint,
   resolveExploreOnboardingHint,
   unitHasWeaknessSkill,
@@ -587,8 +588,8 @@ describe('R147 [AUD-11R-3] Boss & onboarding coach hardening (single-read relic.
         false,
       );
     }).not.toThrow();
-    expect(activeClanReads).toBeLessThanOrEqual(1);
-    expect(activeElementReads).toBeLessThanOrEqual(1);
+    expect(activeClanReads).toBe(1);
+    expect(activeElementReads).toBe(1);
     const resolvedBossActiveHint = bossActiveHint as ReturnType<
       typeof resolveBossBattleTacticalHint
     >;
@@ -787,8 +788,8 @@ describe('R147 [AUD-11R-3] Boss & onboarding coach hardening (single-read relic.
     expect(() => {
       nbHint = resolveExploreOnboardingHint(nbState, nbVm, 0, false, TEST_PACK);
     }).not.toThrow();
-    expect(nbClanReads).toBeLessThanOrEqual(1);
-    expect(nbElementReads).toBeLessThanOrEqual(1);
+    expect(nbClanReads).toBe(1);
+    expect(nbElementReads).toBe(1);
     const resolvedNbHint = nbHint as ReturnType<typeof resolveExploreOnboardingHint>;
     expect(resolvedNbHint?.text).toContain('首按 [Tab] 锁前排');
   });
@@ -923,5 +924,234 @@ describe('R147 [AUD-11R-3] Boss & onboarding coach hardening (single-read relic.
     }).not.toThrow();
     const resolvedThrowingHint = throwingHint as ReturnType<typeof resolveExploreOnboardingHint>;
     expect(resolvedThrowingHint?.text).toContain('越排直击后排');
+  });
+
+  it('[F1] reads charging/shifted boss.element at most once via coachCache and never throws on hostile boss/foe element getters', () => {
+    const waterCounterSkill: SkillDef = {
+      id: 'r147_f1_water_counter',
+      name: '清澜克焰',
+      description: '水行单体克制打击',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 16,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 16 }],
+    };
+    const packF1: ContentPack = {
+      ...TEST_PACK,
+      skills: [...TEST_PACK.skills, waterCounterSkill],
+    };
+    const leadNonCounter = makeUnit(baseBattle.party.members[0]!, {
+      uid: 'r147_f1_lead',
+      element: 'metal',
+      row: 'front',
+      hp: 120,
+      maxHp: 120,
+      skillIds: [NEUTRAL_FRONT_STRIKE.id],
+    });
+    const benchWater = makeUnit(baseBattle.party.members[1]!, {
+      uid: 'r147_f1_bench_water',
+      element: 'water',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      skillIds: [waterCounterSkill.id],
+    });
+    const chargeState = {
+      ultimateId: 'kiln_inferno',
+      element: 'fire' as const,
+      targetRow: 'all' as const,
+      basePower: 40,
+      pierceShield: false,
+      remainingTurns: 1,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'shield_break'] as const,
+      backlashDamageBp: 1200,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+    };
+
+    // 1. Charging boss with boss.element returning 'fire' on read #1 and THROWING on read #2+
+    const warmCharging = buildBossOffTargetState({
+      lead: leadNonCounter,
+      bench: [benchWater],
+      bossShield: 25,
+      bossShieldBroken: false,
+      bossElement: 'fire',
+    });
+    const chargingStateBase: RunState = {
+      ...warmCharging.state,
+      battle: {
+        ...warmCharging.state.battle!,
+        bossState: {
+          ...warmCharging.state.battle!.bossState!,
+          charge: chargeState,
+        },
+      },
+    };
+    const chargingVm = projectRunStateToViewModel(chargingStateBase, {
+      content: packF1,
+      selectedTargetIndex: 1,
+    });
+    let bossElementReads = 0;
+    const bossOrig = chargingStateBase.battle!.enemies[1]!;
+    const bossFlipSpy: CreatureInstance = { ...bossOrig };
+    Object.defineProperty(bossFlipSpy, 'element', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        bossElementReads += 1;
+        if (bossElementReads === 1) {
+          return 'fire';
+        }
+        throw new Error('boss-element-read-twice');
+      },
+    });
+    const chargingFlipState: RunState = {
+      ...chargingStateBase,
+      battle: {
+        ...chargingStateBase.battle!,
+        enemies: [chargingStateBase.battle!.enemies[0]!, bossFlipSpy],
+      },
+    };
+    let chargingHint: ReturnType<typeof resolveBossBattleTacticalHint> = null;
+    expect(() => {
+      chargingHint = resolveBossBattleTacticalHint(chargingFlipState, chargingVm, packF1, false);
+    }).not.toThrow();
+    expect(bossElementReads).toBe(1);
+    expect((chargingHint as ReturnType<typeof resolveBossBattleTacticalHint>)?.stepTag).toBe(
+      '蓄力打断',
+    );
+
+    // 2. Always-throwing boss.element in Priority 0.5 (charging), Priority 1 (bench strip risk), and Priority 5 (Phase 2 shift)
+    const makeAlwaysThrowingBoss = (base: CreatureInstance): CreatureInstance => {
+      const spy: CreatureInstance = { ...base };
+      Object.defineProperty(spy, 'element', {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          throw new Error('hostile-boss-element');
+        },
+      });
+      return spy;
+    };
+    const chargingThrowState: RunState = {
+      ...chargingStateBase,
+      battle: {
+        ...chargingStateBase.battle!,
+        enemies: [chargingStateBase.battle!.enemies[0]!, makeAlwaysThrowingBoss(bossOrig)],
+      },
+    };
+    expect(() => {
+      resolveBossBattleTacticalHint(chargingThrowState, chargingVm, packF1, false);
+    }).not.toThrow();
+
+    const p1Warm = buildBossOffTargetState({
+      lead: leadNonCounter,
+      bench: [
+        makeUnit(baseBattle.party.members[1]!, {
+          uid: 'r147_f1_bench_strip',
+          element: 'earth',
+          row: 'back',
+          hp: 120,
+          maxHp: 120,
+          skillIds: [BENCH_STRIP_SHIELD_SKILL.id],
+        }),
+      ],
+      bossShield: 40,
+      bossShieldBroken: false,
+      bossElement: 'wood',
+    });
+    const p1ThrowState: RunState = {
+      ...p1Warm.state,
+      battle: {
+        ...p1Warm.state.battle!,
+        enemies: [
+          p1Warm.state.battle!.enemies[0]!,
+          makeAlwaysThrowingBoss(p1Warm.state.battle!.enemies[1]!),
+        ],
+      },
+    };
+    expect(() => {
+      resolveBossBattleTacticalHint(p1ThrowState, p1Warm.vm, packF1, false);
+    }).not.toThrow();
+
+    const p5Warm = buildBossOffTargetState({
+      lead: makeUnit(baseBattle.party.members[0]!, {
+        uid: 'r147_f1_p5_lead',
+        element: 'fire',
+        row: 'front',
+        hp: 120,
+        maxHp: 120,
+        skillIds: [NEUTRAL_FRONT_STRIKE.id],
+      }),
+      bench: [benchWater],
+      bossElement: 'water',
+      bossShield: 0,
+      bossShieldBroken: true,
+      maxPactAttempts: 0,
+    });
+    const p5ThrowState: RunState = {
+      ...p5Warm.state,
+      battle: {
+        ...p5Warm.state.battle!,
+        enemies: [
+          p5Warm.state.battle!.enemies[0]!,
+          makeAlwaysThrowingBoss(p5Warm.state.battle!.enemies[1]!),
+        ],
+      },
+    };
+    expect(() => {
+      resolveBossBattleTacticalHint(p5ThrowState, p5Warm.vm, packF1, false);
+    }).not.toThrow();
+
+    // 3. Direct findCounteringLivingEnemyElement with throwing enemy.element getter skips hostile foe and still detects valid countering foe
+    const hostileFoe = makeAlwaysThrowingBoss(
+      makeUnit(baseBattle.battle!.enemies[0]!, {
+        uid: 'r147_f1_hostile_foe',
+        element: 'water',
+        hp: 100,
+        maxHp: 100,
+      }),
+    );
+    const waterFoe = makeUnit(baseBattle.battle!.enemies[0]!, {
+      uid: 'r147_f1_water_foe',
+      element: 'water',
+      hp: 100,
+      maxHp: 100,
+    });
+    const battleWithHostileFoe: BattleState = {
+      ...baseBattle.battle!,
+      enemies: [hostileFoe, waterFoe],
+    };
+    let counteringEl: ReturnType<typeof findCounteringLivingEnemyElement> = null;
+    expect(() => {
+      counteringEl = findCounteringLivingEnemyElement(battleWithHostileFoe, 'fire');
+    }).not.toThrow();
+    expect(counteringEl).toBe('water');
+  });
+
+  it('[F2] fails closed (never falls back to DEFAULT_FALLBACK_SKILL_IDS) when unit.skillIds getter throws', () => {
+    const hostileUnit: CreatureInstance = {
+      ...makeUnit(baseBattle.party.members[0]!, {
+        uid: 'r147_f2_throwing_skill_ids',
+        hp: 100,
+        maxHp: 100,
+      }),
+    };
+    Object.defineProperty(hostileUnit, 'skillIds', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        throw new Error('hostile-unit-skillIds-getter');
+      },
+    });
+    let hasWeak = true;
+    expect(() => {
+      hasWeak = unitHasWeaknessSkill(hostileUnit, TEST_PACK);
+    }).not.toThrow();
+    expect(hasWeak).toBe(false);
   });
 });
