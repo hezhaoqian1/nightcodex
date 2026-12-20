@@ -8226,7 +8226,18 @@ describe('CodexDataset static validation', () => {
         const bGain = b.chargeGain ?? 0;
         if (aGain < bGain) continue;
         const sumKind = (sk: typeof a, kind: string): number =>
-          sk.effects.filter((e) => e.kind === kind).reduce((acc, e) => acc + (e.power ?? Math.abs(e.hostilityDelta ?? 0)), 0);
+          sk.effects
+            .filter((e) => e.kind === kind)
+            .reduce(
+              (acc, e) =>
+                acc +
+                (kind === 'gain_charge'
+                  ? (e.chargeGain ?? 0)
+                  : kind === 'calm_hostility'
+                    ? -(e.hostilityDelta ?? 0)
+                    : (e.power ?? 0)),
+              0,
+            );
         const statusesOf = (sk: typeof a): Map<string, number> => {
           const m = new Map<string, number>();
           for (const e of sk.effects) {

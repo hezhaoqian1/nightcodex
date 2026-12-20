@@ -1845,5 +1845,5 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=2000` 样本外 `50001`（**`4297318b4f62fe13`**）：F1–3 **`30.6%`** / 通关 **`19.6%`**；
    - `sim.ts N=4000` 样本内 `10001`（**`2fb294252262b97f`**）：F1–3 **`30.3%`** / 通关 **`19.5%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`**；
    - `sim.ts N=4000` 样本外 `50001`（**`9441e488184e4f58`**）：F1–3 **`30.5%`** / 通关 **`19.8%`** / **`0` `corrode_mire`/`corrode_ruin`、`0` `[weak_relic]`**；
-   - `sim.ts N=8000` 大样本 `10001`（**`446e21643557c0ca`**）：F1–3 **`29.6%`** / 通关 **`19.8%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 5 条 `[weak_species]`：`echo_eave` / `ember_candle` / `seal_slip` / `ember_chain` / `seal_wax`）；
+   - `sim.ts N=8000` 大样本 `10001`（**`446e21643557c0ca`**）：F1–3 **`29.6%`** / 通关 **`19.8%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 8B 告警**（仅 5 条 `[weak_species]`：`echo_eave` / `ember_candle` / `seal_slip` / `ember_chain` / Batch 7A `seal_wax`）；
    - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`b2b01cc65b660524`**）：F1–3 **`14.8%`** / 通关 **`41.2%`**。
