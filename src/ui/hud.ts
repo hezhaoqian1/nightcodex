@@ -167,7 +167,9 @@ const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
 ]);
 
 let minimapWalkableGridScratch = new Uint8Array(0);
-const minimapMarkedCellsScratch: MinimapCellView[] = [];
+// Flat 0-alloc Pass 1 -> Pass 2 marker snapshots: stride 3 [cx, cy, flags(bit0=visible, bit1=chasing)] + parallel marker string list
+const minimapMarkedCellsScratch: number[] = [];
+const minimapMarkedMarkerScratch: MinimapCellView['marker'][] = [];
 const minimapHearthsHashScratch: number[] = [];
 const minimapHearthsRenderScratch: number[] = [];
 const minimapBraziersHashScratch: number[] = [];
@@ -504,6 +506,14 @@ const MAX_HUD_BONUS_DETAILS = 32;
 const MAX_HUD_BATTLE_LOG_EVENTS = 256;
 const MAX_HUD_UNIT_STATUSES = 32;
 const MAX_HUD_UNIT_AFFIXES = 16;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 
 function safeBoundedLength(arr: readonly unknown[], cap: number): number {
   try {
@@ -1886,6 +1896,9 @@ function collectMinimapHearthSnapshots(
     let stateCode = 0;
     let coordsValid = false;
     try {
+      if (!Object.prototype.hasOwnProperty.call(rawHearths, i)) {
+        continue;
+      }
       const item = rawHearths![i];
       if (item == null || typeof item !== 'object') {
         continue;
@@ -1911,17 +1924,13 @@ function collectMinimapHearthSnapshots(
       } else if (rawState === 'embers') {
         stateCode = MINIMAP_HEARTH_STATE_EMBERS;
       } else if (rawState === 'kindled') {
+        const rawTurns: unknown = item.turnsRemaining;
         let turnsOk = false;
-        try {
-          const rawTurns: unknown = item.turnsRemaining;
-          if (rawTurns === undefined) {
-            turnsOk = true;
-          } else if (typeof rawTurns === 'number' && Number.isFinite(rawTurns)) {
-            const floored = Math.floor(rawTurns);
-            turnsOk = floored > 0 && Number.isSafeInteger(floored);
-          }
-        } catch {
-          turnsOk = false;
+        if (rawTurns === undefined) {
+          turnsOk = true;
+        } else if (typeof rawTurns === 'number' && Number.isFinite(rawTurns)) {
+          const floored = Math.floor(rawTurns);
+          turnsOk = floored > 0 && Number.isSafeInteger(floored);
         }
         stateCode = turnsOk ? MINIMAP_HEARTH_STATE_KINDLED : MINIMAP_HEARTH_STATE_EMBERS;
       }
@@ -1931,8 +1940,8 @@ function collectMinimapHearthSnapshots(
     if (!coordsValid) {
       continue;
     }
-    const hx = rawX as number;
-    const hy = rawY as number;
+    const hx = (rawX as number) + 0;
+    const hy = (rawY as number) + 0;
     let existingIdx = -1;
     for (let j = 0; j < out.length; j += MINIMAP_HEARTH_STRIDE) {
       if (out[j] === hx && out[j + 1] === hy) {
@@ -2088,6 +2097,9 @@ function collectMinimapBrazierSnapshots(
     let stateCode = 0;
     let coordsValid = false;
     try {
+      if (!Object.prototype.hasOwnProperty.call(rawBraziers, i)) {
+        continue;
+      }
       const item = rawBraziers![i];
       if (item == null || typeof item !== 'object') {
         continue;
@@ -2200,22 +2212,28 @@ function drawSteleBrazierMinimapMarker(
       ctx.arc(cx, cy + r * 0.06, Math.max(1.2, r * 0.36), 0, Math.PI * 2);
       ctx.fill();
     } else if (stateCode === MINIMAP_BRAZIER_STATE_SPENT) {
-      // Spent stele brazier: #0B0F1A backing + #68C3B7 allyTeal ring (1.5px) + #C4D0E8 center ash pip
+      // R69-B9B (16781 R140 Top #3): Spent stele brazier stays in the square stone brazier family:
+      // #0B0F1A backing disc + hollow #A8B8D4 muted-slate stone square frame (1.5px) + #E2A44F warm ash-ember center square pip
+      // (zero #68C3B7 circular ring collision with Sanctuary 憩息, distinct from unlit empty square, lit flame diamond & 1F octagonal/circular hearths)
       ctx.fillStyle = PALETTE.bgAbyss;
       ctx.beginPath();
       ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = PALETTE.allyTeal;
+      const h = r * 0.82;
+      ctx.strokeStyle = '#A8B8D4';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2);
+      ctx.moveTo(cx - h, cy - h);
+      ctx.lineTo(cx + h, cy - h);
+      ctx.lineTo(cx + h, cy + h);
+      ctx.lineTo(cx - h, cy + h);
+      ctx.closePath();
       ctx.stroke();
 
-      ctx.fillStyle = MINIMAP_BRAZIER_UNLIT_STONE;
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(1.2, r * 0.38), 0, Math.PI * 2);
-      ctx.fill();
+      const p = Math.max(1.0, r * 0.34);
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fillRect(cx - p, cy - p, p * 2, p * 2);
     } else {
       // Unlit stele brazier: #0B0F1A backing disc + hollow #C4D0E8 cool stone square frame (1.5px, empty center)
       ctx.fillStyle = PALETTE.bgAbyss;
@@ -2401,6 +2419,7 @@ function renderMinimap(
 
   // Pass 1: Index floor/wall/lantern/walkable state & collect markers in 1 scan, then batch terrain fills
   minimapMarkedCellsScratch.length = 0;
+  minimapMarkedMarkerScratch.length = 0;
   try {
     let presentFillMask = 0;
     let hasAnyLantern = false;
@@ -2415,27 +2434,59 @@ function renderMinimap(
     let minWalkableCol = cols;
     let maxWalkableCol = -1;
 
-    const cells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
-    for (let i = 0, len = cells.length; i < len; i += 1) {
-      const cell = cells[i];
-      if (cell == null || typeof cell !== 'object') {
-        continue;
-      }
-      const cx = cell.x;
-      const cy = cell.y;
-      if (
-        !Number.isInteger(cx) ||
-        !Number.isInteger(cy) ||
-        cx < 0 ||
-        cx >= cols ||
-        cy < 0 ||
-        cy >= rows
-      ) {
+    let rawCells: unknown;
+    try {
+      rawCells = dungeon.cells;
+    } catch {
+      rawCells = null;
+    }
+    const cells = safeIsArray(rawCells)
+      ? (rawCells as readonly DungeonView['cells'][number][])
+      : null;
+    const cellLimit = cells !== null ? safeBoundedLength(cells, MAX_MINIMAP_CELLS) : 0;
+    for (let i = 0; i < cellLimit; i += 1) {
+      let cell: DungeonView['cells'][number] | null | undefined;
+      let cx: number;
+      let cy: number;
+      let cellFog: unknown;
+      let cellMarker: unknown;
+      let cellWalkable: boolean;
+      let cellHasLantern: boolean;
+      let cellChasing: boolean;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(cells!, i)) {
+          continue;
+        }
+        cell = cells![i];
+        if (cell == null || typeof cell !== 'object') {
+          continue;
+        }
+        const rawCx = cell.x;
+        const rawCy = cell.y;
+        if (
+          typeof rawCx !== 'number' ||
+          typeof rawCy !== 'number' ||
+          !Number.isInteger(rawCx) ||
+          !Number.isInteger(rawCy) ||
+          rawCx < 0 ||
+          rawCx >= cols ||
+          rawCy < 0 ||
+          rawCy >= rows
+        ) {
+          continue;
+        }
+        cx = rawCx;
+        cy = rawCy;
+        cellFog = cell.fog;
+        cellMarker = cell.marker;
+        cellWalkable = Boolean(cell.walkable);
+        cellHasLantern = Boolean(cell.hasLantern);
+        cellChasing = cell.chasing === true;
+      } catch {
         continue;
       }
       const idx = cy * cols + cx;
 
-      const cellFog = cell.fog;
       if (cellFog !== 'visible' && cellFog !== 'explored') {
         // Hidden/unknown cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
         cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
@@ -2445,11 +2496,16 @@ function renderMinimap(
       if (cy < minPaintedRow) minPaintedRow = cy;
       if (cy > maxPaintedRow) maxPaintedRow = cy;
 
-      if (cell.marker !== undefined && cell.marker !== 'none') {
-        minimapMarkedCellsScratch.push(cell);
+      if (typeof cellMarker === 'string' && cellMarker !== 'none') {
+        minimapMarkedCellsScratch.push(
+          cx,
+          cy,
+          (cellFog === 'visible' ? 1 : 0) | (cellChasing ? 2 : 0),
+        );
+        minimapMarkedMarkerScratch.push(cellMarker as MinimapCellView['marker']);
       }
 
-      if (!cell.walkable) {
+      if (!cellWalkable) {
         const fillKind =
           cellFog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
         cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
@@ -2466,7 +2522,7 @@ function renderMinimap(
         hasVisibleWalkable = true;
         let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
         presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
-        if (cell.hasLantern) {
+        if (cellHasLantern) {
           packed |= MINIMAP_LANTERN_BIT;
           hasAnyLantern = true;
           if (cy < minLanternRow) minLanternRow = cy;
@@ -2629,17 +2685,24 @@ function renderMinimap(
     }
 
     const markerBackingFill = withAlpha(mm.bg, 0.88);
-    // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
-    for (let i = 0; i < minimapMarkedCellsScratch.length; i += 1) {
-      const cell = minimapMarkedCellsScratch[i]!;
-      const px = offsetX + cell.x * cellSize;
-      const py = offsetY + cell.y * cellSize;
+    // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims (0 untrusted cell re-reads)
+    const markedCount = minimapMarkedMarkerScratch.length;
+    for (let i = 0; i < markedCount; i += 1) {
+      const base = i * 3;
+      const cellX = minimapMarkedCellsScratch[base]!;
+      const cellY = minimapMarkedCellsScratch[base + 1]!;
+      const flags = minimapMarkedCellsScratch[base + 2]!;
+      const isVisible = (flags & 1) !== 0;
+      const isChasing = (flags & 2) !== 0;
+      const marker = minimapMarkedMarkerScratch[i]!;
+      const px = offsetX + cellX * cellSize;
+      const py = offsetY + cellY * cellSize;
       const cx = px + cellSize / 2;
       const cy = py + cellSize / 2;
       const markerSize = Math.min(Math.max(9, cellSize * 1.6), 14);
       ctx.save();
       try {
-        if (cell.chasing === true && cell.fog === 'visible') {
+        if (isChasing && isVisible) {
           ctx.fillStyle = MINIMAP_CHASING_HALO_FILL;
           ctx.beginPath();
           ctx.arc(cx, cy, Math.max(4.5, markerSize * 0.68), 0, Math.PI * 2);
@@ -2650,13 +2713,13 @@ function renderMinimap(
           ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
           ctx.stroke();
         }
-        if (MINIMAP_BACKING_DISC_MARKERS.has(cell.marker)) {
+        if (MINIMAP_BACKING_DISC_MARKERS.has(marker)) {
           ctx.fillStyle = markerBackingFill;
           ctx.beginPath();
           ctx.arc(cx, cy, markerSize * 0.54, 0, Math.PI * 2);
           ctx.fill();
         }
-        if (cell.fog === 'explored' && cell.marker === 'encounter') {
+        if (!isVisible && marker === 'encounter') {
           ctx.globalAlpha = 0.86;
           const rimR = markerSize * 0.48;
           ctx.strokeStyle = PALETTE.inkDeep;
@@ -2669,14 +2732,14 @@ function renderMinimap(
           ctx.closePath();
           ctx.stroke();
         }
-        if ((cell.marker as string) === 'vault') {
+        if ((marker as string) === 'vault') {
           drawVaultMarker(ctx, cx, cy, markerSize);
-        } else if ((cell.marker as string) === 'elite_trial') {
+        } else if ((marker as string) === 'elite_trial') {
           drawRoomMarker(ctx, 'elite', cx, cy, markerSize);
-        } else if ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room') {
+        } else if ((marker as string) === 'secret' || (marker as string) === 'secret_room') {
           drawRoomMarker(ctx, 'secret', cx, cy, markerSize);
         } else {
-          drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
+          drawRoomMarker(ctx, marker, cx, cy, markerSize);
         }
       } finally {
         ctx.restore();
@@ -2754,6 +2817,7 @@ function renderMinimap(
     }
   } finally {
     minimapMarkedCellsScratch.length = 0;
+    minimapMarkedMarkerScratch.length = 0;
     minimapHearthsRenderScratch.length = 0;
     minimapBraziersRenderScratch.length = 0;
   }
@@ -4716,7 +4780,7 @@ function scanMinimapCellsInto(
   let legendFlags = 0;
   const hearthLen = hearthScratch !== undefined ? hearthScratch.length : 0;
   const brazierLen = brazierScratch !== undefined ? brazierScratch.length : 0;
-  if (!Array.isArray(cells)) {
+  if (!safeIsArray(cells)) {
     out.hash = h >>> 0;
     out.hearthsHash = 0x811c9dc5;
     out.braziersHash = 0x811c9dc5;
@@ -4741,37 +4805,62 @@ function scanMinimapCellsInto(
   // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
   // packs both coordinates losslessly into one 32-bit FNV-1a mix.
   const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
-  for (let i = 0, len = cells.length; i < len; i += 1) {
-    const c = cells[i];
-    if (
-      c == null ||
-      typeof c !== 'object' ||
-      !Number.isInteger(c.x) ||
-      !Number.isInteger(c.y) ||
-      c.x < 0 ||
-      c.y < 0 ||
-      (hasCols && c.x >= cols) ||
-      (hasRows && c.y >= rows)
-    ) {
+  const cellLimit = safeBoundedLength(cells, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < cellLimit; i += 1) {
+    let cx: number;
+    let cy: number;
+    let fog: unknown;
+    let walkable: boolean;
+    let marker: string | undefined;
+    let hasLantern: boolean;
+    let chasing: boolean;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+        continue;
+      }
+      const c = cells[i];
+      if (c == null || typeof c !== 'object') {
+        continue;
+      }
+      const rawX = c.x;
+      const rawY = c.y;
+      if (
+        typeof rawX !== 'number' ||
+        typeof rawY !== 'number' ||
+        !Number.isInteger(rawX) ||
+        !Number.isInteger(rawY) ||
+        rawX < 0 ||
+        rawY < 0 ||
+        (hasCols && rawX >= cols) ||
+        (hasRows && rawY >= rows)
+      ) {
+        continue;
+      }
+      cx = rawX;
+      cy = rawY;
+      fog = c.fog;
+      walkable = Boolean(c.walkable);
+      marker = c.marker;
+      hasLantern = Boolean(c.hasLantern);
+      chasing = Boolean(c.chasing);
+    } catch {
       continue;
     }
-    const fog = c.fog;
     const fogCode = fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
     if (hearthLen > 0) {
       for (let k = 0; k < hearthLen; k += MINIMAP_HEARTH_STRIDE) {
-        if (hearthScratch![k] === c.x && hearthScratch![k + 1] === c.y) {
-          hearthScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
+        if (hearthScratch![k] === cx && hearthScratch![k + 1] === cy) {
+          hearthScratch![k + 3] = fogCode !== 0 && walkable ? 1 : 0;
         }
       }
     }
     if (brazierLen > 0) {
       for (let k = 0; k < brazierLen; k += MINIMAP_BRAZIER_STRIDE) {
-        if (brazierScratch![k] === c.x && brazierScratch![k + 1] === c.y) {
-          brazierScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
+        if (brazierScratch![k] === cx && brazierScratch![k + 1] === cy) {
+          brazierScratch![k + 3] = fogCode !== 0 && walkable ? 1 : 0;
         }
       }
     }
-    const marker: string | undefined = c.marker;
     const markerCode =
       marker === undefined || marker === 'none' || marker === ''
         ? 0
@@ -4793,27 +4882,27 @@ function scanMinimapCellsInto(
     // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
     // bits 7..8: fog (2-bit), bit 9: hasLantern
     const flags =
-      (c.hasLantern ? 512 : 0) |
+      (hasLantern ? 512 : 0) |
       (fogCode << 7) |
       ((markerCode & 31) << 2) |
-      (c.walkable ? 2 : 0) |
-      (c.chasing ? 1 : 0);
+      (walkable ? 2 : 0) |
+      (chasing ? 1 : 0);
     if (bounded16) {
-      h ^= (c.x << 16) | c.y;
+      h ^= (cx << 16) | cy;
       h = Math.imul(h, 0x01000193);
     } else {
-      const xLo = c.x | 0;
-      const yLo = c.y | 0;
+      const xLo = cx | 0;
+      const yLo = cy | 0;
       h ^= xLo;
       h = Math.imul(h, 0x01000193);
-      if (c.x !== xLo) {
-        h ^= Math.floor(c.x / 0x100000000) | 0;
+      if (cx !== xLo) {
+        h ^= Math.floor(cx / 0x100000000) | 0;
         h = Math.imul(h, 0x01000193);
       }
       h ^= yLo;
       h = Math.imul(h, 0x01000193);
-      if (c.y !== yLo) {
-        h ^= Math.floor(c.y / 0x100000000) | 0;
+      if (cy !== yLo) {
+        h ^= Math.floor(cy / 0x100000000) | 0;
         h = Math.imul(h, 0x01000193);
       }
     }
@@ -4852,17 +4941,32 @@ function scanMinimapCellsInto(
 
 // Preserved as the structural end-marker for the R55 hashMinimapCells zero-allocation static contract test.
 function dungeonHasVault(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
+  let rawCells: unknown;
+  try {
+    rawCells = dungeon.cells;
+  } catch {
     return false;
   }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'vault'
-    ) {
-      return true;
+  if (!safeIsArray(rawCells)) {
+    return false;
+  }
+  const limit = safeBoundedLength(rawCells, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(rawCells, i)) {
+        continue;
+      }
+      const cell = rawCells[i] as DungeonView['cells'][number] | null | undefined;
+      if (
+        cell != null &&
+        typeof cell === 'object' &&
+        (cell.fog === 'explored' || cell.fog === 'visible') &&
+        (cell.marker as string) === 'vault'
+      ) {
+        return true;
+      }
+    } catch {
+      continue;
     }
   }
   return false;
@@ -14951,8 +15055,14 @@ export function mountHud(
         resizeRows,
         minimapBraziersHashScratch,
       );
+      let resizeCells: DungeonView['cells'];
+      try {
+        resizeCells = lastDungeonView.cells;
+      } catch {
+        resizeCells = [];
+      }
       scanMinimapCellsInto(
-        lastDungeonView.cells,
+        resizeCells,
         minimapCellsScanScratch,
         resizeCols,
         resizeRows,
@@ -15771,8 +15881,14 @@ export function mountHud(
             minimapBraziersHashScratch,
             resolvedMinimapFloor,
           );
+          let rawMinimapCells: DungeonView['cells'];
+          try {
+            rawMinimapCells = dungeon.cells;
+          } catch {
+            rawMinimapCells = [];
+          }
           scanMinimapCellsInto(
-            dungeon.cells,
+            rawMinimapCells,
             minimapCellsScanScratch,
             mmCols,
             mmRows,

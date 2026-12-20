@@ -555,14 +555,38 @@ describe('[QA-Vis-ExploreRoamerPillOverlap] Multi-roamer scout pill vs chaser st
       expect(rectsIntersect(scoutRect, statusRect, 0, 3)).toBe(false);
     }
     // Also verify scout pill does not cover the scouted roamer's own sprite rect
+    // or any visible chaser's outer chase ring (+16px clearance) or the player tile
     const scoutEntry = scene.cachedRoamerScoutPillRect!;
+    const e2eTileSize = scoutEntry.tileSize;
+    const e2eRingClearR = Math.ceil(e2eTileSize * 0.485) + 16;
     const e2eRoamerSprite: StageBoxRect = {
-      x: scoutEntry.roamerCenterX - scoutEntry.tileSize * 0.5,
-      y: scoutEntry.roamerCenterY - scoutEntry.tileSize * 0.5,
-      width: scoutEntry.tileSize,
-      height: scoutEntry.tileSize,
+      x: scoutEntry.roamerCenterX - e2eTileSize * 0.5,
+      y: scoutEntry.roamerCenterY - e2eTileSize * 0.5,
+      width: e2eTileSize,
+      height: e2eTileSize,
     };
     expect(rectsIntersect(scoutRect, e2eRoamerSprite)).toBe(false);
+    for (const enc of [encNorth, encEast, encSouthEast]) {
+      const ecx = scoutEntry.roamerCenterX + (enc.pos.x - scoutEntry.roamerX) * e2eTileSize;
+      const ecy = scoutEntry.roamerCenterY + (enc.pos.y - scoutEntry.roamerY) * e2eTileSize;
+      const ringClearRect: StageBoxRect = {
+        x: ecx - e2eRingClearR,
+        y: ecy - e2eRingClearR,
+        width: e2eRingClearR * 2,
+        height: e2eRingClearR * 2,
+      };
+      expect(rectsIntersect(scoutRect, ringClearRect)).toBe(false);
+    }
+    const playerStageCx = scoutEntry.roamerCenterX + (px - scoutEntry.roamerX) * e2eTileSize;
+    const playerStageCy = scoutEntry.roamerCenterY + (py - scoutEntry.roamerY) * e2eTileSize;
+    expect(
+      rectsIntersect(scoutRect, {
+        x: playerStageCx - e2eTileSize * 0.5,
+        y: playerStageCy - e2eTileSize * 0.5,
+        width: e2eTileSize,
+        height: e2eTileSize,
+      }),
+    ).toBe(false);
   });
 
   it('[F1] preserves single-roamer playerDirectlySouth top-HUD placement without covering sprite, and handles compact 1024x640 + NaN coords', () => {
@@ -888,5 +912,233 @@ describe('[QA-Vis-ExploreRoamerPillOverlap] Multi-roamer scout pill vs chaser st
     expect(() => {
       sceneTwo.renderExploreStage(throwingFontCtx, vmTwo, VIEWPORT.width, VIEWPORT.height);
     }).not.toThrow();
+  });
+
+  it('[QA-Vis-ExploreScoutPillRoamerRingClip] avoids upper roamer r=23px outer chase ring with >= +16px clearance while keeping 0px2 overlap with labels, player, and HUD', () => {
+    // Reproduces QA R105 1F screenshot: tileSize=48, upper chaser at (591, 263) with outer chase
+    // ring r=23px (x=[568..614], y=[240..286]) and status pill at y=291..311 (x=554..629).
+    // Previously, shifting the scout pill above the status pill landed at x=[600..872], y=[263..287],
+    // grazing the upper roamer's outer chase ring along x=[600..614], y=[263..286].
+    const tileSize = 48;
+    const outerChaseRingR = 23;
+    const ringClearancePad = 16;
+    const upperRoamerCx = 591;
+    const upperRoamerCy = 263;
+    const upperStatusPill: StageBoxRect = { x: 554, y: 291, width: 75, height: 20 };
+    const scoutedRoamerCx = 736;
+    const scoutedRoamerCy = 359;
+    const playerTileRect: StageBoxRect = {
+      x: 640 - tileSize * 0.5,
+      y: 359 - tileSize * 0.5,
+      width: tileSize,
+      height: tileSize,
+    };
+
+    const rect = computeRoamerScoutPillRect({
+      roamerPos: { x: 10, y: 7 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: scoutedRoamerCx,
+      roamerCenterY: scoutedRoamerCy,
+      tileSize,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      hasTopBanner: false,
+      hasRelicToast: false,
+      hasBottomPromptPill: false,
+      avoidRects: [upperStatusPill],
+      avoidRectCount: 1,
+    });
+
+    // Must clear upper roamer r=23px outer chase ring with >= +16px clearance (box radius >= 39px)
+    const upperRingClearRect: StageBoxRect = {
+      x: upperRoamerCx - (outerChaseRingR + ringClearancePad),
+      y: upperRoamerCy - (outerChaseRingR + ringClearancePad),
+      width: (outerChaseRingR + ringClearancePad) * 2,
+      height: (outerChaseRingR + ringClearancePad) * 2,
+    };
+    expect(rectsIntersect(rect, upperRingClearRect)).toBe(false);
+
+    // Exact circle-to-AABB clearance from upper roamer outer chase ring (r=23px) >= 16px
+    const closestX = Math.max(rect.x, Math.min(upperRoamerCx, rect.x + rect.width));
+    const closestY = Math.max(rect.y, Math.min(upperRoamerCy, rect.y + rect.height));
+    const distFromRingEdge = Math.hypot(closestX - upperRoamerCx, closestY - upperRoamerCy) - outerChaseRingR;
+    expect(distFromRingEdge).toBeGreaterThanOrEqual(ringClearancePad);
+
+    // Must also clear scouted roamer's own r=23px outer chase ring with >= +16px clearance
+    const scoutRingClearRect: StageBoxRect = {
+      x: scoutedRoamerCx - (outerChaseRingR + ringClearancePad),
+      y: scoutedRoamerCy - (outerChaseRingR + ringClearancePad),
+      width: (outerChaseRingR + ringClearancePad) * 2,
+      height: (outerChaseRingR + ringClearancePad) * 2,
+    };
+    expect(rectsIntersect(rect, scoutRingClearRect)).toBe(false);
+
+    // Zero overlap with status pill, player tile, top/bottom HUD, and right minimap
+    expect(rectsIntersect(rect, upperStatusPill, 0, 3)).toBe(false);
+    expect(rectsIntersect(rect, playerTileRect)).toBe(false);
+    expect(rect.y).toBeGreaterThanOrEqual(96);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(VIEWPORT.height - 166);
+    if (rect.y < 410) {
+      expect(rect.x + rect.width).toBeLessThanOrEqual(VIEWPORT.width - 254);
+    }
+
+    // Cramped near-minimap case: right shift is blocked by minimap, so pill escapes cleanly above ring+16
+    const nearMinimapUpperPill: StageBoxRect = { x: 752, y: 291, width: 75, height: 20 };
+    const nearMinimapUpperCx = 752 + 75 * 0.5;
+    const nearMinimapUpperCy = 291 - 4 - tileSize * 0.5;
+    const crampedRect = computeRoamerScoutPillRect({
+      roamerPos: { x: 13, y: 7 },
+      playerPos: { x: 11, y: 7 },
+      roamerCenterX: 900,
+      roamerCenterY: 359,
+      tileSize,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      avoidRects: [nearMinimapUpperPill],
+      avoidRectCount: 1,
+    });
+    const crampedUpperRingClearRect: StageBoxRect = {
+      x: nearMinimapUpperCx - (outerChaseRingR + ringClearancePad),
+      y: nearMinimapUpperCy - (outerChaseRingR + ringClearancePad),
+      width: (outerChaseRingR + ringClearancePad) * 2,
+      height: (outerChaseRingR + ringClearancePad) * 2,
+    };
+    expect(rectsIntersect(crampedRect, crampedUpperRingClearRect)).toBe(false);
+    expect(rectsIntersect(crampedRect, nearMinimapUpperPill, 0, 3)).toBe(false);
+    if (crampedRect.y < 410) {
+      expect(crampedRect.x + crampedRect.width).toBeLessThanOrEqual(VIEWPORT.width - 254);
+    }
+  });
+
+  it('closes 5870b8e0 R1 [F4]: handles flipped-above neighbor chaser, same-column north chaser when playerDirectlySouth, non-roamer avoidRects without phantom rings, and player tile protection at all bearings', () => {
+    const tileSize = 48;
+    const ringR = Math.ceil(tileSize * 0.5);
+    const ringClearHalf = ringR + 16;
+
+    // 1. Flipped-above neighbor chaser: player=(8,7), scout=(9,7) at (688,359), neighbor=(7,6) at (592,311)
+    // Neighbor is 1 tile north of player -> its status pill flips ABOVE sprite to y = 311 - 24 - 20 - 4 = 263
+    const flippedNeighborPill: StageBoxRect = { x: 554.5, y: 263, width: 75, height: 20 };
+    const flippedNeighborSprite: StageBoxRect = {
+      x: 592 - ringR,
+      y: 311 - ringR,
+      width: ringR * 2,
+      height: ringR * 2,
+    };
+    const flippedNeighborRingClear: StageBoxRect = {
+      x: 592 - ringClearHalf,
+      y: 311 - ringClearHalf,
+      width: ringClearHalf * 2,
+      height: ringClearHalf * 2,
+    };
+    const rect1 = computeRoamerScoutPillRect({
+      roamerPos: { x: 9, y: 7 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: 688,
+      roamerCenterY: 359,
+      tileSize,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      avoidRects: [flippedNeighborPill],
+      avoidRectCount: 1,
+    });
+    expect(rectsIntersect(rect1, flippedNeighborSprite)).toBe(false);
+    expect(rectsIntersect(rect1, flippedNeighborRingClear)).toBe(false);
+    expect(rectsIntersect(rect1, flippedNeighborPill, 0, 3)).toBe(false);
+
+    // 2. Same-column north chaser when playerDirectlySouth: player=(8,7), scout=(8,6) at (640,311), upper=(8,4) at (640,215)
+    // Upper chaser's below-pill is at y = 215 + 24 + 4 = 243 (must NOT be misclassified as scout's own above-pill at y = 263)
+    const northChaserPill: StageBoxRect = { x: 602.5, y: 243, width: 75, height: 20 };
+    const northChaserSprite: StageBoxRect = {
+      x: 640 - ringR,
+      y: 215 - ringR,
+      width: ringR * 2,
+      height: ringR * 2,
+    };
+    const northChaserRingClear: StageBoxRect = {
+      x: 640 - ringClearHalf,
+      y: 215 - ringClearHalf,
+      width: ringClearHalf * 2,
+      height: ringClearHalf * 2,
+    };
+    const rect2 = computeRoamerScoutPillRect({
+      roamerPos: { x: 8, y: 6 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: 640,
+      roamerCenterY: 311,
+      tileSize,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      avoidRects: [northChaserPill],
+      avoidRectCount: 1,
+    });
+    expect(rectsIntersect(rect2, northChaserSprite)).toBe(false);
+    expect(rectsIntersect(rect2, northChaserRingClear)).toBe(false);
+    expect(rectsIntersect(rect2, northChaserPill, 0, 3)).toBe(false);
+
+    // 3. Non-roamer avoidRect (e.g. 48x48 player tile) disjoint from baseline MUST NOT create phantom ring or displace pill
+    const baselineNoAvoid = computeRoamerScoutPillRect({
+      roamerPos: { x: 10, y: 7 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: 736,
+      roamerCenterY: 359,
+      tileSize,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+    });
+    const rect3 = computeRoamerScoutPillRect({
+      roamerPos: { x: 10, y: 7 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: 736,
+      roamerCenterY: 359,
+      tileSize,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      avoidRects: [{ x: 616, y: 335, width: 48, height: 48 }],
+      avoidRectCount: 1,
+    });
+    expect(rect3).toEqual(baselineNoAvoid);
+
+    // 4. Player tile protected at non-south bearing: player=(10,5) at (640,359), scout=(10,7) at (640,455), neighbor=(7,5) at (496,359)
+    const neighborWestPill: StageBoxRect = { x: 458.5, y: 387, width: 75, height: 20 };
+    const playerTileRect: StageBoxRect = {
+      x: 640 - ringR,
+      y: 359 - ringR,
+      width: ringR * 2,
+      height: ringR * 2,
+    };
+    const rect4 = computeRoamerScoutPillRect({
+      roamerPos: { x: 10, y: 7 },
+      playerPos: { x: 10, y: 5 },
+      roamerCenterX: 640,
+      roamerCenterY: 455,
+      tileSize,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      avoidRects: [neighborWestPill],
+      avoidRectCount: 1,
+    });
+    expect(rectsIntersect(rect4, playerTileRect)).toBe(false);
+    expect(rectsIntersect(rect4, neighborWestPill, 0, 3)).toBe(false);
   });
 });

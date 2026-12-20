@@ -10844,7 +10844,23 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
           // Exact relief stroke/fill styles preserved (zero extra WITH_ALPHA_CACHE keys).
           expect(rec0.styles).toEqual([highlightStyle, shadowStyle]);
           if (floor === 3) {
-            expect(rec1.styles).toEqual([highlightStyle, shadowStyle]);
+            // Commit 213: 3F variant=1 routes through drawSealCourtWallCapCofferRelief
+            // (recessed 12-vertex notched basalt seal coffer + aged-bronze inner seal field +
+            // stepped parchment-bronze cornice + warden cross-seal & 4 corner tenon clasps +
+            // carved outer 12-vertex notched-corner seal frame).
+            const allowed3fV1Styles = new Set<string>([
+              withAlpha(p.wallShadowInk, 0.42),
+              withAlpha(p.accentDark, 0.38),
+              withAlpha(p.wallTrimStrong, 0.68),
+              withAlpha(p.accentMid, 0.44),
+              shadowStyle,
+            ]);
+            expect(rec1.styles.length, `3F seal_grid v1 @${label} emits bronze-seal coffer passes`).toBeGreaterThanOrEqual(2);
+            for (const st of rec1.styles) {
+              expect(allowed3fV1Styles.has(st), `3F seal_grid v1 @${label} unexpected style=${st}`).toBe(true);
+            }
+            expect(rec1.styles.includes(withAlpha(p.wallShadowInk, 0.42)), `3F seal_grid v1 @${label} recessed coffer fill`).toBe(true);
+            expect(rec1.styles.includes(shadowStyle), `3F seal_grid v1 @${label} carved outer frame`).toBe(true);
           } else {
             // Commit 212: 5F variant=1 routes through drawBellGalleryWallCapArchitraveRelief
             // (recessed dark-plum coffer + amethyst-bronze chamber wash + stepped moonlight cornice +
@@ -10872,13 +10888,7 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
           // Strict centerline containment inside [rx, rx+rw] x [ry, ry+rh] for base groove pass
           // and [rx+offset, rx+rw+offset] x [ry+offset, ry+rh+offset] for highlight pass,
           // PLUS painted stroke bounds (with grooveW/2 & square caps) strictly inside coping cap [ox..ox+sz, oy..oy+capH].
-          const standardPasses: ReadonlyArray<readonly [string, readonly RecordedOp[]]> =
-            floor === 3
-              ? [
-                  ['v0', rec0.ops],
-                  ['v1', rec1.ops],
-                ]
-              : [['v0', rec0.ops]];
+          const standardPasses: ReadonlyArray<readonly [string, readonly RecordedOp[]]> = [['v0', rec0.ops]];
           for (const [vLabel, ops] of standardPasses) {
             expectReliefBoxBounds(
               ops,
@@ -10919,35 +10929,33 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
               true,
             );
           }
-          if (floor === 5) {
-            // 5F v1 tiered belfry architrave painted bounds stay strictly inside BOTH [rx..rx+rw]x[ry..ry+rh]
-            // AND [ox..ox+sz]x[oy..oy+capH] across all sizes and extreme boxes.
-            const v1StrokeStyles = Array.from(
-              new Set(rec1.ops.filter((o) => o.op === 'stroke' && o.style !== undefined).map((o) => o.style as string)),
+          // 3F (Commit 213) & 5F (Commit 212) sculpted v1 reliefs keep ALL painted stroke bounds
+          // strictly inside BOTH [rx..rx+rw]x[ry..ry+rh] AND [ox..ox+sz]x[oy..oy+capH] across all sizes and extreme boxes.
+          const v1StrokeStyles = Array.from(
+            new Set(rec1.ops.filter((o) => o.op === 'stroke' && o.style !== undefined).map((o) => o.style as string)),
+          );
+          expect(v1StrokeStyles.includes(shadowStyle)).toBe(true);
+          for (const st of v1StrokeStyles) {
+            expectReliefBoxBounds(
+              rec1.ops,
+              st,
+              rx,
+              ry,
+              rw,
+              rh,
+              `${floor}F ${theme.motif} v1 @${label} painted-in-relief(${st})`,
+              true,
             );
-            expect(v1StrokeStyles.includes(shadowStyle)).toBe(true);
-            for (const st of v1StrokeStyles) {
-              expectReliefBoxBounds(
-                rec1.ops,
-                st,
-                rx,
-                ry,
-                rw,
-                rh,
-                `5F bell_arc v1 @${label} painted-in-relief(${st})`,
-                true,
-              );
-              expectReliefBoxBounds(
-                rec1.ops,
-                st,
-                ox,
-                oy,
-                sz,
-                capH,
-                `5F bell_arc v1 @${label} painted-in-cap(${st})`,
-                true,
-              );
-            }
+            expectReliefBoxBounds(
+              rec1.ops,
+              st,
+              ox,
+              oy,
+              sz,
+              capH,
+              `${floor}F ${theme.motif} v1 @${label} painted-in-cap(${st})`,
+              true,
+            );
           }
 
           // Structural checks & positive internal painted clearances (zero self-overlap even at 12px & 6x4 threshold):
@@ -10955,38 +10963,153 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
             // 3F variant=0: exact concentric double-square cartouche (2 rects per pass = 4 rect ops total).
             const v0Rects = rec0.ops.filter((o) => o.op === 'rect');
             expect(v0Rects.length, `3F seal_grid v0 @${label} must emit concentric double-square rects`).toBe(4);
-            // 3F variant=1: strictly orthogonal temple-seal corner-stamp + cross (zero diagonals, positive internal gaps).
-            const v1Segs = extractSegmentsIncludingClose(rec1.ops).filter((s) => s.style === shadowStyle);
-            expect(v1Segs.length, `3F seal_grid v1 @${label} must emit 10 stepped corner + cross segments`).toBe(10);
-            for (const s of v1Segs) {
+            // 3F variant=1 (Commit 213): strictly orthogonal sculpted 12-vertex bronze-seal coffer +
+            // parchment-bronze cornice + warden cross-seal & 4 corner tenon clasps (0 arcs, 0 diagonals).
+            const v1CorniceStyle = withAlpha(p.wallTrimStrong, 0.68);
+            const v1AccentStyle = withAlpha(p.accentMid, 0.44);
+            const v1AllArcs = extractStrokedArcs(rec1.ops);
+            expect(v1AllArcs.length, `3F seal_grid v1 @${label} must emit 0 arcs`).toBe(0);
+            const v1AllSegs = extractSegmentsIncludingClose(rec1.ops);
+            const v1FrameSegs = v1AllSegs.filter((s) => s.style === shadowStyle);
+            const v1CorniceSegs = v1AllSegs.filter((s) => s.style === v1CorniceStyle);
+            const v1AccentSegs = v1AllSegs.filter((s) => s.style === v1AccentStyle);
+            expect(v1FrameSegs.length, `3F seal_grid v1 @${label} carved outer 12-vertex notched frame`).toBe(12);
+            for (const s of [...v1FrameSegs, ...v1CorniceSegs, ...v1AccentSegs]) {
               const isOrtho = Math.abs(s.x1 - s.x0) < 0.05 || Math.abs(s.y1 - s.y0) < 0.05;
-              expect(isOrtho, `3F seal_grid v1 @${label} segment must stay strictly orthogonal`).toBe(true);
+              expect(isOrtho, `3F seal_grid v1 @${label} segment (${s.style}) must stay strictly orthogonal`).toBe(true);
             }
-            const leftVerts = v1Segs
-              .filter((s) => Math.abs(s.x0 - rx) <= 0.15 && Math.abs(s.x1 - rx) <= 0.15)
-              .sort((a, b) => Math.min(a.y0, a.y1) - Math.min(b.y0, b.y1));
-            expect(leftVerts.length, `3F seal_grid v1 @${label} must have top & bottom left corner brackets`).toBe(2);
-            const leftVertTop = requireDefined(leftVerts[0], `3F seal_grid v1 @${label} leftVerts[0]`);
-            const leftVertBot = requireDefined(leftVerts[1], `3F seal_grid v1 @${label} leftVerts[1]`);
-            const vertGap = Math.min(leftVertBot.y0, leftVertBot.y1) - Math.max(leftVertTop.y0, leftVertTop.y1) - grooveW;
-            expect(vertGap, `3F seal_grid v1 @${label} corner bracket vertical gap > 0 (got ${vertGap.toFixed(2)})`).toBeGreaterThan(0);
 
-            const crossVert = requireDefined(
-              v1Segs.find((s) => Math.abs(s.x0 - (rx + rw * 0.5)) <= 0.15 && Math.abs(s.x0 - s.x1) < 0.05),
-              `3F seal_grid v1 @${label} missing vertical center cross bar`,
+            // Positive internal painted clearances across all sizes, extreme aspect ratios & shifted origins
+            // (mirrors sibling 5F belfry clearance checks; zero self-overlap even at 12px & 6x4 threshold):
+            const orthoPaintedBox = (
+              s: ParsedSegment,
+              padMiterEnds: boolean,
+            ): { readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number } => {
+              const hw = s.lineWidth * 0.5;
+              const isHoriz = Math.abs(s.y0 - s.y1) < 0.05;
+              const isVert = Math.abs(s.x0 - s.x1) < 0.05;
+              const padX = !padMiterEnds && isHoriz ? 0 : hw;
+              const padY = !padMiterEnds && isVert ? 0 : hw;
+              return {
+                minX: Math.min(s.x0, s.x1) - padX,
+                maxX: Math.max(s.x0, s.x1) + padX,
+                minY: Math.min(s.y0, s.y1) - padY,
+                maxY: Math.max(s.y0, s.y1) + padY,
+              };
+            };
+            const paintedBoxClearance = (
+              a: { readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number },
+              b: { readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number },
+            ): number =>
+              Math.max(
+                Math.max(a.minX - b.maxX, b.minX - a.maxX),
+                Math.max(a.minY - b.maxY, b.minY - a.maxY),
+              );
+            const segsShareEndpoint = (a: ParsedSegment, b: ParsedSegment): boolean =>
+              Math.hypot(a.x0 - b.x0, a.y0 - b.y0) <= 1e-4 ||
+              Math.hypot(a.x0 - b.x1, a.y0 - b.y1) <= 1e-4 ||
+              Math.hypot(a.x1 - b.x0, a.y1 - b.y0) <= 1e-4 ||
+              Math.hypot(a.x1 - b.x1, a.y1 - b.y1) <= 1e-4;
+
+            const v1FrameBoxes = v1FrameSegs.map((s) => orthoPaintedBox(s, true));
+            const v1CorniceBoxes = v1CorniceSegs.map((s) => orthoPaintedBox(s, false));
+
+            // Cornice highlight (wallTrimStrong@0.68) strictly clears outer notched frame (wallShadowInk@0.72)
+            // and all non-adjacent cornice-vs-cornice strokes.
+            for (const [ci, cBox] of v1CorniceBoxes.entries()) {
+              for (const [fi, fBox] of v1FrameBoxes.entries()) {
+                const gap = paintedBoxClearance(cBox, fBox);
+                expect(
+                  gap,
+                  `3F seal_grid v1 @${label}@(${ox},${oy}) cornice[${ci}] clears outer frame[${fi}] (got ${gap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+              const cSegA = v1CorniceSegs[ci];
+              if (cSegA === undefined) continue;
+              for (let cj = ci + 1; cj < v1CorniceSegs.length; cj += 1) {
+                const cSegB = v1CorniceSegs[cj];
+                const cBoxB = v1CorniceBoxes[cj];
+                if (cSegB === undefined || cBoxB === undefined || segsShareEndpoint(cSegA, cSegB)) continue;
+                const gap = paintedBoxClearance(cBox, cBoxB);
+                expect(
+                  gap,
+                  `3F seal_grid v1 @${label}@(${ox},${oy}) non-adjacent cornice[${ci}] clears cornice[${cj}] (got ${gap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+            }
+
+            // Warden cross-seal & 4 corner tenon clasps (accentMid@0.44) strictly clear outer frame,
+            // cornice highlight, cross-vs-clasp, and all non-adjacent clasp-vs-clasp strokes.
+            const v1Cx = rx + rw * 0.5;
+            const v1Cy = ry + rh * 0.5;
+            const v1CrossSegs = v1AccentSegs.filter(
+              (s) =>
+                (Math.abs(s.x0 - v1Cx) <= 0.15 && Math.abs(s.x1 - v1Cx) <= 0.15) ||
+                (Math.abs(s.y0 - v1Cy) <= 0.15 && Math.abs(s.y1 - v1Cy) <= 0.15),
             );
-            const crossHoriz = requireDefined(
-              v1Segs.find((s) => Math.abs(s.y0 - (ry + rh * 0.5)) <= 0.15 && Math.abs(s.y0 - s.y1) < 0.05),
-              `3F seal_grid v1 @${label} missing horizontal center cross bar`,
-            );
-            expect(
-              Math.min(crossVert.y0, crossVert.y1) - ry - grooveW,
-              `3F seal_grid v1 @${label} center cross clears top bracket bar`,
-            ).toBeGreaterThan(0);
-            expect(
-              Math.min(crossHoriz.x0, crossHoriz.x1) - rx - grooveW,
-              `3F seal_grid v1 @${label} center cross clears left bracket bar`,
-            ).toBeGreaterThan(0);
+            const v1ClaspSegs = v1AccentSegs.filter((s) => !v1CrossSegs.includes(s));
+            const v1CrossBoxes = v1CrossSegs.map((s) => orthoPaintedBox(s, false));
+            const v1ClaspBoxes = v1ClaspSegs.map((s) => orthoPaintedBox(s, true));
+
+            for (const [ai, aBox] of [...v1CrossBoxes, ...v1ClaspBoxes].entries()) {
+              for (const [fi, fBox] of v1FrameBoxes.entries()) {
+                const gap = paintedBoxClearance(aBox, fBox);
+                expect(
+                  gap,
+                  `3F seal_grid v1 @${label}@(${ox},${oy}) accent[${ai}] clears outer frame[${fi}] (got ${gap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+              for (const [ci, cBox] of v1CorniceBoxes.entries()) {
+                const gap = paintedBoxClearance(aBox, cBox);
+                expect(
+                  gap,
+                  `3F seal_grid v1 @${label}@(${ox},${oy}) accent[${ai}] clears cornice[${ci}] (got ${gap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+            }
+            for (const [cri, crBox] of v1CrossBoxes.entries()) {
+              for (const [cli, clBox] of v1ClaspBoxes.entries()) {
+                const gap = paintedBoxClearance(crBox, clBox);
+                expect(
+                  gap,
+                  `3F seal_grid v1 @${label}@(${ox},${oy}) cross[${cri}] clears clasp[${cli}] (got ${gap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+            }
+            let v1NonAdjacentClaspPairs = 0;
+            for (let ci = 0; ci < v1ClaspSegs.length; ci += 1) {
+              const segA = v1ClaspSegs[ci];
+              const boxA = v1ClaspBoxes[ci];
+              if (segA === undefined || boxA === undefined) continue;
+              for (let cj = ci + 1; cj < v1ClaspSegs.length; cj += 1) {
+                const segB = v1ClaspSegs[cj];
+                const boxB = v1ClaspBoxes[cj];
+                if (segB === undefined || boxB === undefined || segsShareEndpoint(segA, segB)) continue;
+                v1NonAdjacentClaspPairs += 1;
+                const gap = paintedBoxClearance(boxA, boxB);
+                expect(
+                  gap,
+                  `3F seal_grid v1 @${label}@(${ox},${oy}) non-adjacent clasp[${ci}] clears clasp[${cj}] (got ${gap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+            }
+            if (v1ClaspSegs.length === 8) {
+              expect(
+                v1NonAdjacentClaspPairs,
+                `3F seal_grid v1 @${label}@(${ox},${oy}) checks all 24 non-adjacent corner tenon clasp pairs`,
+              ).toBe(24);
+            }
+
+            if (sz >= 16 && rw >= 10 && rh >= 6) {
+              expect(
+                rec1.styles.includes(v1CorniceStyle),
+                `3F seal_grid v1 @${label} emits stepped parchment-bronze cornice highlight`,
+              ).toBe(true);
+              expect(
+                rec1.styles.includes(v1AccentStyle),
+                `3F seal_grid v1 @${label} emits warden cross-seal / corner tenon clasps`,
+              ).toBe(true);
+            }
           } else {
             // 5F variant=0: single vaulted bell-arch + vertical central clapper per pass (preserved intact).
             const v0Arcs = extractStrokedArcs(rec0.ops).filter((a) => a.style === shadowStyle);
@@ -11190,10 +11313,11 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
       }
     }
 
-    // Static source hygiene for traceThemedWallCapReliefPath & drawBellGalleryWallCapArchitraveRelief.
+    // Static source hygiene for traceThemedWallCapReliefPath, drawSealCourtWallCapCofferRelief & drawBellGalleryWallCapArchitraveRelief.
     const themesSrc = fs.readFileSync(path.resolve('src/render/floorThemes.ts'), 'utf8');
     for (const fnSig of [
       'function traceThemedWallCapReliefPath(',
+      'function drawSealCourtWallCapCofferRelief(',
       'function drawBellGalleryWallCapArchitraveRelief(',
     ] as const) {
       const fnStart = themesSrc.indexOf(fnSig);
