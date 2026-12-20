@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import {
+  BELL_RESONANCE_CHIME_WAVE,
   STELE_MIST_FILAMENT_PIGMENT,
   STELE_MIST_RIBBON_PIGMENT,
   disposeTileCaches,
@@ -561,7 +562,7 @@ function buildGridDungeon(
 }
 
 function extractBellResonanceStrokes(rec: RecordingCtxHandle): readonly RecordedStroke[] {
-  const accent5 = FLOOR_THEMES[5].palette.accentBright;
+  const accent5 = BELL_RESONANCE_CHIME_WAVE;
   return rec.strokes.filter(
     (s) => s.style === accent5 && s.lineCap === 'round' && s.arcs.length === 4,
   );

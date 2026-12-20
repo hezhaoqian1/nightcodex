@@ -17,6 +17,7 @@ import { PALETTE, hexToRgb, withAlpha } from '../src/render/palette';
 import {
   BELL_NODAL_AMETHYST_POOL,
   BELL_NODAL_CHIME_FILIGREE,
+  BELL_RESONANCE_CHIME_WAVE,
   CHAMBER_FRAMING_PIGMENTS,
   STELE_MIST_FILAMENT_PIGMENT,
   STELE_MIST_RIBBON_PIGMENT,
@@ -1377,7 +1378,7 @@ describe('[WORLD-VIS-SPECIAL-ROOM-2F-4F-5F-CHAMBER-FRAMING] 2F/4F/5F Floor-Authe
       (o) => o.op === 'stroke' && o.style === withAlpha(FLOOR_THEMES[5].palette.abyssBg, 0.72) && o.arcs.length > 0,
     );
     const f5Arcs = vp5.ops.filter(
-      (o) => o.op === 'stroke' && o.style === FLOOR_THEMES[5].palette.accentBright && o.arcs.length > 0,
+      (o) => o.op === 'stroke' && o.style === BELL_RESONANCE_CHIME_WAVE && o.arcs.length > 0,
     );
     expect(f5BlitSeq).toBeGreaterThan(0);
     expect(f5FrameOps.length, '5F viewport emits chamber framing ops').toBeGreaterThanOrEqual(32);

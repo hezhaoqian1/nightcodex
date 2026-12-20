@@ -1357,7 +1357,11 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     drawThemedFloorSurface(f3Odd.ctx, FLOOR_THEMES[3], 2, 3, 0, 0, 48);
     expect(f3EvenRaised.styles.includes(withAlpha(p3.wallTrimStrong, 0.12))).toBe(true);
     expect(f3EvenRecessed.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(true);
-    expect(f3Odd.styles.includes(withAlpha(p3.wallTrimStrong, 0.12))).toBe(false);
+    // Odd tile (2,3) has outer 2x2 W chamfer bevel (wallTrimStrong@0.12, single lineTo stroke), ZERO inner 8-segment brackets!
+    const f3OddStrongStrokes = f3Odd.ops.filter(
+      (o) => o.op === 'stroke' && o.style === withAlpha(p3.wallTrimStrong, 0.12),
+    );
+    expect(f3OddStrongStrokes.length, '3F odd tile (2,3) emits only outer W bevel, never inner brackets').toBe(1);
     expect(f3Odd.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(false);
     // No diagonal X miter segments from tile corners (0,0) -> (inset,inset)
     expect(f3EvenRaised.ops.some((o) => o.geometry === 'moveTo(0.0,0.0)')).toBe(false);
@@ -2190,8 +2194,8 @@ describe('Determinism, degenerate floor normalization, and originality redline',
     expect(quietVertices, '5F 8x8 patch must exercise quiet negative-space corners').toBeGreaterThanOrEqual(2);
     expect(majorVertices + minorVertices + quietVertices).toBe(25);
     expect(observedInnerStyles.has(withAlpha(p5.wallTrimSubtle, 0.36))).toBe(true);
-    expect(observedInnerStyles.has(withAlpha(p5.accentBright, 0.2))).toBe(true);
-    expect(observedInnerStyles.has(withAlpha(PALETTE.clanEmber, 0.2))).toBe(true);
+    expect(observedInnerStyles.has(withAlpha(p5.accentBright, 0.06))).toBe(true);
+    expect(observedInnerStyles.has(withAlpha(PALETTE.clanEmber, 0.06))).toBe(true);
   });
 
   it('upholds originality redline across docs/WORLD.md and src/render/floorThemes.ts', () => {
@@ -5274,8 +5278,8 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
     const f4IronShadowStyle = withAlpha(p4.abyssBg, 0.72);
     const f4WeirWashStyle = withAlpha(p4.floorWash, 0.42);
     const f4CollarWashStyle = withAlpha(p4.floorWash, 0.44);
-    const f4CurbSubStyle = withAlpha(p4.wallTrimSubtle, 0.38);
-    const f4CurbHiStyle = withAlpha(p4.wallTrimStrong, 0.18);
+    const f4CurbSubStyle = withAlpha(p4.wallTrimSubtle, 0.2);
+    const f4CurbHiStyle = withAlpha(p4.wallTrimStrong, 0.07);
     const f4SeepDarkStyle = withAlpha(p4.accentDark, 0.22);
     const f4SeepBrightStyle = withAlpha(p4.accentBright, 0.05);
 
@@ -5358,7 +5362,11 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
               drawThemedFloorSurface(cRec.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, checkSz, axis);
             }
             const curbSegs = extractStrokedSegments(cRec.ops).filter(
-              (s) => s.style === f4CurbSubStyle || s.style === f4CurbHiStyle,
+              (s) =>
+                (s.style === f4CurbSubStyle || s.style === f4CurbHiStyle) &&
+                (horiz
+                  ? Math.abs(s.x0) < 0.05 && Math.abs(s.x1 - checkSz) < 0.05
+                  : Math.abs(s.y0) < 0.05 && Math.abs(s.y1 - checkSz) < 0.05),
             );
             expect(curbSegs.length).toBe(3);
             for (const cs of curbSegs) {
@@ -5451,8 +5459,8 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
     const f5OuterArcStyle = withAlpha(p5.crackInk, 0.6);
     const f5ValidResonantStyles = new Set<string>([
       withAlpha(p5.wallTrimSubtle, 0.36),
-      withAlpha(p5.accentBright, 0.2),
-      withAlpha(PALETTE.clanEmber, 0.2),
+      withAlpha(p5.accentBright, 0.06),
+      withAlpha(PALETTE.clanEmber, 0.06),
     ]);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
@@ -5579,8 +5587,8 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
       // All 3 deterministic harmonic vein styles (amethyst, echo blue, ember brass) exercise across corridor runs,
       // and both crescent-nave and quiet/stud-nave corridor tiles appear across the 16-tile stretch.
       expect(observedResonantStyles.has(withAlpha(p5.wallTrimSubtle, 0.36))).toBe(true);
-      expect(observedResonantStyles.has(withAlpha(p5.accentBright, 0.2))).toBe(true);
-      expect(observedResonantStyles.has(withAlpha(PALETTE.clanEmber, 0.2))).toBe(true);
+      expect(observedResonantStyles.has(withAlpha(p5.accentBright, 0.06))).toBe(true);
+      expect(observedResonantStyles.has(withAlpha(PALETTE.clanEmber, 0.06))).toBe(true);
       expect(sawCenterCrescents, `5F ${axis} must exercise center standing-wave crescent motif`).toBe(true);
       expect(sawNonCrescentNave, `5F ${axis} must exercise non-crescent central nave variation`).toBe(true);
     }
@@ -7550,19 +7558,26 @@ describe('3F 镇碑古庭 (seal_court): room stonework richness, corridor ABAB b
         expect(pinFillCount).toBeLessThanOrEqual(1);
 
         // Even-only antique-bronze corner brackets (wallTrimStrong@0.12 on blockBias===0 raised sandstone, @0.26 on blockBias===1 recessed).
+        // Filter to inner square [inset..size-inset] so outer 2x2 NW chamfer bevel (wallTrimStrong@0.12, R58 [WORLD-AUD-58.2]) stays distinct.
         const parity = (gx + gy) & 1;
         const blockBias = (((Math.floor(gx / 2) + Math.floor(gy / 2)) % 2) + 2) % 2;
         const expectedBracketStyle = blockBias === 0 ? bracketRaisedStyle : bracketStyle;
-        const bracketSegs = segs.filter((s) => s.style === bracketRaisedStyle || s.style === bracketStyle);
+        const inInnerSquare = (s: { x0: number; y0: number; x1: number; y1: number }): boolean =>
+          Math.min(s.x0, s.x1) >= inset - 0.1 &&
+          Math.max(s.x0, s.x1) <= size - inset + 0.1 &&
+          Math.min(s.y0, s.y1) >= inset - 0.1 &&
+          Math.max(s.y0, s.y1) <= size - inset + 0.1;
+        const bracketSegs = segs.filter(
+          (s) => (s.style === bracketRaisedStyle || s.style === bracketStyle) && inInnerSquare(s),
+        );
         if (parity === 0) {
           expect(
-            segs.filter((s) => s.style === expectedBracketStyle).length,
+            bracketSegs.filter((s) => s.style === expectedBracketStyle).length,
             `3F even room (${gx},${gy}) must draw 4 corner L-brackets (${expectedBracketStyle})`,
           ).toBe(8);
           expect(bracketSegs.length, `3F even room (${gx},${gy}) must draw 4 corner L-brackets`).toBe(8);
         } else {
           expect(bracketSegs.length, `3F odd room (${gx},${gy}) must omit ritual brackets`).toBe(0);
-          expect(rec.styles.includes(bracketRaisedStyle)).toBe(false);
           expect(rec.styles.includes(bracketStyle)).toBe(false);
         }
 
@@ -8969,15 +8984,15 @@ describe('5F 幽鸣钟廊 (bell_gallery): 3-tier vertex continuity, acoustic sto
     const studCoreStyle = withAlpha(p5.accentMid, 0.3);
     const validMajorInnerStyles = new Set<string>([
       withAlpha(p5.wallTrimSubtle, 0.36),
-      withAlpha(p5.accentBright, 0.2),
-      withAlpha(PALETTE.clanEmber, 0.2),
+      withAlpha(p5.accentBright, 0.06),
+      withAlpha(PALETTE.clanEmber, 0.06),
     ]);
 
     const amberRgb = hexToRgb(PALETTE.amberPrimary);
     const forbiddenAmberPrefix = `rgba(${amberRgb.r}, ${amberRgb.g}, ${amberRgb.b},`;
     const echoRgb = hexToRgb(p5.accentBright);
     const echoPrefix = `rgba(${echoRgb.r}, ${echoRgb.g}, ${echoRgb.b},`;
-    const allowedEchoHairline = withAlpha(p5.accentBright, 0.2);
+    const allowedEchoHairline = withAlpha(p5.accentBright, 0.06);
 
     const washRgb = hexToRgb(p5.floorWash);
     const floorWashRgbaRe = new RegExp(`^rgba\\(${washRgb.r},\\s*${washRgb.g},\\s*${washRgb.b},\\s*([0-9]+(?:\\.[0-9]+)?)\\)$`);
@@ -9162,7 +9177,7 @@ describe('5F 幽鸣钟廊 (bell_gallery): 3-tier vertex continuity, acoustic sto
           ).toBe(false);
           expect(s === p5.accentBright, `5F room (${gx},${gy}) must never emit solid accentBright`).toBe(false);
           if (s.startsWith(echoPrefix)) {
-            expect(s, `5F room (${gx},${gy}) only resolveBellRingStrokeStyle hairline may use accentBright@0.20`).toBe(
+            expect(s, `5F room (${gx},${gy}) only resolveBellRingStrokeStyle hairline may use accentBright@0.06`).toBe(
               allowedEchoHairline,
             );
           }
@@ -10339,14 +10354,14 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
     const studCoreStyle = withAlpha(p5.accentMid, 0.3);
     const validResonantStyles = new Set<string>([
       withAlpha(p5.wallTrimSubtle, 0.36),
-      withAlpha(p5.accentBright, 0.2),
-      withAlpha(PALETTE.clanEmber, 0.2),
+      withAlpha(p5.accentBright, 0.06),
+      withAlpha(PALETTE.clanEmber, 0.06),
     ]);
     const amberRgb = hexToRgb(PALETTE.amberPrimary);
     const forbiddenAmberPrefix = `rgba(${amberRgb.r}, ${amberRgb.g}, ${amberRgb.b},`;
     const echoRgb = hexToRgb(p5.accentBright);
     const echoPrefix = `rgba(${echoRgb.r}, ${echoRgb.g}, ${echoRgb.b},`;
-    const allowedEchoHairline = withAlpha(p5.accentBright, 0.2);
+    const allowedEchoHairline = withAlpha(p5.accentBright, 0.06);
     const washRgb = hexToRgb(p5.floorWash);
     const washPrefix = `rgba(${washRgb.r}, ${washRgb.g}, ${washRgb.b},`;
     const parseFloorWashAlpha = (style: string): number | null => {
@@ -13308,8 +13323,8 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
     const size = 48;
     const troughStyle = withAlpha(p4.crackInk, 0.62);
     const mortarStyle = withAlpha(p4.crackInk, 0.78);
-    const curbSubStyle = withAlpha(p4.wallTrimSubtle, 0.38);
-    const curbHiStyle = withAlpha(p4.wallTrimStrong, 0.18);
+    const curbSubStyle = withAlpha(p4.wallTrimSubtle, 0.2);
+    const curbHiStyle = withAlpha(p4.wallTrimStrong, 0.07);
     const grateBarStyle = withAlpha(p4.wallTrimSubtle, 0.56);
     const grateShadowStyle = withAlpha(p4.abyssBg, 0.72);
     const weirWashStyle = withAlpha(p4.floorWash, 0.42);
@@ -13320,7 +13335,7 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
     const collarInnerStyle = withAlpha(p4.abyssBg, 0.48);
     const collarBevelStyle = withAlpha(p4.wallTrimSubtle, 0.46);
     const weepFillStyle = withAlpha(p4.abyssBg, 0.82);
-    const weepCheekStyle = withAlpha(p4.wallTrimSubtle, 0.42);
+    const weepCheekStyle = withAlpha(p4.wallTrimSubtle, 0.18);
     const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
     const seepMidStyle = withAlpha(p4.accentMid, 0.08);
     const seepBrightStyle = withAlpha(p4.accentBright, 0.05);
@@ -13416,7 +13431,13 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
           );
         expect(hasFullRail(mortarStyle, size * 0.28), `4F ${axis} continuous 0.28 curb groove`).toBe(true);
         expect(hasFullRail(mortarStyle, size * 0.72), `4F ${axis} continuous 0.72 curb groove`).toBe(true);
-        const curbLipSegs = segs.filter((s) => s.style === curbSubStyle || s.style === curbHiStyle);
+        const isFullAxialSpan = (s: { x0: number; y0: number; x1: number; y1: number }): boolean =>
+          horiz
+            ? Math.abs(s.x0) < 0.05 && Math.abs(s.x1 - size) < 0.05
+            : Math.abs(s.y0) < 0.05 && Math.abs(s.y1 - size) < 0.05;
+        const curbLipSegs = segs.filter(
+          (s) => (s.style === curbSubStyle || s.style === curbHiStyle) && isFullAxialSpan(s),
+        );
         expect(curbLipSegs.length, `4F ${axis} (${gx},${gy}) exact 3 continuous curb lips`).toBe(3);
 
         // 2. Layer A: strictly one of 3 variants inside [0.28..0.72].
@@ -13519,7 +13540,9 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
           expect(seepEllipses.length).toBe(3);
         }
 
-        const crackSegs = segs.filter((s) => s.style === crackInkStyle || s.style === crackLipStyle);
+        const crackSegs = segs.filter(
+          (s) => s.style === crackInkStyle || (s.style === crackLipStyle && !isFullAxialSpan(s)),
+        );
         if (crackSegs.length > 0) {
           crackTiles16 += 1;
           for (const cs of crackSegs) {

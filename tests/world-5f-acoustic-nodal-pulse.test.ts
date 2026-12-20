@@ -19,6 +19,7 @@ import { PALETTE, hexToRgb, withAlpha } from '../src/render/palette';
 import {
   BELL_NODAL_AMETHYST_POOL,
   BELL_NODAL_CHIME_FILIGREE,
+  BELL_RESONANCE_CHIME_WAVE,
   disposeTileCaches,
   drawBellGalleryNodalResonanceOverlay,
   drawDungeonViewport,
@@ -2373,9 +2374,9 @@ describe('[WORLD-VIS-5F-ACOUSTIC-NODAL-PULSE] 5F「幽鸣钟廊」Pass 2a-bell A
         lastNodalSeq,
       );
 
-      // Pass 2c accentBright resonance arcs paint strictly AFTER Pass 2b animated seals
+      // Pass 2c BELL_RESONANCE_CHIME_WAVE resonance arcs paint strictly AFTER Pass 2b animated seals
       const pass2cArcs = rec.ops.filter(
-        (o) => o.op === 'stroke' && o.style === p5.accentBright && o.arcs.length > 0,
+        (o) => o.op === 'stroke' && o.style === BELL_RESONANCE_CHIME_WAVE && o.arcs.length > 0,
       );
       expect(pass2cArcs.length, `${label}: Pass 2c resonance arcs emitted`).toBeGreaterThanOrEqual(2);
       expect(

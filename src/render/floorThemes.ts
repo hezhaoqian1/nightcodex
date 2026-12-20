@@ -433,7 +433,7 @@ export const SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS: Readonly<
  */
 export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
   brazierBorder: '#2A1704', // L=0.01114<=0.015, warm hearth-bronze, minCR=5.52(bare), 5.13(+amb@0.048), 4.55(+focal@0.115), core@0.1536 L=0.03723<wallCap
-  mossBorder: '#132A26', // L=0.01934<=0.022, mossy drainage slate, minCR=4.63(foeOchre[P])
+  mossBorder: '#0B1C19', // L=0.00972<=0.011, H=169.4deg S=61%, mossy drainage slate ([WORLD-AUD-58.2]), clears 19-FG x N/P/D/T >= 4.5:1 bare+stacked
   causewayUnderbed: '#151D30', // L=0.01252, lifted slate underbed for V0/V1 slabs
   eaveTimber: '#54371B', // L=0.0470, ruined-eave cedar fascia, minCR(wallRim)=3.78 Normal+P/D/T
 });
@@ -450,7 +450,7 @@ export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
  */
 export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
   sandstoneSlab: '#2A1A0C', // L=0.01258<=0.016, warm imperial sandstone dais, minCR=5.38(bare), 5.08(+embF), 4.64(+bev28), 4.53(+seal32), 4.54(+brk12)
-  verdigrisInlay: '#062A31', // L=0.01916<=0.022, oxidized verdigris seal-channel (162° opp), minCR=4.59
+  verdigrisInlay: '#041D22', // L=0.01020<=0.011, H=190.0deg S=88%, oxidized verdigris seal-channel ([WORLD-AUD-58.2])
   corridorSlate: '#0B0F13', // L=0.00460<=0.022, cool sunken shadow-slate corridor shoulder, minCR=5.99
   wallVerdigris: '#1E4A4D', // L=0.05709, wall-cap v1 oxidized-verdigris seal-tablet backplate, minCR=4.54 vs wallRim
 });
@@ -466,8 +466,8 @@ export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
  * bare across 19 FGs in Normal + Machado P/D/T; `wallBrass` clears `wallRimColor` >= 4.0:1.
  */
 export const AQUEDUCT_ARCHITECTURE_PIGMENTS = Object.freeze({
-  causewayStone: '#1C201B', // L=0.01359<=0.0165, Y=30.79, raised 2x2 dry sea-limestone causeway, minCR=5.15
-  sluiceBrass: '#2A1D0C', // L=0.01398<=0.0165, Y=30.54, tarnished sluice-brass coping curb & fillet, minCR=5.24
+  causewayStone: '#1A1815', // L=0.00927<=0.010, neutral dry sea-limestone (S=19.2%<20%) ([WORLD-AUD-58.3])
+  sluiceBrass: '#261807', // L=0.01081<=0.0115, H=32.9deg S=81.6%, tarnished sluice-brass coping curb & fillet ([WORLD-AUD-58.3])
   sumpSlate: '#040D0E', // L=0.00345<=0.0165, Y=11.16, deep sunken storm-drain sump bed (> 4F abyssBg), minCR=6.11
   wallBrass: '#58411D', // L=0.05944, Y=67.29, wall-cap v1 cast tarnished sluice-brass weir keystone, minCR=4.29 vs wallRim
 });
@@ -3163,7 +3163,7 @@ function drawSealCourtCorridor(
     const cleatB0 = size * 0.76;
     const cleatB1 = size * 0.82;
     const cleatLW = size * 0.018;
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.12);
     ctx.lineWidth = cleatLW;
     ctx.beginPath();
     if (size >= 24) {
@@ -3844,7 +3844,7 @@ function drawSealCourtFloor(
     ctx.stroke();
 
     if (qx === 0 || qy === 0) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.12);
       ctx.lineWidth = slabLW;
       ctx.beginPath();
       if (qy === 0 && qx === 0) {
@@ -4230,7 +4230,7 @@ function drawAqueductCurbWeepSlot(
     ctx.fillRect(x + notchCross, y + notchStart, weepD, weepW);
   }
 
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.42);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
   ctx.lineWidth = Math.max(0.6, 0.75 * scale);
   ctx.beginPath();
   if (horiz) {
@@ -4407,7 +4407,7 @@ function drawAqueductCorridor(
     const curbLineW = Math.max(0.8, 0.95 * scale);
     const glintLineW = Math.max(0.7, 0.85 * scale);
     const lipOff = Math.min(Math.max(0.8, 0.9 * scale), Math.max(0, size * 0.06 - curbLineW * 0.5));
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
     ctx.lineWidth = curbLineW;
     ctx.beginPath();
     if (horiz) {
@@ -4424,7 +4424,7 @@ function drawAqueductCorridor(
     ctx.stroke();
 
     const glintOff = Math.min(lipOff * 1.4, Math.max(0, size * 0.06 - glintLineW * 0.5));
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.18);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.07);
     ctx.lineWidth = glintLineW;
     ctx.beginPath();
     if (horiz) {
@@ -5394,7 +5394,7 @@ function resolveBellRingStrokeStyle(
     let t2 = Math.imul(s ^ (s >>> 15), 1 | s);
     t2 = (t2 + Math.imul(t2 ^ (t2 >>> 7), 61 | t2)) ^ t2;
     const colorRoll = ((t2 ^ (t2 >>> 14)) >>> 0) / 4294967296;
-    return withAlpha(colorRoll < 0.65 ? palette.accentBright : PALETTE.clanEmber, 0.2);
+    return withAlpha(colorRoll < 0.65 ? palette.accentBright : PALETTE.clanEmber, 0.06);
   }
   return withAlpha(palette.wallTrimSubtle, 0.36);
 }
@@ -7334,7 +7334,7 @@ function drawBellGalleryCorridor(
       const curb0 = size * 0.17;
       const curb1 = size * 0.83;
       const curbLW = size * 0.018;
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
       ctx.lineWidth = curbLW;
       ctx.beginPath();
       if (horiz) {
@@ -7379,7 +7379,7 @@ function drawBellGalleryCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
       ctx.lineWidth = spineLW;
       ctx.beginPath();
       if (horiz) {
@@ -7395,7 +7395,7 @@ function drawBellGalleryCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.22);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
       ctx.lineWidth = spineLW;
       ctx.beginPath();
       if (horiz) {
@@ -7478,7 +7478,7 @@ function drawBellGalleryCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.22);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
       ctx.lineWidth = ribCrestLW;
       ctx.beginPath();
       if (horiz) {
@@ -7955,7 +7955,7 @@ function drawBellGalleryFloor(
 
     // Moonlit silver-amethyst NW chamfer bevel on 2x2 pavilion outer N/W edges (qx===0 || qy===0).
     if (qx === 0 || qy === 0) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
       ctx.lineWidth = slabLW;
       ctx.beginPath();
       if (qy === 0) {
@@ -8033,7 +8033,7 @@ function drawBellGalleryFloor(
     ctx.stroke();
 
     // Crisp silver-amethyst tuning-node corner clasps + 45-degree major medallion keystone ticks.
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
     ctx.lineWidth = claspLW;
     ctx.beginPath();
     if (parity === 0) {
