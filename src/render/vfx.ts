@@ -124,7 +124,7 @@ export interface VfxDirectorOptions {
 
 export type BattleVfxDirectorOptions = VfxDirectorOptions;
 
-export const VFX_TIMING_MS = {
+export const VFX_TIMING_MS = Object.freeze({
   hitFlash: 33,
   hitstopLight: 45,
   hitstopCrit: 75,
@@ -134,7 +134,7 @@ export const VFX_TIMING_MS = {
   bindSuccessTotal: 430,
   bindFailTotal: 400,
   bossIntroTotal: 1450,
-} as const;
+} as const);
 
 const HARD_MAX_PARTICLES = 80;
 const TIME_EPSILON_MS = 0.0001;
@@ -244,7 +244,14 @@ function getCachedImpactFlashGradient(
   secondaryColor: string,
   color: string,
 ): CanvasGradient | null {
-  if (typeof ctx.createRadialGradient !== 'function') {
+  let createRadialGradient: CanvasRenderingContext2D['createRadialGradient'];
+  try {
+    const fn = ctx.createRadialGradient;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    createRadialGradient = fn;
+  } catch {
     return null;
   }
   let cache = impactFlashGradientCacheByCtx.get(ctx);
@@ -264,13 +271,20 @@ function getCachedImpactFlashGradient(
   }
   let grad: CanvasGradient | null | undefined;
   try {
-    grad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1) as CanvasGradient | null | undefined;
-    if (grad == null || typeof grad.addColorStop !== 'function') {
+    grad = createRadialGradient.call(ctx, 0, 0, 0.08, 0, 0, 1) as
+      | CanvasGradient
+      | null
+      | undefined;
+    if (grad == null) {
       return null;
     }
-    grad.addColorStop(0, withAlpha(WARM_IVORY_GLOW, 0.78));
-    grad.addColorStop(0.48, withAlpha(secondaryColor, 0.42));
-    grad.addColorStop(1, withAlpha(color, 0));
+    const addColorStop = grad.addColorStop;
+    if (typeof addColorStop !== 'function') {
+      return null;
+    }
+    addColorStop.call(grad, 0, withAlpha(WARM_IVORY_GLOW, 0.78));
+    addColorStop.call(grad, 0.48, withAlpha(secondaryColor, 0.42));
+    addColorStop.call(grad, 1, withAlpha(color, 0));
   } catch {
     return null;
   }
@@ -1236,12 +1250,13 @@ const STATUS_COLOR_MAP: readonly (readonly [string, string])[] = [
 ];
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
-  if (typeof ctx.setLineDash === 'function') {
-    try {
-      ctx.setLineDash(segments);
-    } catch {
-      // Degrade cleanly on restricted/mock Canvas2D contexts without leaking ctx.save().
+  try {
+    const fn = ctx.setLineDash;
+    if (typeof fn === 'function') {
+      fn.call(ctx, segments);
     }
+  } catch {
+    // Degrade cleanly on restricted/mock Canvas2D contexts without leaking ctx.save().
   }
 }
 
@@ -1352,9 +1367,14 @@ function strokeRectSafe(
   w: number,
   h: number,
 ): void {
-  if (typeof ctx.strokeRect === 'function') {
-    ctx.strokeRect(x, y, w, h);
-    return;
+  try {
+    const fn = ctx.strokeRect;
+    if (typeof fn === 'function') {
+      fn.call(ctx, x, y, w, h);
+      return;
+    }
+  } catch {
+    // Fall back to path stroke when optional strokeRect getter/call throws.
   }
   if (!hasVfxPathOps(ctx)) {
     return;
@@ -1589,20 +1609,31 @@ function drawOutlinedText(
   ctx.miterLimit = 2;
   ctx.strokeStyle = PALETTE.inkDeep;
   ctx.lineWidth = safeStrokeWidth;
-  if (typeof ctx.strokeText === 'function') {
-    if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.strokeText(safeText, x, y, maxWidth);
-    } else {
-      ctx.strokeText(safeText, x, y);
+  const hasMaxWidth = maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0;
+  try {
+    const strokeText = ctx.strokeText;
+    if (typeof strokeText === 'function') {
+      if (hasMaxWidth) {
+        strokeText.call(ctx, safeText, x, y, maxWidth);
+      } else {
+        strokeText.call(ctx, safeText, x, y);
+      }
     }
+  } catch {
+    // Degrade cleanly on throwing/restricted Canvas2D strokeText getters or calls.
   }
   ctx.fillStyle = fillColor;
-  if (typeof ctx.fillText === 'function') {
-    if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.fillText(safeText, x, y, maxWidth);
-    } else {
-      ctx.fillText(safeText, x, y);
+  try {
+    const fillText = ctx.fillText;
+    if (typeof fillText === 'function') {
+      if (hasMaxWidth) {
+        fillText.call(ctx, safeText, x, y, maxWidth);
+      } else {
+        fillText.call(ctx, safeText, x, y);
+      }
     }
+  } catch {
+    // Degrade cleanly on throwing/restricted Canvas2D fillText getters or calls.
   }
 }
 
@@ -5335,30 +5366,34 @@ export class BattleVfxDirector {
     } catch {
       offCtx = null;
     }
-    if (
-      offCtx &&
-      typeof offCtx.createRadialGradient === 'function' &&
-      typeof offCtx.fillRect === 'function'
-    ) {
+    if (offCtx) {
       try {
-        const cx = clampedWidth * 0.5;
-        const cy = clampedHeight * 0.5;
-        const innerR = Math.min(clampedWidth, clampedHeight) * 0.24;
-        const outerR = Math.hypot(cx, cy);
-        const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
-          | CanvasGradient
-          | null
-          | undefined;
-        if (grad != null && typeof grad.addColorStop === 'function') {
-          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-          grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
-          if (typeof offCtx.clearRect === 'function') {
-            offCtx.clearRect(0, 0, clampedWidth, clampedHeight);
+        const createGrad = offCtx.createRadialGradient;
+        const fillRect = offCtx.fillRect;
+        if (typeof createGrad === 'function' && typeof fillRect === 'function') {
+          const cx = clampedWidth * 0.5;
+          const cy = clampedHeight * 0.5;
+          const innerR = Math.min(clampedWidth, clampedHeight) * 0.24;
+          const outerR = Math.hypot(cx, cy);
+          const grad = createGrad.call(offCtx, cx, cy, innerR, cx, cy, outerR) as
+            | CanvasGradient
+            | null
+            | undefined;
+          if (grad != null) {
+            const addColorStop = grad.addColorStop;
+            if (typeof addColorStop === 'function') {
+              addColorStop.call(grad, 0, withAlpha(PALETTE.bgAbyss, 0));
+              addColorStop.call(grad, 1, withAlpha(PALETTE.bgAbyss, 0.72));
+              const clearRect = offCtx.clearRect;
+              if (typeof clearRect === 'function') {
+                clearRect.call(offCtx, 0, 0, clampedWidth, clampedHeight);
+              }
+              offCtx.fillStyle = grad;
+              fillRect.call(offCtx, 0, 0, clampedWidth, clampedHeight);
+              this.bossVignetteCache = { canvas: off, w: clampedWidth, h: clampedHeight };
+              return;
+            }
           }
-          offCtx.fillStyle = grad;
-          offCtx.fillRect(0, 0, clampedWidth, clampedHeight);
-          this.bossVignetteCache = { canvas: off, w: clampedWidth, h: clampedHeight };
-          return;
         }
       } catch {
         // Degrade cleanly on restricted/mock offscreen Canvas2D contexts.
@@ -5424,44 +5459,52 @@ export class BattleVfxDirector {
   }
 
   public getCameraOffsetInto(out: { x: number; y: number }): { x: number; y: number } {
-    if (this.shakes.length === 0 || this.reducedMotion) {
-      out.x = 0;
-      out.y = 0;
-      return out;
+    let finalX = 0;
+    let finalY = 0;
+
+    if (this.shakes.length > 0 && !this.reducedMotion) {
+      const calmRecoilOnly = this.isReducedStimulus();
+      let rawX = 0;
+      let rawY = 0;
+
+      for (let i = 0; i < this.shakes.length; i++) {
+        const shake = this.shakes[i];
+        if (shake === undefined || shake.ageMs < 0 || shake.ageMs >= shake.durationMs) {
+          continue;
+        }
+        const progress = clamp(shake.ageMs / shake.durationMs, 0, 1);
+        const decay = (1 - progress) * (1 - progress);
+        const amp = shake.amplitude * decay;
+        if (calmRecoilOnly) {
+          // Under OS reducedStimulus (default full mode), eliminate 14-22Hz oscillatory jitter:
+          // emit only a gentle monotonic damped settle (0 < offset < 0.5x full, <= ~1.15px at shield_break amp=8).
+          const calmAmp = amp * OS_REDUCED_STIMULUS_SHAKE_FACTOR;
+          rawX += Math.cos(shake.phaseX) * calmAmp;
+          rawY += Math.sin(shake.phaseY) * calmAmp;
+        } else {
+          rawX += Math.cos(shake.phaseX + shake.ageMs * shake.freqX) * amp;
+          rawY += Math.sin(shake.phaseY + shake.ageMs * shake.freqY) * amp;
+        }
+      }
+
+      // Smooth monotonic soft-saturation at +/-6px preserves strict break > crit > hit hierarchy
+      // while honoring the photosensitivity displacement ceiling even when heavy shakes stack.
+      const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
+      const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
+      finalX = softX === 0 ? 0 : softX;
+      finalY = softY === 0 ? 0 : softY;
     }
 
-    const calmRecoilOnly = this.isReducedStimulus();
-    let rawX = 0;
-    let rawY = 0;
-
-    for (let i = 0; i < this.shakes.length; i++) {
-      const shake = this.shakes[i];
-      if (shake === undefined || shake.ageMs < 0 || shake.ageMs >= shake.durationMs) {
-        continue;
-      }
-      const progress = clamp(shake.ageMs / shake.durationMs, 0, 1);
-      const decay = (1 - progress) * (1 - progress);
-      const amp = shake.amplitude * decay;
-      if (calmRecoilOnly) {
-        // Under OS reducedStimulus (default full mode), eliminate 14-22Hz oscillatory jitter:
-        // emit only a gentle monotonic damped settle (0 < offset < 0.5x full, <= ~1.15px at shield_break amp=8).
-        const calmAmp = amp * OS_REDUCED_STIMULUS_SHAKE_FACTOR;
-        rawX += Math.cos(shake.phaseX) * calmAmp;
-        rawY += Math.sin(shake.phaseY) * calmAmp;
-      } else {
-        rawX += Math.cos(shake.phaseX + shake.ageMs * shake.freqX) * amp;
-        rawY += Math.sin(shake.phaseY + shake.ageMs * shake.freqY) * amp;
+    if (out != null && typeof out === 'object') {
+      try {
+        out.x = finalX;
+        out.y = finalY;
+        return out;
+      } catch {
+        // Fail closed on frozen, read-only, throwing-setter, or revoked-Proxy out objects.
       }
     }
-
-    // Smooth monotonic soft-saturation at +/-6px preserves strict break > crit > hit hierarchy
-    // while honoring the photosensitivity displacement ceiling even when heavy shakes stack.
-    const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
-    const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
-
-    out.x = softX === 0 ? 0 : softX;
-    out.y = softY === 0 ? 0 : softY;
-    return out;
+    return { x: finalX, y: finalY };
   }
 
   public getCameraOffset(): Point2D {
@@ -5709,8 +5752,15 @@ export class BattleVfxDirector {
     unitId: string,
     out: MutableUnitVfxTransform,
   ): UnitVfxTransform {
-    this.computeUnitTransform(unitId, out);
-    return out;
+    if (out != null && typeof out === 'object') {
+      try {
+        this.computeUnitTransform(unitId, out);
+        return out;
+      } catch {
+        // Fail closed on frozen, read-only, throwing-setter, or revoked-Proxy out objects.
+      }
+    }
+    return this.getUnitTransform(unitId);
   }
 
   public getUnitTransform(unitId: string): UnitVfxTransform {
@@ -6465,11 +6515,26 @@ export class BattleVfxDirector {
     let hasArcFreeOverlay = false;
     try {
       hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-      hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
-      hasOverlay = typeof ctx.fillRect === 'function';
-      hasArcFreeOverlay =
-        hasOverlay &&
-        (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+      if (!hasFullLayerContext) {
+        hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
+        hasOverlay = typeof ctx.fillRect === 'function';
+        if (hasOverlay) {
+          let hasText = false;
+          try {
+            hasText = typeof ctx.fillText === 'function';
+          } catch {
+            // Optional text getter threw; probe sibling below.
+          }
+          if (!hasText) {
+            try {
+              hasText = typeof ctx.strokeText === 'function';
+            } catch {
+              // Degrade cleanly on throwing strokeText getter.
+            }
+          }
+          hasArcFreeOverlay = hasText;
+        }
+      }
     } catch {
       return;
     }
@@ -6551,9 +6616,10 @@ export class BattleVfxDirector {
           }
           const batch = this.calloutDrawBatch;
           let useTransformReset = false;
-          if (typeof ctx.getTransform === 'function' && typeof ctx.setTransform === 'function') {
-            try {
-              const m = ctx.getTransform();
+          try {
+            const getTransform = ctx.getTransform;
+            if (typeof getTransform === 'function' && typeof ctx.setTransform === 'function') {
+              const m = getTransform.call(ctx);
               if (
                 m != null &&
                 Number.isFinite(m.a) && Number.isFinite(m.b) && Number.isFinite(m.c) &&
@@ -6563,9 +6629,9 @@ export class BattleVfxDirector {
                 batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
                 useTransformReset = true;
               }
-            } catch {
-              useTransformReset = false;
             }
+          } catch {
+            useTransformReset = false;
           }
           batch.useTransformReset = useTransformReset;
           batch.baseAlpha = readBaseAlpha(ctx);
@@ -16908,24 +16974,28 @@ export class BattleVfxDirector {
         }
         if (!drewCached) {
           let grad: CanvasGradient | null = null;
-          if (typeof ctx.createRadialGradient === 'function') {
-            try {
+          try {
+            const createGrad = ctx.createRadialGradient;
+            if (typeof createGrad === 'function') {
               const cx = width * 0.5;
               const cy = height * 0.5;
               const innerR = Math.min(width, height) * 0.24;
               const outerR = Math.hypot(cx, cy);
-              const candidate = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
+              const candidate = createGrad.call(ctx, cx, cy, innerR, cx, cy, outerR) as
                 | CanvasGradient
                 | null
                 | undefined;
-              if (candidate != null && typeof candidate.addColorStop === 'function') {
-                candidate.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-                candidate.addColorStop(1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
-                grad = candidate;
+              if (candidate != null) {
+                const addStop = candidate.addColorStop;
+                if (typeof addStop === 'function') {
+                  addStop.call(candidate, 0, withAlpha(PALETTE.bgAbyss, 0));
+                  addStop.call(candidate, 1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
+                  grad = candidate;
+                }
               }
-            } catch {
-              grad = null;
             }
+          } catch {
+            grad = null;
           }
           ctx.fillStyle = grad ?? withAlpha(PALETTE.bgAbyss, vignetteAlpha * 0.55);
           ctx.fillRect(0, 0, width, height);
@@ -17058,8 +17128,13 @@ export class BattleVfxDirector {
       );
 
       ctx.fillStyle = PALETTE.textOnAmber;
-      if (typeof ctx.fillText === 'function') {
-        ctx.fillText(badgeText, cx, badgeY + 0.5);
+      try {
+        const fillText = ctx.fillText;
+        if (typeof fillText === 'function') {
+          fillText.call(ctx, badgeText, cx, badgeY + 0.5);
+        }
+      } catch {
+        // Degrade cleanly on throwing/restricted Canvas2D fillText getters or calls.
       }
 
       // 32px serif boss title (`event.label`)
