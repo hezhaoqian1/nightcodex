@@ -16311,18 +16311,39 @@ export function mountHud(
     const rawBattleBinding =
       safeBattle !== null ? safeHudProp<unknown>(safeBattle, 'binding', null) : null;
     const hasSafeBattleBinding = isSafeHudRecord(rawBattleBinding);
+    // R69-B9N ([R168-2]): Snapshot all 6 options fields once via isSafeHudRecord + safeHudProp (0 TOCTOU / 0 revoked Proxy throws)
+    const safeOpts = isSafeHudRecord(options) ? options : null;
+    const optIsPreview =
+      safeOpts !== null && safeHudProp<unknown>(safeOpts, 'isPreview', false) === true;
+    const optInBattleOutro =
+      safeOpts !== null && safeHudProp<unknown>(safeOpts, 'inBattleOutro', false) === true;
+    const rawOptBattleHudAlpha =
+      safeOpts !== null ? safeHudProp<unknown>(safeOpts, 'battleHudAlpha', undefined) : undefined;
+    const optBattleHudAlpha =
+      typeof rawOptBattleHudAlpha === 'number' && Number.isFinite(rawOptBattleHudAlpha)
+        ? rawOptBattleHudAlpha
+        : undefined;
+    const rawOptMotionMode =
+      safeOpts !== null ? safeHudProp<unknown>(safeOpts, 'motionMode', undefined) : undefined;
+    const optMotionMode: 'full' | 'reduced' | undefined =
+      rawOptMotionMode === 'full' || rawOptMotionMode === 'reduced' ? rawOptMotionMode : undefined;
+    const rawOptReducedStimulus =
+      safeOpts !== null ? safeHudProp<unknown>(safeOpts, 'reducedStimulus', undefined) : undefined;
+    const optReducedStimulus: boolean | undefined =
+      typeof rawOptReducedStimulus === 'boolean' ? rawOptReducedStimulus : undefined;
+    const optOsReducedMotion =
+      safeOpts !== null && safeHudProp<unknown>(safeOpts, 'osReducedMotion', false) === true;
+
     const nextIsLiveBattlePhase =
-      vmPhase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
+      vmPhase === 'battle' && !optIsPreview && !optInBattleOutro;
     const nextBindingBaseVisible = safeBattle !== null && hasSafeBattleBinding;
     const nextHudAlpha =
-      nextIsLiveBattlePhase &&
-      options?.battleHudAlpha !== undefined &&
-      Number.isFinite(options.battleHudAlpha)
-        ? Math.max(0, Math.min(1, options.battleHudAlpha))
+      nextIsLiveBattlePhase && optBattleHudAlpha !== undefined
+        ? Math.max(0, Math.min(1, optBattleHudAlpha))
         : 1;
     const nextBindingHidden = nextHudAlpha <= 0.01 ? true : !nextBindingBaseVisible;
     const nextIsPartyBattlePhase =
-      vmPhase === 'battle' && safeBattle !== null && options?.inBattleOutro !== true;
+      vmPhase === 'battle' && safeBattle !== null && !optInBattleOutro;
     const hasExploreBlockingModal =
       safeHudProp<unknown>(vm, 'shrineOffer', null) != null ||
       safeHudProp<unknown>(vm, 'sanctuaryPrompt', null) != null ||
@@ -16338,7 +16359,7 @@ export function mountHud(
       vmPhase === 'base_camp';
     const inBattleNow = vmPhase === 'battle' || safeBattle !== null;
     const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
-    const nextInBattleOutro = options?.inBattleOutro === true;
+    const nextInBattleOutro = optInBattleOutro;
     const rawSaveNotice = safeHudProp<unknown>(vm, 'saveNotice', null);
     const safeSaveNotice = isSafeHudRecord(rawSaveNotice)
       ? (rawSaveNotice as unknown as NonNullable<UiViewModel['saveNotice']>)
@@ -16370,11 +16391,13 @@ export function mountHud(
       invalidateSteadyVisibleDialogCache();
     }
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
-    if (
-      inspectedPartySlot !== null &&
-      canInspectPartySlot(nextPartyUnits[inspectedPartySlot], nextIsPartyBattlePhase, nextHudAlpha >= 1)
-    ) {
-      premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
+    if (inspectedPartySlot !== null) {
+      const inspectedUnit = safeHudHasIndex(nextPartyUnits, inspectedPartySlot)
+        ? safeHudProp<UnitView | undefined>(nextPartyUnits, String(inspectedPartySlot), undefined)
+        : undefined;
+      if (canInspectPartySlot(inspectedUnit, nextIsPartyBattlePhase, nextHudAlpha >= 1)) {
+        premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
+      }
     }
 
     const rawDungeon = safeHudProp<unknown>(vm, 'dungeon', null);
@@ -16399,7 +16422,7 @@ export function mountHud(
     const rawChasing = dungeon !== null ? safeHudProp<unknown>(dungeon, 'chasingCount', undefined) : undefined;
     const safeChasing = rawChasing !== undefined ? safeInt(rawChasing as number, 0) : 0;
     const showChasing = vmPhase === 'explore' && safeChasing > 0;
-    const isPreviewMode = options?.isPreview === true;
+    const isPreviewMode = optIsPreview;
     const rawSaveStatusLabel = safeHudProp<unknown>(vm, 'saveStatusLabel', '');
     const rawSaveLabel = typeof rawSaveStatusLabel === 'string' ? rawSaveStatusLabel : '';
     const rawSeedLabelVal = safeHudProp<unknown>(vm, 'seedLabel', '');
@@ -16407,22 +16430,21 @@ export function mountHud(
     const rawSaveTone =
       safeSaveNotice !== null ? safeHudProp<unknown>(safeSaveNotice, 'tone', '') : '';
     const saveTone = typeof rawSaveTone === 'string' ? rawSaveTone : '';
-    const hasExplicitMotion =
-      options?.motionMode !== undefined || options?.reducedStimulus !== undefined;
+    const hasExplicitMotion = optMotionMode !== undefined || optReducedStimulus !== undefined;
     const existingDatasetMotion =
       container.dataset?.ncMotion === 'reduced' || container.dataset?.ncMotion === 'full'
         ? container.dataset.ncMotion
         : undefined;
-    let resolvedOsReduced = options?.osReducedMotion === true;
+    let resolvedOsReduced = optOsReducedMotion;
     let motionMode: 'full' | 'reduced';
-    if (options?.motionMode !== undefined) {
-      motionMode = options.motionMode;
-    } else if (options?.reducedStimulus !== undefined) {
-      motionMode = options.reducedStimulus ? 'reduced' : 'full';
+    if (optMotionMode !== undefined) {
+      motionMode = optMotionMode;
+    } else if (optReducedStimulus !== undefined) {
+      motionMode = optReducedStimulus ? 'reduced' : 'full';
     } else if (existingDatasetMotion !== undefined) {
       motionMode = existingDatasetMotion;
     } else {
-      resolvedOsReduced = options?.osReducedMotion === true || detectOsReducedMotion();
+      resolvedOsReduced = optOsReducedMotion || detectOsReducedMotion();
       // Default always stays `'full'`; OS `prefers-reduced-motion` only lowers shake/flash stimuli.
       motionMode = 'full';
     }
@@ -16572,7 +16594,7 @@ export function mountHud(
 
     // Auto-collapse top-right Minimap during combat, battle outro, and full-screen settlement so the
     // stage breathes cleanly and defeat/victory mount never redraws an invisible minimap behind the backdrop.
-    const isBattleLayout = vmPhase === 'battle' || options?.inBattleOutro === true;
+    const isBattleLayout = vmPhase === 'battle' || optInBattleOutro;
     const hideMinimapPanel =
       dungeon === null ||
       isBattleLayout ||
@@ -16747,8 +16769,17 @@ export function mountHud(
             lastLegendDense = isDenseLegend;
             setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
           }
-          // R69-B9L (16781 R149 #3 + [R166-R2-3]): Sync minimap legend 出口 icon with unlocked jade beacon state (default unlocked matching renderMinimap)
-          redrawMinimapLegendIcons(safeHudProp<unknown>(dungeon, 'stairsUnlocked', true) !== false);
+          // R69-B9L (16781 R149 #3 + [R166-R2-3]) + R69-B9N (16781 R151 #3): Sync minimap legend 出口 icon with
+          // unlocked jade beacon state, suppressing false unlocked ring while floorTelemetry reports 石阶·未寻 / 镇守锁.
+          const legendStairsStatus =
+            rawFloorTelemetry !== undefined && isSafeHudRecord(rawFloorTelemetry)
+              ? safeHudProp<unknown>(rawFloorTelemetry, 'stairsStatus', undefined)
+              : undefined;
+          const exitLegendUnlocked =
+            legendStairsStatus === 'undiscovered' || legendStairsStatus === 'locked_boss'
+              ? false
+              : safeHudProp<unknown>(dungeon, 'stairsUnlocked', true) !== false;
+          redrawMinimapLegendIcons(exitLegendUnlocked);
           const minimapChanged = !matchesMinimapCache(
             dungeon,
             cellsHash,
@@ -16789,8 +16820,8 @@ export function mountHud(
     // Party 3 fixed slots (per-slot signature memoization skips redundant DOM writes when unchanged)
     const suppressHitFeedback =
       isReducedMode ||
-      options?.reducedStimulus === true ||
-      (resolvedOsReduced && options?.reducedStimulus !== false);
+      optReducedStimulus === true ||
+      (resolvedOsReduced && optReducedStimulus !== false);
     lastInBattleForParty = inBattleNow;
     lastSuppressHitFeedback = suppressHitFeedback;
     const activeMatchupCtx = resolveBattleMatchupContext(
@@ -16815,7 +16846,7 @@ export function mountHud(
     const safeVmOnboardingMode =
       safeVmOnboarding !== null ? safeHudProp<unknown>(safeVmOnboarding, 'mode', '') : '';
     const rawOnboarding =
-      options?.isPreview === true ||
+      optIsPreview ||
       (hasExploreBlockingModal && safeVmOnboarding !== null && safeVmOnboardingMode === 'explore')
         ? null
         : safeVmOnboarding;
@@ -16830,7 +16861,7 @@ export function mountHud(
       vmPhase === 'battle' &&
       safeBattle !== null &&
       hasSafeBattleBinding &&
-      options?.inBattleOutro !== true;
+      !optInBattleOutro;
     lastIsPartyBattlePhase = nextIsPartyBattlePhase;
     currentBattleHudAlpha = nextHudAlpha;
     if (vmPhase !== 'battle' || safeBattle === null) {
@@ -16940,7 +16971,7 @@ export function mountHud(
           ) ?? null)
         : null;
 
-    applyBattleHudAlpha(options?.battleHudAlpha, true, lastResolvedHasLockedTarget);
+    applyBattleHudAlpha(optBattleHudAlpha, true, lastResolvedHasLockedTarget);
     if (
       (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) &&
       (lastInBattleOutro ||
@@ -16951,14 +16982,12 @@ export function mountHud(
       closePartyAffixPopover();
     }
     if (
-      options?.isPreview === true ||
-      options?.inBattleOutro === true ||
+      optIsPreview ||
+      optInBattleOutro ||
       vmPhase === 'victory' ||
       vmPhase === 'gameover' ||
       (vmPhase === 'explore' &&
-        (options?.battleHudAlpha === undefined ||
-          !Number.isFinite(options.battleHudAlpha) ||
-          options.battleHudAlpha >= 1))
+        (optBattleHudAlpha === undefined || optBattleHudAlpha >= 1))
     ) {
       applyBattleEntranceSkipHint(false);
     }

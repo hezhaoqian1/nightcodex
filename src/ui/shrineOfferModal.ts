@@ -889,12 +889,23 @@ export function mountShrineOfferModal(
 
   backdrop.appendChild(dialog);
 
+  const readShrineCb = <K extends keyof ShrineOfferModalCallbacks>(
+    key: K,
+  ): ShrineOfferModalCallbacks[K] | undefined => {
+    try {
+      const fn = callbacks?.[key];
+      return typeof fn === 'function' ? fn : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const onSkipClick = (): void => {
     if (destroyed || !openState) {
       return;
     }
     skipBtn.blur?.();
-    callbacks.onSkip();
+    readShrineCb('onSkip')?.();
   };
 
   function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -1267,7 +1278,7 @@ export function mountShrineOfferModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        callbacks.onUiSound?.('focus');
+        readShrineCb('onUiSound')?.('focus');
       }
       return;
     }
@@ -1287,7 +1298,7 @@ export function mountShrineOfferModal(
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
-          callbacks.onPick(mappedOptionIndex);
+          readShrineCb('onPick')?.(mappedOptionIndex);
         }
         return;
       }
@@ -1306,7 +1317,7 @@ export function mountShrineOfferModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        callbacks.onSkip();
+        readShrineCb('onSkip')?.();
       }
     }
   };
@@ -2017,7 +2028,7 @@ function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
             return;
           }
           card.blur?.();
-          callbacks.onPick(optionIndex);
+          readShrineCb('onPick')?.(optionIndex);
         };
         card.addEventListener('click', handlePick);
         nextListenerCleanups.push(() => {

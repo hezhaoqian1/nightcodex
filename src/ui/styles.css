@@ -1834,7 +1834,7 @@
   max-height: 164px;
   overflow-y: auto;
   scroll-snap-type: y proximity;
-  scroll-padding-top: 6px;
+  scroll-padding-top: 7px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
@@ -1857,12 +1857,15 @@
   outline-offset: 2px;
 }
 
-/* R69-B9M (16781 R149 #5): Snap target inspector sections cleanly at top when scrolling long boss cards */
+/* R69-B9M + R69-B9N (16781 R151 #1 / [R168-6]): Include .nc-target-pop-switcher, .nc-target-pop-stats & .nc-target-pop-affixes so scrollTop=0 is an exact snap point on open and every section aligns cleanly */
+.nc-target-popover > .nc-target-pop-switcher,
 .nc-target-popover > .nc-target-pop-head,
+.nc-target-popover > .nc-target-pop-stats,
 .nc-target-popover > .nc-target-pop-intent,
 .nc-target-popover > .nc-target-pop-boss,
 .nc-target-popover > .nc-target-pop-statuses,
-.nc-target-popover > .nc-target-pop-clan {
+.nc-target-popover > .nc-target-pop-clan,
+.nc-target-popover > .nc-target-pop-affixes {
   scroll-snap-align: start;
 }
 
@@ -2318,8 +2321,6 @@
   width: min(458px, calc(100vw - 822px));
   max-height: 164px;
   overflow-y: auto;
-  scroll-snap-type: y proximity;
-  scroll-padding-top: 6px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
@@ -2351,8 +2352,6 @@
   width: min(458px, calc(100vw - 822px));
   max-height: 164px;
   overflow-y: auto;
-  scroll-snap-type: y proximity;
-  scroll-padding-top: 6px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
@@ -6055,6 +6054,15 @@
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 3px;
   }
+
+  /* R69-B9N ([R168-4]): Extend 7+-chip compaction into 1440x900 (210px inner panel) using :where() */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 3px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
 }
 
 /* R69-B3: Height-guarded 1440p+ bottom-HUD responsive balance (strictly monotonic 1280->1440->1680+, zero 1440x680 compact clobber, zero 1920x920 coach protrusion) */
@@ -6233,6 +6241,7 @@
   .nc-binding-bar > .nc-target-popover {
     max-height: 132px;
     padding: 5px 10px;
+    scroll-padding-top: 5px;
     gap: 3px;
     line-height: 1.25;
   }
@@ -7099,6 +7108,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.5;
+  text-wrap: pretty;
 }
 
 .nc-codex-stats-grid {
@@ -8675,6 +8685,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.35;
+  text-wrap: balance;
 }
 
 .nc-altar-cta {
@@ -9319,6 +9330,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-primary);
   line-height: 1.45;
+  text-wrap: pretty;
 }
 
 .nc-elite-trial-modifier-headline {
@@ -9334,6 +9346,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-primary);
   line-height: 1.45;
+  text-wrap: pretty;
 }
 
 .nc-elite-trial-enemy-strip {
@@ -9356,6 +9369,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.35;
+  text-wrap: balance;
 }
 
 /* R69-B8P (16781 R130 Ugliest #1): Unify Elite Trial with 11/12/13/14 3px left-rail tonal bands, cool nocturnal surfaces (WCAG AA + 3-CVD), bold amber numeric tokens & flat leave-note divider (preserves R54/R55 base selector locks above & downstream compact @media padding via :where) */
@@ -10241,6 +10255,7 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.45;
   color: var(--nc-text-primary);
+  text-wrap: pretty;
 }
 
 .nc-settlement-bound-box {
@@ -10886,6 +10901,7 @@
   .nc-target-popover {
     max-height: 132px;
     padding: 3px 8px 4px;
+    scroll-padding-top: 3px;
     gap: 2px;
   }
 
@@ -10898,6 +10914,7 @@
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     max-height: 129px;
     padding: 2px 8px 3px;
+    scroll-padding-top: 2px;
     gap: 1px;
   }
 
@@ -11721,6 +11738,15 @@
     letter-spacing: 0;
   }
 
+  /* R69-B9N ([R168-4]): Extend 7+-chip compaction across all <=780px viewports (including 1440x720) */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 2px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
+
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 196px;
   }
@@ -11928,6 +11954,17 @@
 @media (min-width: 1121px) and (max-width: 1439px) and (min-height: 681px) and (max-height: 780px) {
   .nc-hud--battle.nc-hud--synergies-active > .nc-coach-strip--battle {
     bottom: 144px;
+  }
+
+  /* R69-B9N (16781 R151 #2): At 1280x720 (206px party slots), keep full 烬N+X% and 易伤N visible when no switch-forecast badge occupies the row (~82-88px spare room) while preserving r69-b8h/b9k/b9l rules above */
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-ember-pct-ext,
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-vuln-label-ext {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
   }
 }
 
@@ -12847,6 +12884,15 @@
     padding: 1px 3px;
     letter-spacing: 0;
   }
+
+  /* R69-B9N ([R168-4]): Extend 7+-chip compaction into compact 1024x640 (162px inner panel) */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 2px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
 }
 
 @media (max-height: 660px) {
@@ -13475,6 +13521,7 @@
   .nc-binding-bar > .nc-target-popover {
     max-height: 208px;
     padding: 5px 10px;
+    scroll-padding-top: 5px;
     gap: 3px;
     line-height: 1.25;
   }
