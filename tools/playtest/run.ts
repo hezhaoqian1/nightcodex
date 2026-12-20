@@ -1025,8 +1025,7 @@ export function hasConstituentLowHz(
     });
     const ownHz =
       entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
-      Number.isFinite(entry.medianMs) &&
-      entry.medianMs > 0
+      effectiveHzFromMedianMs(entry.medianMs) > 0
         ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz })
         : 0;
     if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {

@@ -164,6 +164,7 @@ export interface UiLayoutOverflowSample {
     | 'pact_replace_diff_overflow'
     | 'battle_popover_overflow'
     | 'modal_card_overflow'
+    | 'codex_grid_overflow_cue_missing'
     | 'whisper_bar_modal_bleed'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
@@ -203,6 +204,7 @@ export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']
     case 'pact_replace_diff_overflow':
     case 'battle_popover_overflow':
     case 'modal_card_overflow':
+    case 'codex_grid_overflow_cue_missing':
     case 'whisper_bar_modal_bleed':
     case 'floor_chip_overflow':
     case 'topbar_overflow':
@@ -2257,6 +2259,141 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const sel = modalCardSelectors[i];
       checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
     }
+    // [R60-4] Batch 11P R69-B8U (src/ui/codexModal.ts:1756-1769): when .nc-codex-grid-pane
+    // has vertical overflow (maxScroll > 4 && scrollTop < maxScroll - 4), require active
+    // .nc-codex-grid-wrap--has-more-below class AND visible, non-empty, in-bounds
+    // .nc-codex-grid-scroll-cue inside .nc-codex-grid-wrap.
+    const codexWrapEl = document.querySelector('.nc-codex-grid-wrap');
+    const codexPaneEl =
+      codexWrapEl && typeof codexWrapEl.querySelector === 'function'
+        ? codexWrapEl.querySelector('.nc-codex-grid-pane')
+        : document.querySelector('.nc-codex-grid-pane');
+    if (codexWrapEl && codexPaneEl) {
+      const codexHidden = Boolean(
+        codexWrapEl.hidden ||
+          codexPaneEl.hidden ||
+          (typeof codexWrapEl.closest === 'function' && codexWrapEl.closest('[hidden]')) ||
+          (typeof codexPaneEl.closest === 'function' && codexPaneEl.closest('[hidden]')),
+      );
+      if (!codexHidden) {
+        const rawClientH = codexPaneEl.clientHeight;
+        const rawScrollH = codexPaneEl.scrollHeight;
+        const rawScrollT = codexPaneEl.scrollTop;
+        const clientH =
+          typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+        const scrollH =
+          typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+        const scrollT =
+          typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+        const maxScroll = scrollH - clientH;
+        if (clientH > 0 && scrollH > 0 && maxScroll > 4 && scrollT < maxScroll - 4) {
+          let codexWrapCssVisible = true;
+          if (typeof window.getComputedStyle === 'function') {
+            try {
+              const wrapStyle = window.getComputedStyle(codexWrapEl);
+              const wrapOpacity = Number.parseFloat(String(wrapStyle?.opacity ?? '1'));
+              if (
+                wrapStyle?.display === 'none' ||
+                wrapStyle?.visibility === 'hidden' ||
+                (Number.isFinite(wrapOpacity) && wrapOpacity <= 0)
+              ) {
+                codexWrapCssVisible = false;
+              }
+            } catch {
+              codexWrapCssVisible = true;
+            }
+          }
+          if (codexWrapCssVisible) {
+          const hasMoreClass =
+            codexWrapEl.classList && typeof codexWrapEl.classList.contains === 'function'
+              ? Boolean(codexWrapEl.classList.contains('nc-codex-grid-wrap--has-more-below'))
+              : typeof codexWrapEl.className === 'string' &&
+                (' ' + codexWrapEl.className + ' ')
+                  .replace(/\\s+/g, ' ')
+                  .indexOf(' nc-codex-grid-wrap--has-more-below ') !== -1;
+          const cueEl =
+            typeof codexWrapEl.querySelector === 'function'
+              ? codexWrapEl.querySelector('.nc-codex-grid-scroll-cue')
+              : document.querySelector('.nc-codex-grid-scroll-cue');
+          let cueVisible = Boolean(
+            cueEl &&
+              !cueEl.hidden &&
+              !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+          );
+          if (cueVisible && cueEl && typeof window.getComputedStyle === 'function') {
+            try {
+              const cueStyle = window.getComputedStyle(cueEl);
+              const cueOpacity = Number.parseFloat(String(cueStyle?.opacity ?? '1'));
+              if (
+                cueStyle?.display === 'none' ||
+                cueStyle?.visibility === 'hidden' ||
+                (Number.isFinite(cueOpacity) && cueOpacity <= 0)
+              ) {
+                cueVisible = false;
+              }
+            } catch {
+              cueVisible = false;
+            }
+          }
+          const cueText = cueVisible && cueEl ? String(cueEl.textContent || '').trim() : '';
+          let cueRectOk = cueVisible;
+          if (cueVisible && cueEl && typeof cueEl.getBoundingClientRect === 'function') {
+            try {
+              const cr = cueEl.getBoundingClientRect();
+              const wr =
+                typeof codexWrapEl.getBoundingClientRect === 'function'
+                  ? codexWrapEl.getBoundingClientRect()
+                  : null;
+              const rightBound =
+                wr && Number.isFinite(wr.right) && wr.right > 0
+                  ? windowViewportRight > 0
+                    ? Math.min(wr.right, windowViewportRight)
+                    : wr.right
+                  : windowViewportRight;
+              const topBound = wr && Number.isFinite(wr.top) ? Math.max(0, wr.top) : 0;
+              const bottomBound =
+                wr && Number.isFinite(wr.bottom) && wr.bottom > 0
+                  ? windowViewportBottom > 0
+                    ? Math.min(wr.bottom, windowViewportBottom)
+                    : wr.bottom
+                  : windowViewportBottom;
+              cueRectOk = Boolean(
+                cr &&
+                  Number.isFinite(cr.width) &&
+                  cr.width > 0 &&
+                  Number.isFinite(cr.height) &&
+                  cr.height > 0 &&
+                  (rightBound <= 0 || cr.right <= rightBound + 2) &&
+                  (bottomBound <= 0 ||
+                    (Number.isFinite(cr.top) &&
+                      cr.top < bottomBound &&
+                      Number.isFinite(cr.bottom) &&
+                      cr.bottom > topBound)),
+              );
+            } catch {
+              cueRectOk = false;
+            }
+          }
+          if (!hasMoreClass || !cueVisible || cueText.length === 0 || !cueRectOk) {
+            uiLayoutOverflows.push({
+              kind: 'codex_grid_overflow_cue_missing',
+              selector: '.nc-codex-grid-wrap .nc-codex-grid-scroll-cue',
+              axis: 'y',
+              scrollPx: Math.round(scrollH - scrollT),
+              clientPx: Math.round(clientH),
+              sampleText:
+                'class=' +
+                String(hasMoreClass) +
+                ' cue=' +
+                String(cueVisible) +
+                ' rect=' +
+                String(cueRectOk),
+            });
+          }
+          }
+        }
+      }
+    }
     const readRenderedBoxHeight = (el, allowZeroOpacity) => {
       if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) {
         return 0;
@@ -4149,10 +4286,6 @@ export function aggregateProbeTelemetry(
             }
           : sole.framePacing;
     const segMedianMsValid = effectiveHzFromMedianMs(baseSoleFramePacing.medianMs) > 0;
-    const segSubMsCorrupt =
-      !segMedianMsValid &&
-      Number.isFinite(baseSoleFramePacing.medianMs) &&
-      baseSoleFramePacing.medianMs > 0;
     const segMedianMs = segMedianMsValid ? baseSoleFramePacing.medianMs : undefined;
     const segEffectiveHz =
       segMedianMsValid &&
@@ -4221,18 +4354,10 @@ export function aggregateProbeTelemetry(
         ...entry,
         ...(entry.segmentMedianMs !== undefined
           ? {}
-          : segMedianMs !== undefined
-            ? { segmentMedianMs: segMedianMs }
-            : segSubMsCorrupt
-              ? { segmentMedianMs: baseSoleFramePacing.medianMs }
-              : {}),
+          : { segmentMedianMs: segMedianMs !== undefined ? segMedianMs : baseSoleFramePacing.medianMs }),
         ...(entry.segmentEffectiveHz !== undefined
           ? {}
-          : segEffectiveHz !== undefined
-            ? { segmentEffectiveHz: segEffectiveHz }
-            : segSubMsCorrupt
-              ? { segmentEffectiveHz: 0 }
-              : {}),
+          : { segmentEffectiveHz: segEffectiveHz !== undefined ? segEffectiveHz : 0 }),
       })),
       resumeTimeoutCount: accumulateResumeTimeoutCount(0, sole.resumeTimeoutCount),
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
@@ -4285,10 +4410,6 @@ export function aggregateProbeTelemetry(
         : [],
     );
     const segMedianValid = effectiveHzFromMedianMs(seg.framePacing.medianMs) > 0;
-    const segSubMsCorrupt =
-      !segMedianValid &&
-      Number.isFinite(seg.framePacing.medianMs) &&
-      seg.framePacing.medianMs > 0;
     const segEffectiveValid =
       segMedianValid &&
       Number.isFinite(seg.framePacing.effectiveHz) &&
@@ -4348,18 +4469,10 @@ export function aggregateProbeTelemetry(
         segmentBattleIndex: entry.segmentBattleIndex ?? entry.battleIndex,
         ...(entry.segmentMedianMs !== undefined
           ? {}
-          : segMedianMs !== undefined
-            ? { segmentMedianMs: segMedianMs }
-            : segSubMsCorrupt
-              ? { segmentMedianMs: seg.framePacing.medianMs }
-              : {}),
+          : { segmentMedianMs: segMedianMs !== undefined ? segMedianMs : seg.framePacing.medianMs }),
         ...(entry.segmentEffectiveHz !== undefined
           ? {}
-          : segEffectiveHz !== undefined
-            ? { segmentEffectiveHz: segEffectiveHz }
-            : segSubMsCorrupt
-              ? { segmentEffectiveHz: 0 }
-              : {}),
+          : { segmentEffectiveHz: segEffectiveHz !== undefined ? segEffectiveHz : 0 }),
         battleIndex: battleEntries.length + 1,
       });
     }
