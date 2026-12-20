@@ -516,16 +516,37 @@ export function getStatusStacks(unit: CreatureInstance, statusId: string): numbe
     return 0;
   }
   if (statusId === STATUS_WEAKNESS) {
-    return clampInt(unit.weakness, 0, MAX_WEAKNESS_STACKS_LOCAL);
+    try {
+      return clampInt(unit.weakness, 0, MAX_WEAKNESS_STACKS_LOCAL);
+    } catch {
+      return 0;
+    }
   }
-  if (!Array.isArray(unit.statuses)) {
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
     return 0;
   }
+  const meta = readSafeArrayMeta(rawStatuses, MAX_SAFE_STATUSES_SCAN);
+  if (meta.kind !== 'array' || meta.scanLength === 0) {
+    return 0;
+  }
+  const arr = rawStatuses as readonly unknown[];
   const cap = maxStacksForStatus(statusId);
   let total = 0;
-  for (const st of unit.statuses) {
-    if (st != null && st.id === statusId) {
-      total = Math.min(cap, total + clampInt(st.stacks, 0, cap));
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(arr, i);
+    if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+      continue;
+    }
+    try {
+      const st = slot.value as StatusEffectState;
+      if (st.id === statusId) {
+        total = Math.min(cap, total + clampInt(st.stacks, 0, cap));
+      }
+    } catch {
+      continue;
     }
   }
   return total;
@@ -543,15 +564,37 @@ export function setStatusStacks(
   const maxStacks = maxStacksForStatus(statusId);
   const clamped = clampInt(nextStacks, 0, maxStacks);
   if (statusId === STATUS_WEAKNESS) {
-    return clamped === unit.weakness ? unit : { ...unit, weakness: clamped };
+    try {
+      return clamped === unit.weakness ? unit : { ...unit, weakness: clamped };
+    } catch {
+      return unit;
+    }
   }
 
   const safeDuration = clampInt(duration, 0, MAX_STATUS_STACKS);
   const filtered: StatusEffectState[] = [];
-  const existingStatuses = Array.isArray(unit.statuses) ? unit.statuses : [];
-  for (const st of existingStatuses) {
-    if (st != null && st.id !== statusId && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0) {
-      filtered.push(st);
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
+    rawStatuses = undefined;
+  }
+  const meta = readSafeArrayMeta(rawStatuses, MAX_SAFE_STATUSES_SCAN);
+  if (meta.kind === 'array' && meta.scanLength > 0) {
+    const arr = rawStatuses as readonly unknown[];
+    for (let i = 0; i < meta.scanLength; i += 1) {
+      const slot = readSafeOwnElement(arr, i);
+      if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+        continue;
+      }
+      try {
+        const st = slot.value as StatusEffectState;
+        if (st.id !== statusId && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0) {
+          filtered.push(st);
+        }
+      } catch {
+        continue;
+      }
     }
   }
   if (clamped > 0) {
@@ -559,10 +602,14 @@ export function setStatusStacks(
   }
   filtered.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-  return {
-    ...unit,
-    statuses: filtered,
-  };
+  try {
+    return {
+      ...unit,
+      statuses: filtered,
+    };
+  } catch {
+    return unit;
+  }
 }
 
 export function addStatusStacks(
@@ -661,7 +708,12 @@ export function applyCorrodeEndOfTurn(
     };
   }
   const stacks = getStatusStacks(unit, STATUS_CORRODE);
-  if (!Number.isFinite(unit.hp) || unit.hp <= 0 || stacks <= 0) {
+  let rawHp: unknown;
+  let rawShield: unknown;
+  try {
+    rawHp = unit.hp;
+    rawShield = unit.shield;
+  } catch {
     return {
       updatedUnit: unit,
       damageTotal: 0,
@@ -672,21 +724,55 @@ export function applyCorrodeEndOfTurn(
       remainingCorrode: stacks,
     };
   }
+  const hasPositiveFiniteHp = typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0;
+  const safeHp = hasPositiveFiniteHp ? Math.floor(rawHp as number) : 0;
+  if (safeHp <= 0 || stacks <= 0) {
+    let nextUnit = unit;
+    if (hasPositiveFiniteHp && safeHp === 0) {
+      try {
+        nextUnit = { ...unit, hp: 0 };
+      } catch {
+        nextUnit = unit;
+      }
+    }
+    return {
+      updatedUnit: nextUnit,
+      damageTotal: 0,
+      blockedByShield: 0,
+      hpDamage: 0,
+      shieldBroken: false,
+      fainted: false,
+      remainingCorrode: stacks,
+    };
+  }
   const dot = computeCorrodeDot(stacks, side);
-  const safeShield = normalizeStatusShield(unit.shield);
+  const safeShield = normalizeStatusShield(typeof rawShield === 'number' ? rawShield : 0);
   const blockedByShield = Math.min(safeShield, dot);
   const nextShield = safeShield - blockedByShield;
-  const hpDamage = Math.min(unit.hp, dot - blockedByShield);
-  const nextHp = unit.hp - hpDamage;
+  const hpDamage = Math.min(safeHp, dot - blockedByShield);
+  const nextHp = safeHp - hpDamage;
   const shieldBroken = safeShield > 0 && nextShield === 0;
-  const fainted = unit.hp > 0 && nextHp === 0;
+  const fainted = safeHp > 0 && nextHp === 0;
   const remainingCorrode = Math.max(0, stacks - 1);
 
-  const afterDamage: CreatureInstance = {
-    ...unit,
-    shield: nextShield,
-    hp: nextHp,
-  };
+  let afterDamage: CreatureInstance;
+  try {
+    afterDamage = {
+      ...unit,
+      shield: nextShield === 0 ? 0 : nextShield,
+      hp: nextHp === 0 ? 0 : nextHp,
+    };
+  } catch {
+    return {
+      updatedUnit: unit,
+      damageTotal: 0,
+      blockedByShield: 0,
+      hpDamage: 0,
+      shieldBroken: false,
+      fainted: false,
+      remainingCorrode: stacks,
+    };
+  }
   const updatedUnit = setStatusStacks(afterDamage, STATUS_CORRODE, remainingCorrode);
 
   return {
@@ -838,17 +924,23 @@ function snapshotValidStatusesArray(
         allReusable = false;
         continue;
       }
-      const itemReusable =
-        stShellIntact && !Object.is(stacks, -0) && !Object.is(duration, -0);
+      const stacksIsInt = Number.isInteger(stacks) && !Object.is(stacks, -0);
+      const durationIsInt = Number.isInteger(duration) && !Object.is(duration, -0);
+      if (!stacksIsInt || !durationIsInt) {
+        allClean = false;
+      }
+      const itemReusable = stShellIntact && stacksIsInt && durationIsInt;
       if (itemReusable) {
         out.push(st);
       } else {
         allReusable = false;
+        const flooredStacks = Math.floor(stacks);
+        const flooredDuration = Math.floor(duration);
         out.push(
           markSimOwnedPlainRef({
             id,
-            stacks: stacks === 0 ? 0 : stacks,
-            duration: duration === 0 ? 0 : duration,
+            stacks: flooredStacks === 0 ? 0 : flooredStacks,
+            duration: flooredDuration === 0 ? 0 : flooredDuration,
           }),
         );
       }
@@ -924,35 +1016,44 @@ function snapshotOrInspectCreature(
 
     const isClean =
       typeof rawLevel === 'number' &&
-      Number.isFinite(rawLevel) &&
+      Number.isInteger(rawLevel) &&
+      !Object.is(rawLevel, -0) &&
       typeof rawHp === 'number' &&
-      Number.isFinite(rawHp) &&
+      Number.isInteger(rawHp) &&
+      !Object.is(rawHp, -0) &&
       typeof rawMaxHp === 'number' &&
-      Number.isFinite(rawMaxHp) &&
+      Number.isInteger(rawMaxHp) &&
       rawMaxHp > 0 &&
       typeof rawAtk === 'number' &&
-      Number.isFinite(rawAtk) &&
+      Number.isInteger(rawAtk) &&
+      !Object.is(rawAtk, -0) &&
       typeof rawDef === 'number' &&
-      Number.isFinite(rawDef) &&
+      Number.isInteger(rawDef) &&
+      !Object.is(rawDef, -0) &&
       typeof rawSpd === 'number' &&
-      Number.isFinite(rawSpd) &&
+      Number.isInteger(rawSpd) &&
+      !Object.is(rawSpd, -0) &&
       typeof rawShield === 'number' &&
-      Number.isFinite(rawShield) &&
+      Number.isInteger(rawShield) &&
       rawShield >= 0 &&
       rawShield <= MAX_STATUS_SHIELD &&
-      Number.isInteger(rawShield) &&
       !Object.is(rawShield, -0) &&
       typeof rawCharge === 'number' &&
-      Number.isFinite(rawCharge) &&
+      Number.isInteger(rawCharge) &&
+      !Object.is(rawCharge, -0) &&
       typeof rawMaxCharge === 'number' &&
-      Number.isFinite(rawMaxCharge) &&
+      Number.isInteger(rawMaxCharge) &&
       rawMaxCharge > 0 &&
       typeof rawWeakness === 'number' &&
-      Number.isFinite(rawWeakness) &&
+      Number.isInteger(rawWeakness) &&
+      !Object.is(rawWeakness, -0) &&
       typeof rawHostility === 'number' &&
-      Number.isFinite(rawHostility) &&
+      Number.isInteger(rawHostility) &&
+      !Object.is(rawHostility, -0) &&
       (rawPowerScaleBp === undefined ||
-        (typeof rawPowerScaleBp === 'number' && Number.isFinite(rawPowerScaleBp))) &&
+        (typeof rawPowerScaleBp === 'number' &&
+          Number.isInteger(rawPowerScaleBp) &&
+          !Object.is(rawPowerScaleBp, -0))) &&
       skillIdsSnap.valid &&
       statusesSnap.valid &&
       affixesSnap.valid;
@@ -966,15 +1067,6 @@ function snapshotOrInspectCreature(
           (rawElement === undefined || typeof rawElement === 'string') &&
           (rawClan === undefined || typeof rawClan === 'string') &&
           (rawRow === undefined || typeof rawRow === 'string') &&
-          !Object.is(rawLevel, -0) &&
-          !Object.is(rawHp, -0) &&
-          !Object.is(rawAtk, -0) &&
-          !Object.is(rawDef, -0) &&
-          !Object.is(rawSpd, -0) &&
-          !Object.is(rawCharge, -0) &&
-          !Object.is(rawWeakness, -0) &&
-          !Object.is(rawHostility, -0) &&
-          !Object.is(rawPowerScaleBp, -0) &&
           skillIdsSnap.reusable &&
           statusesSnap.reusable &&
           affixesSnap.reusable));
@@ -984,21 +1076,26 @@ function snapshotOrInspectCreature(
     }
 
     const safeMaxHp =
-      typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0 ? rawMaxHp : 1;
+      typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0
+        ? Math.max(1, Math.floor(rawMaxHp))
+        : 1;
     const safeHp = isClean
       ? (rawHp as number)
       : typeof rawHp === 'number' && Number.isFinite(rawHp)
-        ? Math.min(safeMaxHp, Math.max(0, rawHp))
+        ? Math.min(safeMaxHp, Math.max(0, Math.floor(rawHp)))
         : 0;
     const safeMaxCharge =
       typeof rawMaxCharge === 'number' && Number.isFinite(rawMaxCharge) && rawMaxCharge > 0
-        ? rawMaxCharge
+        ? Math.max(1, Math.floor(rawMaxCharge))
         : 3;
     const safeCharge = isClean
       ? (rawCharge as number)
       : Math.min(
           safeMaxCharge,
-          Math.max(0, typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? rawCharge : 0),
+          Math.max(
+            0,
+            typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? Math.floor(rawCharge) : 0,
+          ),
         );
     const safeShield = isClean ? (rawShield as number) : normalizeStatusShield(rawShield as number);
     const safeWeakness = isClean
@@ -1007,30 +1104,33 @@ function snapshotOrInspectCreature(
           MAX_WEAKNESS_STACKS_LOCAL,
           Math.max(
             0,
-            typeof rawWeakness === 'number' && Number.isFinite(rawWeakness) ? rawWeakness : 0,
+            typeof rawWeakness === 'number' && Number.isFinite(rawWeakness)
+              ? Math.floor(rawWeakness)
+              : 0,
           ),
         );
     const safeHostility = isClean
       ? (rawHostility as number)
       : typeof rawHostility === 'number' && Number.isFinite(rawHostility) && rawHostility > 0
-        ? rawHostility
+        ? Math.floor(rawHostility)
         : 0;
     const safeLevel = isClean
       ? (rawLevel as number)
       : typeof rawLevel === 'number' && Number.isFinite(rawLevel) && rawLevel > 0
-        ? Math.floor(rawLevel)
+        ? Math.max(1, Math.floor(rawLevel))
         : 1;
-    const safeAtk = typeof rawAtk === 'number' && Number.isFinite(rawAtk) ? rawAtk : 1;
+    const safeAtk =
+      typeof rawAtk === 'number' && Number.isFinite(rawAtk) ? Math.floor(rawAtk) : 1;
     const safeDef =
-      typeof rawDef === 'number' && Number.isFinite(rawDef) ? (rawDef === 0 ? 0 : rawDef) : 0;
-    const safeSpd = typeof rawSpd === 'number' && Number.isFinite(rawSpd) ? rawSpd : 1;
+      typeof rawDef === 'number' && Number.isFinite(rawDef) ? Math.floor(rawDef) : 0;
+    const safeSpd =
+      typeof rawSpd === 'number' && Number.isFinite(rawSpd) ? Math.floor(rawSpd) : 1;
     const hasPowerScaleBp = rawPowerScaleBp !== undefined;
-    const safePowerScaleBp =
+    const flooredPowerScaleBp =
       typeof rawPowerScaleBp === 'number' && Number.isFinite(rawPowerScaleBp)
-        ? rawPowerScaleBp === 0
-          ? 0
-          : rawPowerScaleBp
+        ? Math.floor(rawPowerScaleBp)
         : BP_UNIT;
+    const safePowerScaleBp = flooredPowerScaleBp === 0 ? 0 : flooredPowerScaleBp;
 
     const materialized: Record<string, unknown> = {
       uid: typeof rawUid === 'string' ? rawUid : '',
@@ -1042,7 +1142,7 @@ function snapshotOrInspectCreature(
       hp: safeHp === 0 ? 0 : safeHp,
       maxHp: safeMaxHp,
       atk: safeAtk === 0 ? 0 : safeAtk,
-      def: safeDef,
+      def: safeDef === 0 ? 0 : safeDef,
       spd: safeSpd === 0 ? 0 : safeSpd,
       shield: safeShield === 0 ? 0 : safeShield,
       charge: safeCharge === 0 ? 0 : safeCharge,
