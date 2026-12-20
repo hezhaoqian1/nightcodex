@@ -124,7 +124,7 @@ export interface VfxDirectorOptions {
 
 export type BattleVfxDirectorOptions = VfxDirectorOptions;
 
-export const VFX_TIMING_MS = {
+export const VFX_TIMING_MS = Object.freeze({
   hitFlash: 33,
   hitstopLight: 45,
   hitstopCrit: 75,
@@ -134,7 +134,7 @@ export const VFX_TIMING_MS = {
   bindSuccessTotal: 430,
   bindFailTotal: 400,
   bossIntroTotal: 1450,
-} as const;
+} as const);
 
 const HARD_MAX_PARTICLES = 80;
 const TIME_EPSILON_MS = 0.0001;
@@ -244,7 +244,14 @@ function getCachedImpactFlashGradient(
   secondaryColor: string,
   color: string,
 ): CanvasGradient | null {
-  if (typeof ctx.createRadialGradient !== 'function') {
+  let createRadialGradient: CanvasRenderingContext2D['createRadialGradient'];
+  try {
+    const fn = ctx.createRadialGradient;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    createRadialGradient = fn;
+  } catch {
     return null;
   }
   let cache = impactFlashGradientCacheByCtx.get(ctx);
@@ -264,13 +271,20 @@ function getCachedImpactFlashGradient(
   }
   let grad: CanvasGradient | null | undefined;
   try {
-    grad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1) as CanvasGradient | null | undefined;
-    if (grad == null || typeof grad.addColorStop !== 'function') {
+    grad = createRadialGradient.call(ctx, 0, 0, 0.08, 0, 0, 1) as
+      | CanvasGradient
+      | null
+      | undefined;
+    if (grad == null) {
       return null;
     }
-    grad.addColorStop(0, withAlpha(WARM_IVORY_GLOW, 0.78));
-    grad.addColorStop(0.48, withAlpha(secondaryColor, 0.42));
-    grad.addColorStop(1, withAlpha(color, 0));
+    const addColorStop = grad.addColorStop;
+    if (typeof addColorStop !== 'function') {
+      return null;
+    }
+    addColorStop.call(grad, 0, withAlpha(WARM_IVORY_GLOW, 0.78));
+    addColorStop.call(grad, 0.48, withAlpha(secondaryColor, 0.42));
+    addColorStop.call(grad, 1, withAlpha(color, 0));
   } catch {
     return null;
   }
@@ -711,8 +725,20 @@ interface FloatingCallout {
   cachedMinorAccentColor?: string;
 }
 
+type CanvasSetTransform6Fn = (
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  e: number,
+  f: number,
+) => void;
+
+type CanvasNoArgVoidFn = () => void;
+
 interface CalloutDrawBatch {
   useTransformReset: boolean;
+  setTransform: CanvasSetTransform6Fn | null;
   baseA: number; baseB: number; baseC: number;
   baseD: number; baseE: number; baseF: number;
   baseAlpha: number;
@@ -1236,13 +1262,56 @@ const STATUS_COLOR_MAP: readonly (readonly [string, string])[] = [
 ];
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
-  if (typeof ctx.setLineDash === 'function') {
+  try {
+    const fn = ctx.setLineDash;
+    if (typeof fn === 'function') {
+      fn.call(ctx, segments);
+    }
+  } catch {
+    // Degrade cleanly on restricted/mock Canvas2D contexts without leaking ctx.save().
+  }
+}
+
+function readQuadraticCurveToSafe(
+  ctx: CanvasRenderingContext2D,
+): CanvasRenderingContext2D['quadraticCurveTo'] | null {
+  try {
+    const fn = ctx.quadraticCurveTo;
+    return typeof fn === 'function' ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function traceSwapStrandSafe(
+  ctx: CanvasRenderingContext2D,
+  quad: CanvasRenderingContext2D['quadraticCurveTo'] | null,
+  sx: number,
+  sy: number,
+  cx: number,
+  ctrlY: number,
+  ex: number,
+  ey: number,
+  b1x: number,
+  seg1Y: number,
+  b2x: number,
+  seg2Y: number,
+): CanvasRenderingContext2D['quadraticCurveTo'] | null {
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  if (quad !== null) {
     try {
-      ctx.setLineDash(segments);
+      quad.call(ctx, cx, ctrlY, ex, ey);
+      return quad;
     } catch {
-      // Degrade cleanly on restricted/mock Canvas2D contexts without leaking ctx.save().
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
     }
   }
+  ctx.lineTo(b1x, seg1Y);
+  ctx.lineTo(b2x, seg2Y);
+  ctx.lineTo(ex, ey);
+  return null;
 }
 
 function setFontSafe(ctx: CanvasRenderingContext2D, font: string): boolean {
@@ -1352,9 +1421,14 @@ function strokeRectSafe(
   w: number,
   h: number,
 ): void {
-  if (typeof ctx.strokeRect === 'function') {
-    ctx.strokeRect(x, y, w, h);
-    return;
+  try {
+    const fn = ctx.strokeRect;
+    if (typeof fn === 'function') {
+      fn.call(ctx, x, y, w, h);
+      return;
+    }
+  } catch {
+    // Fall back to path stroke when optional strokeRect getter/call throws.
   }
   if (!hasVfxPathOps(ctx)) {
     return;
@@ -1463,10 +1537,13 @@ function measureTextWidthExact(
     return 0;
   }
   let fontKey = '';
+  let measureTextFn: CanvasRenderingContext2D['measureText'];
   try {
-    if (typeof ctx.measureText !== 'function') {
+    const fn = ctx.measureText;
+    if (typeof fn !== 'function') {
       return null;
     }
+    measureTextFn = fn;
     if (typeof font === 'string') {
       fontKey = font;
     } else {
@@ -1505,7 +1582,7 @@ function measureTextWidthExact(
       : text;
   let measured: number | null = null;
   try {
-    const metrics = ctx.measureText(measureInput) as
+    const metrics = measureTextFn.call(ctx, measureInput) as
       | { readonly width?: unknown }
       | null
       | undefined;
@@ -1589,19 +1666,38 @@ function drawOutlinedText(
   ctx.miterLimit = 2;
   ctx.strokeStyle = PALETTE.inkDeep;
   ctx.lineWidth = safeStrokeWidth;
-  if (typeof ctx.strokeText === 'function') {
-    if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.strokeText(safeText, x, y, maxWidth);
+  const hasMaxWidth = maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0;
+  let strokeTextFn: CanvasRenderingContext2D['strokeText'] | null = null;
+  try {
+    const fn = ctx.strokeText;
+    if (typeof fn === 'function') {
+      strokeTextFn = fn;
+    }
+  } catch {
+    // Degrade cleanly on throwing/restricted Canvas2D strokeText getters.
+  }
+  if (strokeTextFn !== null) {
+    if (hasMaxWidth) {
+      strokeTextFn.call(ctx, safeText, x, y, maxWidth);
     } else {
-      ctx.strokeText(safeText, x, y);
+      strokeTextFn.call(ctx, safeText, x, y);
     }
   }
   ctx.fillStyle = fillColor;
-  if (typeof ctx.fillText === 'function') {
-    if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.fillText(safeText, x, y, maxWidth);
+  let fillTextFn: CanvasRenderingContext2D['fillText'] | null = null;
+  try {
+    const fn = ctx.fillText;
+    if (typeof fn === 'function') {
+      fillTextFn = fn;
+    }
+  } catch {
+    // Degrade cleanly on throwing/restricted Canvas2D fillText getters.
+  }
+  if (fillTextFn !== null) {
+    if (hasMaxWidth) {
+      fillTextFn.call(ctx, safeText, x, y, maxWidth);
     } else {
-      ctx.fillText(safeText, x, y);
+      fillTextFn.call(ctx, safeText, x, y);
     }
   }
 }
@@ -2268,7 +2364,8 @@ export class BattleVfxDirector {
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
   private readonly calloutDrawBatch: CalloutDrawBatch = {
-    useTransformReset: false, baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
+    useTransformReset: false, setTransform: null,
+    baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
     baseAlpha: 1, baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0,
     activeFont: null, activeFontApplied: false, activeGlobalAlpha: Number.NaN,
     ctxToken: 0,
@@ -5335,30 +5432,34 @@ export class BattleVfxDirector {
     } catch {
       offCtx = null;
     }
-    if (
-      offCtx &&
-      typeof offCtx.createRadialGradient === 'function' &&
-      typeof offCtx.fillRect === 'function'
-    ) {
+    if (offCtx) {
       try {
-        const cx = clampedWidth * 0.5;
-        const cy = clampedHeight * 0.5;
-        const innerR = Math.min(clampedWidth, clampedHeight) * 0.24;
-        const outerR = Math.hypot(cx, cy);
-        const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
-          | CanvasGradient
-          | null
-          | undefined;
-        if (grad != null && typeof grad.addColorStop === 'function') {
-          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-          grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
-          if (typeof offCtx.clearRect === 'function') {
-            offCtx.clearRect(0, 0, clampedWidth, clampedHeight);
+        const createGrad = offCtx.createRadialGradient;
+        const fillRect = offCtx.fillRect;
+        if (typeof createGrad === 'function' && typeof fillRect === 'function') {
+          const cx = clampedWidth * 0.5;
+          const cy = clampedHeight * 0.5;
+          const innerR = Math.min(clampedWidth, clampedHeight) * 0.24;
+          const outerR = Math.hypot(cx, cy);
+          const grad = createGrad.call(offCtx, cx, cy, innerR, cx, cy, outerR) as
+            | CanvasGradient
+            | null
+            | undefined;
+          if (grad != null) {
+            const addColorStop = grad.addColorStop;
+            if (typeof addColorStop === 'function') {
+              addColorStop.call(grad, 0, withAlpha(PALETTE.bgAbyss, 0));
+              addColorStop.call(grad, 1, withAlpha(PALETTE.bgAbyss, 0.72));
+              const clearRect = offCtx.clearRect;
+              if (typeof clearRect === 'function') {
+                clearRect.call(offCtx, 0, 0, clampedWidth, clampedHeight);
+              }
+              offCtx.fillStyle = grad;
+              fillRect.call(offCtx, 0, 0, clampedWidth, clampedHeight);
+              this.bossVignetteCache = { canvas: off, w: clampedWidth, h: clampedHeight };
+              return;
+            }
           }
-          offCtx.fillStyle = grad;
-          offCtx.fillRect(0, 0, clampedWidth, clampedHeight);
-          this.bossVignetteCache = { canvas: off, w: clampedWidth, h: clampedHeight };
-          return;
         }
       } catch {
         // Degrade cleanly on restricted/mock offscreen Canvas2D contexts.
@@ -5424,44 +5525,52 @@ export class BattleVfxDirector {
   }
 
   public getCameraOffsetInto(out: { x: number; y: number }): { x: number; y: number } {
-    if (this.shakes.length === 0 || this.reducedMotion) {
-      out.x = 0;
-      out.y = 0;
-      return out;
+    let finalX = 0;
+    let finalY = 0;
+
+    if (this.shakes.length > 0 && !this.reducedMotion) {
+      const calmRecoilOnly = this.isReducedStimulus();
+      let rawX = 0;
+      let rawY = 0;
+
+      for (let i = 0; i < this.shakes.length; i++) {
+        const shake = this.shakes[i];
+        if (shake === undefined || shake.ageMs < 0 || shake.ageMs >= shake.durationMs) {
+          continue;
+        }
+        const progress = clamp(shake.ageMs / shake.durationMs, 0, 1);
+        const decay = (1 - progress) * (1 - progress);
+        const amp = shake.amplitude * decay;
+        if (calmRecoilOnly) {
+          // Under OS reducedStimulus (default full mode), eliminate 14-22Hz oscillatory jitter:
+          // emit only a gentle monotonic damped settle (0 < offset < 0.5x full, <= ~1.15px at shield_break amp=8).
+          const calmAmp = amp * OS_REDUCED_STIMULUS_SHAKE_FACTOR;
+          rawX += Math.cos(shake.phaseX) * calmAmp;
+          rawY += Math.sin(shake.phaseY) * calmAmp;
+        } else {
+          rawX += Math.cos(shake.phaseX + shake.ageMs * shake.freqX) * amp;
+          rawY += Math.sin(shake.phaseY + shake.ageMs * shake.freqY) * amp;
+        }
+      }
+
+      // Smooth monotonic soft-saturation at +/-6px preserves strict break > crit > hit hierarchy
+      // while honoring the photosensitivity displacement ceiling even when heavy shakes stack.
+      const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
+      const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
+      finalX = softX === 0 ? 0 : softX;
+      finalY = softY === 0 ? 0 : softY;
     }
 
-    const calmRecoilOnly = this.isReducedStimulus();
-    let rawX = 0;
-    let rawY = 0;
-
-    for (let i = 0; i < this.shakes.length; i++) {
-      const shake = this.shakes[i];
-      if (shake === undefined || shake.ageMs < 0 || shake.ageMs >= shake.durationMs) {
-        continue;
-      }
-      const progress = clamp(shake.ageMs / shake.durationMs, 0, 1);
-      const decay = (1 - progress) * (1 - progress);
-      const amp = shake.amplitude * decay;
-      if (calmRecoilOnly) {
-        // Under OS reducedStimulus (default full mode), eliminate 14-22Hz oscillatory jitter:
-        // emit only a gentle monotonic damped settle (0 < offset < 0.5x full, <= ~1.15px at shield_break amp=8).
-        const calmAmp = amp * OS_REDUCED_STIMULUS_SHAKE_FACTOR;
-        rawX += Math.cos(shake.phaseX) * calmAmp;
-        rawY += Math.sin(shake.phaseY) * calmAmp;
-      } else {
-        rawX += Math.cos(shake.phaseX + shake.ageMs * shake.freqX) * amp;
-        rawY += Math.sin(shake.phaseY + shake.ageMs * shake.freqY) * amp;
+    if (out != null && typeof out === 'object') {
+      try {
+        out.x = finalX;
+        out.y = finalY;
+        return out;
+      } catch {
+        // Fail closed on frozen, read-only, throwing-setter, or revoked-Proxy out objects.
       }
     }
-
-    // Smooth monotonic soft-saturation at +/-6px preserves strict break > crit > hit hierarchy
-    // while honoring the photosensitivity displacement ceiling even when heavy shakes stack.
-    const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
-    const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
-
-    out.x = softX === 0 ? 0 : softX;
-    out.y = softY === 0 ? 0 : softY;
-    return out;
+    return { x: finalX, y: finalY };
   }
 
   public getCameraOffset(): Point2D {
@@ -5709,8 +5818,15 @@ export class BattleVfxDirector {
     unitId: string,
     out: MutableUnitVfxTransform,
   ): UnitVfxTransform {
-    this.computeUnitTransform(unitId, out);
-    return out;
+    if (out != null && typeof out === 'object') {
+      try {
+        this.computeUnitTransform(unitId, out);
+        return out;
+      } catch {
+        // Fail closed on frozen, read-only, throwing-setter, or revoked-Proxy out objects.
+      }
+    }
+    return this.getUnitTransform(unitId);
   }
 
   public getUnitTransform(unitId: string): UnitVfxTransform {
@@ -6465,11 +6581,26 @@ export class BattleVfxDirector {
     let hasArcFreeOverlay = false;
     try {
       hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-      hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
-      hasOverlay = typeof ctx.fillRect === 'function';
-      hasArcFreeOverlay =
-        hasOverlay &&
-        (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+      if (!hasFullLayerContext) {
+        hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
+        hasOverlay = typeof ctx.fillRect === 'function';
+        if (hasOverlay) {
+          let hasText = false;
+          try {
+            hasText = typeof ctx.fillText === 'function';
+          } catch {
+            // Optional text getter threw; probe sibling below.
+          }
+          if (!hasText) {
+            try {
+              hasText = typeof ctx.strokeText === 'function';
+            } catch {
+              // Degrade cleanly on throwing strokeText getter.
+            }
+          }
+          hasArcFreeOverlay = hasText;
+        }
+      }
     } catch {
       return;
     }
@@ -6551,9 +6682,12 @@ export class BattleVfxDirector {
           }
           const batch = this.calloutDrawBatch;
           let useTransformReset = false;
-          if (typeof ctx.getTransform === 'function' && typeof ctx.setTransform === 'function') {
-            try {
-              const m = ctx.getTransform();
+          let setTransformFn: CanvasSetTransform6Fn | null = null;
+          try {
+            const getTransform = ctx.getTransform;
+            const setTransform = ctx.setTransform;
+            if (typeof getTransform === 'function' && typeof setTransform === 'function') {
+              const m = getTransform.call(ctx);
               if (
                 m != null &&
                 Number.isFinite(m.a) && Number.isFinite(m.b) && Number.isFinite(m.c) &&
@@ -6561,13 +6695,16 @@ export class BattleVfxDirector {
               ) {
                 batch.baseA = m.a; batch.baseB = m.b; batch.baseC = m.c;
                 batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
+                setTransformFn = setTransform as CanvasSetTransform6Fn;
                 useTransformReset = true;
               }
-            } catch {
-              useTransformReset = false;
             }
+          } catch {
+            useTransformReset = false;
+            setTransformFn = null;
           }
           batch.useTransformReset = useTransformReset;
+          batch.setTransform = useTransformReset ? setTransformFn : null;
           batch.baseAlpha = readBaseAlpha(ctx);
           batch.drawnCount = 0;
           batch.activeFont = null;
@@ -6596,7 +6733,7 @@ export class BattleVfxDirector {
             for (let i = 0; i < calloutCount; i++) {
               const callout = this.callouts[i];
               if (callout === undefined || !(callout.ageMs >= 0)) continue;
-              if (!useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
+              if (!batch.useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
                 if (batch.drawnCount === 0) {
                   ctx.textAlign = 'center';
                   ctx.textBaseline = 'middle';
@@ -6619,6 +6756,7 @@ export class BattleVfxDirector {
           } finally {
             batch.activeFont = null;
             batch.activeFontApplied = false;
+            batch.setTransform = null;
             batch.ctxToken = 0;
             writeBaseAlphaSafe(ctx, batch.baseAlpha);
             if (isolateBatchForBoss) ctx.restore();
@@ -12894,10 +13032,19 @@ export class BattleVfxDirector {
           ctx.rotate(velAngle);
           ctx.beginPath();
           ctx.moveTo(-r * 1.45, 0);
-          if (typeof ctx.quadraticCurveTo === 'function') {
-            ctx.quadraticCurveTo(r * 0.15, -r * 0.9, r * 0.95, 0);
-            ctx.quadraticCurveTo(r * 0.15, r * 0.9, -r * 1.45, 0);
-          } else {
+          const waterQuad = readQuadraticCurveToSafe(ctx);
+          let drewWaterQuad = false;
+          if (waterQuad !== null) {
+            try {
+              waterQuad.call(ctx, r * 0.15, -r * 0.9, r * 0.95, 0);
+              waterQuad.call(ctx, r * 0.15, r * 0.9, -r * 1.45, 0);
+              drewWaterQuad = true;
+            } catch {
+              ctx.beginPath();
+              ctx.moveTo(-r * 1.45, 0);
+            }
+          }
+          if (!drewWaterQuad) {
             ctx.lineTo(r * 0.2, -r * 0.65);
             ctx.lineTo(r * 0.95, 0);
             ctx.lineTo(r * 0.2, r * 0.65);
@@ -12919,10 +13066,19 @@ export class BattleVfxDirector {
           ctx.rotate(p.angle);
           ctx.beginPath();
           ctx.moveTo(-r * 1.25, 0);
-          if (typeof ctx.quadraticCurveTo === 'function') {
-            ctx.quadraticCurveTo(0, -r * 0.92, r * 1.25, 0);
-            ctx.quadraticCurveTo(0, r * 0.92, -r * 1.25, 0);
-          } else {
+          const leafQuad = readQuadraticCurveToSafe(ctx);
+          let drewLeafQuad = false;
+          if (leafQuad !== null) {
+            try {
+              leafQuad.call(ctx, 0, -r * 0.92, r * 1.25, 0);
+              leafQuad.call(ctx, 0, r * 0.92, -r * 1.25, 0);
+              drewLeafQuad = true;
+            } catch {
+              ctx.beginPath();
+              ctx.moveTo(-r * 1.25, 0);
+            }
+          }
+          if (!drewLeafQuad) {
             ctx.lineTo(0, -r * 0.62);
             ctx.lineTo(r * 1.25, 0);
             ctx.lineTo(0, r * 0.62);
@@ -14450,7 +14606,7 @@ export class BattleVfxDirector {
       // 4 diagonal barbed seal chevrons curving inward slightly
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+      let quad = readQuadraticCurveToSafe(ctx);
       const wingR = outerR * 0.96;
       const ctrlR = outerR * 0.78;
       const barbOuterR = outerR * 0.98;
@@ -14464,20 +14620,24 @@ export class BattleVfxDirector {
         const leftCtrlA = ang - 0.13;
         const rightCtrlA = ang + 0.13;
         ctx.moveTo(Math.cos(leftA) * wingR, Math.sin(leftA) * wingR);
-        if (hasQuad) {
-          ctx.quadraticCurveTo(
-            Math.cos(leftCtrlA) * ctrlR,
-            Math.sin(leftCtrlA) * ctrlR,
-            tipX,
-            tipY,
-          );
-          ctx.quadraticCurveTo(
-            Math.cos(rightCtrlA) * ctrlR,
-            Math.sin(rightCtrlA) * ctrlR,
-            Math.cos(rightA) * wingR,
-            Math.sin(rightA) * wingR,
-          );
-        } else {
+        let drewQuad = false;
+        if (quad !== null) {
+          try {
+            quad.call(ctx, Math.cos(leftCtrlA) * ctrlR, Math.sin(leftCtrlA) * ctrlR, tipX, tipY);
+            quad.call(
+              ctx,
+              Math.cos(rightCtrlA) * ctrlR,
+              Math.sin(rightCtrlA) * ctrlR,
+              Math.cos(rightA) * wingR,
+              Math.sin(rightA) * wingR,
+            );
+            drewQuad = true;
+          } catch {
+            quad = null;
+            ctx.moveTo(Math.cos(leftA) * wingR, Math.sin(leftA) * wingR);
+          }
+        }
+        if (!drewQuad) {
           ctx.lineTo(tipX, tipY);
           ctx.lineTo(Math.cos(rightA) * wingR, Math.sin(rightA) * wingR);
         }
@@ -16184,7 +16344,7 @@ export class BattleVfxDirector {
     const rawCy = my - lift;
     const cy = rawCy < 72 ? Math.max(72, Math.min(sy, ey)) : rawCy;
     const cx = mx;
-    const hasQuad = !isMetal && typeof ctx.quadraticCurveTo === 'function';
+    let quad = !isMetal ? readQuadraticCurveToSafe(ctx) : null;
     const b1x = sx + (cx - sx) * 0.55;
     const b1y = sy + (cy - sy) * 0.72;
     const b2x = ex + (cx - ex) * 0.55;
@@ -16192,15 +16352,7 @@ export class BattleVfxDirector {
     const widthFade = 1 - t * 0.35;
 
     // 1. Subtle dark-ink backing strand for contrast against indigo stage
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    if (hasQuad) {
-      ctx.quadraticCurveTo(cx, cy, ex, ey);
-    } else {
-      ctx.lineTo(b1x, b1y);
-      ctx.lineTo(b2x, b2y);
-      ctx.lineTo(ex, ey);
-    }
+    quad = traceSwapStrandSafe(ctx, quad, sx, sy, cx, cy, ex, ey, b1x, b1y, b2x, b2y);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.58);
     ctx.lineWidth = Math.max(2.1, 4.8 * widthFade);
     ctx.stroke();
@@ -16209,15 +16361,7 @@ export class BattleVfxDirector {
     const outerCy = Math.max(68, cy - 4);
     const outerB1y = Math.max(68, b1y - 4);
     const outerB2y = Math.max(68, b2y - 4);
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    if (hasQuad) {
-      ctx.quadraticCurveTo(cx, outerCy, ex, ey);
-    } else {
-      ctx.lineTo(b1x, outerB1y);
-      ctx.lineTo(b2x, outerB2y);
-      ctx.lineTo(ex, ey);
-    }
+    quad = traceSwapStrandSafe(ctx, quad, sx, sy, cx, outerCy, ex, ey, b1x, outerB1y, b2x, outerB2y);
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.86);
     ctx.lineWidth = Math.max(1.5, 2.7 * widthFade);
     ctx.stroke();
@@ -16226,15 +16370,7 @@ export class BattleVfxDirector {
     const innerCy = Math.min(378, cy + 3);
     const innerB1y = Math.min(378, b1y + 3);
     const innerB2y = Math.min(378, b2y + 3);
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    if (hasQuad) {
-      ctx.quadraticCurveTo(cx, innerCy, ex, ey);
-    } else {
-      ctx.lineTo(b1x, innerB1y);
-      ctx.lineTo(b2x, innerB2y);
-      ctx.lineTo(ex, ey);
-    }
+    quad = traceSwapStrandSafe(ctx, quad, sx, sy, cx, innerCy, ex, ey, b1x, innerB1y, b2x, innerB2y);
     ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.96);
     ctx.lineWidth = Math.max(1.3, 2.2 * widthFade);
     ctx.stroke();
@@ -16245,7 +16381,7 @@ export class BattleVfxDirector {
     let py: number;
     let tx: number;
     let ty: number;
-    if (hasQuad) {
+    if (quad !== null) {
       const inv = 1 - travelU;
       px = inv * inv * sx + 2 * inv * travelU * cx + travelU * travelU * ex;
       py = inv * inv * sy + 2 * inv * travelU * cy + travelU * travelU * ey;
@@ -16908,24 +17044,28 @@ export class BattleVfxDirector {
         }
         if (!drewCached) {
           let grad: CanvasGradient | null = null;
-          if (typeof ctx.createRadialGradient === 'function') {
-            try {
+          try {
+            const createGrad = ctx.createRadialGradient;
+            if (typeof createGrad === 'function') {
               const cx = width * 0.5;
               const cy = height * 0.5;
               const innerR = Math.min(width, height) * 0.24;
               const outerR = Math.hypot(cx, cy);
-              const candidate = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
+              const candidate = createGrad.call(ctx, cx, cy, innerR, cx, cy, outerR) as
                 | CanvasGradient
                 | null
                 | undefined;
-              if (candidate != null && typeof candidate.addColorStop === 'function') {
-                candidate.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-                candidate.addColorStop(1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
-                grad = candidate;
+              if (candidate != null) {
+                const addStop = candidate.addColorStop;
+                if (typeof addStop === 'function') {
+                  addStop.call(candidate, 0, withAlpha(PALETTE.bgAbyss, 0));
+                  addStop.call(candidate, 1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
+                  grad = candidate;
+                }
               }
-            } catch {
-              grad = null;
             }
+          } catch {
+            grad = null;
           }
           ctx.fillStyle = grad ?? withAlpha(PALETTE.bgAbyss, vignetteAlpha * 0.55);
           ctx.fillRect(0, 0, width, height);
@@ -16979,14 +17119,21 @@ export class BattleVfxDirector {
       ctx.fillRect(bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
 
       // Clip watermark, seal badge, and boss title cleanly inside the unfolding ink band
-      if (
-        typeof ctx.beginPath === 'function' &&
-        typeof ctx.rect === 'function' &&
-        typeof ctx.clip === 'function'
-      ) {
-        ctx.beginPath();
-        ctx.rect(bandLeft, bandTop, bandWidth, bandHeight);
-        ctx.clip();
+      try {
+        const beginPath = ctx.beginPath;
+        const rect = ctx.rect;
+        const clip = ctx.clip;
+        if (
+          typeof beginPath === 'function' &&
+          typeof rect === 'function' &&
+          typeof clip === 'function'
+        ) {
+          beginPath.call(ctx);
+          rect.call(ctx, bandLeft, bandTop, bandWidth, bandHeight);
+          (clip as CanvasNoArgVoidFn).call(ctx);
+        }
+      } catch {
+        // Degrade cleanly on throwing/restricted Canvas2D rect/clip getters or calls.
       }
 
       // Faint bronze-amber astrolabe watermark behind title
@@ -17058,8 +17205,17 @@ export class BattleVfxDirector {
       );
 
       ctx.fillStyle = PALETTE.textOnAmber;
-      if (typeof ctx.fillText === 'function') {
-        ctx.fillText(badgeText, cx, badgeY + 0.5);
+      let badgeFillText: CanvasRenderingContext2D['fillText'] | null = null;
+      try {
+        const fn = ctx.fillText;
+        if (typeof fn === 'function') {
+          badgeFillText = fn;
+        }
+      } catch {
+        // Degrade cleanly on throwing/restricted Canvas2D fillText getters.
+      }
+      if (badgeFillText !== null) {
+        badgeFillText.call(ctx, badgeText, cx, badgeY + 0.5);
       }
 
       // 32px serif boss title (`event.label`)
@@ -17233,7 +17389,20 @@ export class BattleVfxDirector {
     }
     if (batch.useTransformReset) {
       if (batch.drawnCount > 0) {
-        ctx.setTransform(batch.baseA, batch.baseB, batch.baseC, batch.baseD, batch.baseE, batch.baseF);
+        try {
+          batch.setTransform?.call(
+            ctx,
+            batch.baseA,
+            batch.baseB,
+            batch.baseC,
+            batch.baseD,
+            batch.baseE,
+            batch.baseF,
+          );
+        } catch {
+          batch.useTransformReset = false;
+          batch.setTransform = null;
+        }
       }
       if (batch.activeGlobalAlpha !== composedAlpha) {
         writeBaseAlphaSafe(ctx, composedAlpha);

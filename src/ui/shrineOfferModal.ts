@@ -258,7 +258,11 @@ function isFocusableLike(value: unknown): value is FocusableLike {
 const SHRINE_NUM_RE =
   /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:\/\d+|(?:\.\d+)?(?:%|(?:[–~-]\d+(?:\.\d+)?)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))))/g;
 
-function appendShrineHighlightedText(targetEl: HTMLElement, safeText: string): void {
+function appendShrineHighlightedText(
+  targetEl: HTMLElement,
+  safeText: string,
+  appendOnly = false,
+): void {
   SHRINE_NUM_RE.lastIndex = 0;
   let lastIdx = 0;
   let matched = false;
@@ -272,7 +276,13 @@ function appendShrineHighlightedText(targetEl: HTMLElement, safeText: string): v
     lastIdx = match.index + match[0].length;
   }
   if (!matched) {
-    targetEl.textContent = safeText;
+    if (appendOnly) {
+      if (safeText.length > 0) {
+        targetEl.appendChild(createEl('span', undefined, safeText));
+      }
+    } else {
+      targetEl.textContent = safeText;
+    }
     return;
   }
   if (lastIdx < safeText.length) {
@@ -282,26 +292,44 @@ function appendShrineHighlightedText(targetEl: HTMLElement, safeText: string): v
 
 function populateShrineEffectText(targetEl: HTMLElement, text: unknown): void {
   const safeText = typeof text === 'string' ? text : '';
-  // R69-B9H (07-shrine scanability): Visually soften trailing parenthetical mechanical notes
-  // (e.g. clamp ranges >=10 chars) into `.nc-shrine-effect-note` via O(N) string scan (0 ReDoS)
-  // while keeping exact verbatim textContent and preserving `.nc-shrine-num` inside both segments.
-  if (safeText.endsWith('）')) {
-    const openIdx = safeText.lastIndexOf('（');
-    if (
-      openIdx > 0 &&
-      safeText.length - openIdx >= 10 &&
-      safeText.indexOf('）', openIdx) === safeText.length - 1
-    ) {
-      const leadText = safeText.slice(0, openIdx);
-      const noteText = safeText.slice(openIdx);
-      appendShrineHighlightedText(targetEl, leadText);
-      const noteSpan = createEl('span', 'nc-shrine-effect-note');
-      appendShrineHighlightedText(noteSpan, noteText);
-      targetEl.appendChild(noteSpan);
-      return;
+  // R69-B9H + R69-B9K (16781 R147 #2 / 07-shrine Ugliest #1): Strict O(N) stack scan wraps every
+  // balanced outermost `（...）` mechanical clause >=8 chars (mid-sentence, multiple, or trailing)
+  // into `.nc-shrine-effect-note` while preserving 100% verbatim textContent & `.nc-shrine-num` tokens.
+  const openStack: number[] = [];
+  const intervals: Array<{ readonly start: number; readonly end: number }> = [];
+  for (let i = 0; i < safeText.length; i += 1) {
+    const ch = safeText.charCodeAt(i);
+    if (ch === 0xff08 /* （ */) {
+      openStack.push(i);
+    } else if (ch === 0xff09 /* ） */ && openStack.length > 0) {
+      const start = openStack.pop()!;
+      const len = i - start + 1;
+      if (start > 0 && len >= 8) {
+        while (intervals.length > 0 && intervals[intervals.length - 1]!.start > start) {
+          intervals.pop();
+        }
+        intervals.push({ start, end: i });
+      }
     }
   }
-  appendShrineHighlightedText(targetEl, safeText);
+  if (intervals.length === 0) {
+    appendShrineHighlightedText(targetEl, safeText);
+    return;
+  }
+  let cursor = 0;
+  for (let i = 0; i < intervals.length; i += 1) {
+    const iv = intervals[i]!;
+    if (iv.start > cursor) {
+      appendShrineHighlightedText(targetEl, safeText.slice(cursor, iv.start), true);
+    }
+    const noteSpan = createEl('span', 'nc-shrine-effect-note');
+    appendShrineHighlightedText(noteSpan, safeText.slice(iv.start, iv.end + 1));
+    targetEl.appendChild(noteSpan);
+    cursor = iv.end + 1;
+  }
+  if (cursor < safeText.length) {
+    appendShrineHighlightedText(targetEl, safeText.slice(cursor), true);
+  }
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(

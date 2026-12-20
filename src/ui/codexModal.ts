@@ -1365,12 +1365,40 @@ export interface CodexModalOptions {
 /**
  * Mounts the Codex (兽谱) modal overlay into `container` (initially closed).
  */
+function readCodexPersistSkipState(options?: CodexModalOptions): boolean {
+  if (options == null || typeof options !== 'object') {
+    return true;
+  }
+  try {
+    return options.persistSkipState !== false;
+  } catch {
+    return true;
+  }
+}
+
+function emitCodexUiSound(
+  options: CodexModalOptions | undefined,
+  variant: 'focus' | 'confirm',
+): void {
+  if (options == null || typeof options !== 'object') {
+    return;
+  }
+  try {
+    const fn = options.onUiSound;
+    if (typeof fn === 'function') {
+      fn(variant);
+    }
+  } catch {
+    // Ignore revoked Proxy / throwing getter on untrusted options
+  }
+}
+
 export function mountCodexModal(
   container: HTMLElement,
   onClose?: () => void,
   options?: CodexModalOptions,
 ): CodexModalController {
-  const persistSkipState = options?.persistSkipState !== false;
+  const persistSkipState = readCodexPersistSkipState(options);
   const containerOwnerDoc = (() => {
     try {
       return (container as { readonly ownerDocument?: Document | null }).ownerDocument ?? null;
@@ -3721,7 +3749,7 @@ export function mountCodexModal(
     }
 
     renderCodexView();
-    options?.onUiSound?.('focus');
+    emitCodexUiSound(options, 'focus');
   };
 
   const onSearchInput = (): void => {
@@ -3748,7 +3776,7 @@ export function mountCodexModal(
     setSearchQuery('');
     renderCodexView();
     focusElementSafely(searchInput);
-    options?.onUiSound?.('focus');
+    emitCodexUiSound(options, 'focus');
   };
 
   const onDetailClick = (event: MouseEvent): void => {
@@ -3784,7 +3812,7 @@ export function mountCodexModal(
     } else {
       focusElementSafely(closeBtn);
     }
-    options?.onUiSound?.('confirm');
+    emitCodexUiSound(options, 'confirm');
   };
 
   const onGridClick = (event: MouseEvent): void => {
@@ -3802,7 +3830,7 @@ export function mountCodexModal(
       renderCodexView();
       const focusTarget = renderedCardButtons[0] ?? searchInput;
       focusElementSafely(focusTarget);
-      options?.onUiSound?.('focus');
+      emitCodexUiSound(options, 'focus');
       return;
     }
     if (action.kind === 'toggle') {
@@ -3812,7 +3840,7 @@ export function mountCodexModal(
       if (isFocusableLike(replacementToggle)) {
         focusElementSafely(replacementToggle);
       }
-      options?.onUiSound?.('focus');
+      emitCodexUiSound(options, 'focus');
       return;
     }
     let speciesId: string | null = action.kind === 'card' ? action.speciesId : null;
@@ -3836,7 +3864,7 @@ export function mountCodexModal(
     clearPendingLocateTarget();
     selectedSpeciesId = speciesId;
     syncSelectedCardInPlace();
-    options?.onUiSound?.('focus');
+    emitCodexUiSound(options, 'focus');
   };
 
   const onBackdropClick = (event: MouseEvent): void => {
@@ -3887,7 +3915,7 @@ export function mountCodexModal(
             : parentClassList?.contains('nc-motion--reduced')
               ? true
               : resolveEffectiveMotionMode(
-                  options?.persistSkipState === false ? null : loadStoredMotionMode(),
+                  !readCodexPersistSkipState(options) ? null : loadStoredMotionMode(),
                   detectOsReducedMotion(),
                 ) === 'reduced';
     targetCard?.scrollIntoView?.({
@@ -3900,7 +3928,7 @@ export function mountCodexModal(
     } else {
       clearPendingLocateTarget();
     }
-    options?.onUiSound?.('confirm');
+    emitCodexUiSound(options, 'confirm');
   };
 
   const onGuideMissingClick = (): void => {
@@ -3909,7 +3937,7 @@ export function mountCodexModal(
     }
     statusFilter = statusFilter === 'unbound' ? 'all' : 'unbound';
     renderCodexView();
-    options?.onUiSound?.('focus');
+    emitCodexUiSound(options, 'focus');
   };
 
   const resolveGridArrowTarget = (
@@ -4811,7 +4839,7 @@ export function mountCodexModal(
         ) {
           focusElementSafely(searchInput);
         }
-        options?.onUiSound?.('focus');
+        emitCodexUiSound(options, 'focus');
         return;
       }
       if (!event.repeat) {
@@ -4836,7 +4864,7 @@ export function mountCodexModal(
       focusElementSafely(searchInput);
       searchInput.select?.();
       if (prevActive !== searchInput && !searchInput.disabled && !searchInput.hidden) {
-        options?.onUiSound?.('focus');
+        emitCodexUiSound(options, 'focus');
       }
       return;
     }
@@ -4905,7 +4933,7 @@ export function mountCodexModal(
         if (nextId !== selectedSpeciesId) {
           selectedSpeciesId = nextId;
           syncSelectedCardInPlace();
-          options?.onUiSound?.('focus');
+          emitCodexUiSound(options, 'focus');
         }
         focusElementSafely(nextCard);
         nextCard.scrollIntoView?.({ block: 'nearest' });
@@ -4966,7 +4994,7 @@ export function mountCodexModal(
               : first;
       }
       if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
-        options?.onUiSound?.('focus');
+        emitCodexUiSound(options, 'focus');
       }
     }
   };
