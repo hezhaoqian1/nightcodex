@@ -29,6 +29,7 @@ import {
 } from '../src/save/browserModes';
 import { createDefaultMetaProgress, type MetaProgress } from '../src/save/progression';
 import {
+  RUN_STORAGE_KEY,
   computePreRunBaselineHash,
   parseBootQuery,
   resolveBootPlan,
@@ -1083,5 +1084,327 @@ describe('[R160-7a-save][P1] src/save/storage.ts & src/save/browserModes.ts — 
         vaultMode: true,
       }).trapMode,
     ).toBeUndefined();
+  });
+});
+
+describe('[R160 R2 Red-Team Findings] RT-1..RT-4 fail-closed regression guards', () => {
+  it('[R160-4-RT-1][P1] recoverPendingSettlementTxn rejects non-function inspectCurrentMeta/inspectCurrentRun BEFORE any storage I/O or txn deletion', () => {
+    const map = new Map<string, string>([
+      [SETTLEMENT_TXN_STORAGE_KEY, '{corrupt_json_that_must_not_be_deleted'],
+      ['meta.k', '{"runs":1}'],
+      ['run.k', '{"active":true}'],
+    ]);
+    let getCalls = 0;
+    let setCalls = 0;
+    let removeCalls = 0;
+    const trackedStorage: AtomicStorageLike = {
+      getItem(key: string): string | null {
+        getCalls += 1;
+        return map.get(key) ?? null;
+      },
+      setItem(key: string, value: string): void {
+        setCalls += 1;
+        map.set(key, value);
+      },
+      removeItem(key: string): void {
+        removeCalls += 1;
+        map.delete(key);
+      },
+    };
+
+    const validInspectMeta = () => ({ status: 'ok' as const, metaHash: 'metahash00000001' });
+    const validInspectRun = () => ({ exists: true, stateHash: 'runhash00000001' });
+    const badFns: readonly unknown[] = [undefined, null, 123, 'fn', {}, [], Symbol('fn')];
+
+    for (const bad of badFns) {
+      const r1 = recoverPendingSettlementTxn({
+        storage: trackedStorage,
+        metaKey: 'meta.k',
+        runKey: 'run.k',
+        inspectCurrentMeta: bad as RecoverSettlementTxnOptions['inspectCurrentMeta'],
+        inspectCurrentRun: validInspectRun,
+      });
+      expect(r1).toEqual({ status: 'none', reason: 'invalid_options' });
+
+      const r2 = recoverPendingSettlementTxn({
+        storage: trackedStorage,
+        metaKey: 'meta.k',
+        runKey: 'run.k',
+        inspectCurrentMeta: validInspectMeta,
+        inspectCurrentRun: bad as RecoverSettlementTxnOptions['inspectCurrentRun'],
+      });
+      expect(r2).toEqual({ status: 'none', reason: 'invalid_options' });
+    }
+
+    // Zero storage reads/writes/deletes and corrupt txn slot remains untouched
+    expect(getCalls).toBe(0);
+    expect(setCalls).toBe(0);
+    expect(removeCalls).toBe(0);
+    expect(map.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe('{corrupt_json_that_must_not_be_deleted');
+    expect(map.get('meta.k')).toBe('{"runs":1}');
+    expect(map.get('run.k')).toBe('{"active":true}');
+  });
+
+  it('[R160-7a-RT-2][P1] resolveBootPlan short-circuits on hostile query/defaults/defaults.content with fail-closed fresh plan and ZERO clearRunSave mutations', () => {
+    const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const baseRun = createRun(20261221, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    // Non-standard / custom-pack run that would fail unlock check against default CONTENT_PACK
+    const customRun: RunState = {
+      ...baseRun,
+      difficultyId: 'custom_pack_only_diff' as RunState['difficultyId'],
+      startingRelicIds: ['relic_night_lantern'],
+    };
+    const customRunPayload: RunSavePayload = {
+      schemaVersion: 1,
+      savedAt: 1700000000000,
+      stateHash: stateHash(customRun),
+      state: customRun,
+    };
+    const validQuery = parseBootQuery('?resume=1');
+    const validMetaOk: LoadResult<MetaProgress> = { status: 'ok', data: defaultMeta };
+    const validMetaEmpty: LoadResult<MetaProgress> = { status: 'empty', reason: 'not_found' };
+    const validRunRes: LoadResult<RunSavePayload> = { status: 'ok', data: customRunPayload };
+
+    const makeTrackedStorage = () => {
+      const map = new Map<string, string>([
+        [RUN_STORAGE_KEY, '{"preserved":"custom-pack-run"}'],
+        [`${RUN_STORAGE_KEY}.bak`, '{"preserved":"backup"}'],
+      ]);
+      let removeCalls = 0;
+      let setCalls = 0;
+      const storage: StorageLike = {
+        getItem: (k: string) => map.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          setCalls += 1;
+          map.set(k, v);
+        },
+        removeItem: (k: string) => {
+          removeCalls += 1;
+          map.delete(k);
+        },
+      };
+      return { map, storage, getRemoveCalls: () => removeCalls, getSetCalls: () => setCalls };
+    };
+
+    const hostileCases: ReadonlyArray<{
+      readonly label: string;
+      readonly query: unknown;
+      readonly meta: LoadResult<MetaProgress>;
+      readonly makeDefaults: (storage: StorageLike) => unknown;
+      readonly expectedSeed: number;
+      readonly expectedFloors: number;
+    }> = [
+      {
+        label: 'defaults.content = revoked Proxy (meta ok)',
+        query: validQuery,
+        meta: validMetaOk,
+        makeDefaults: (storage) => ({
+          defaultSeed: 777,
+          defaultFloors: 5,
+          content: makeRevokedProxy(),
+          storage,
+        }),
+        expectedSeed: 777,
+        expectedFloors: 5,
+      },
+      {
+        label: 'defaults.content = revoked Proxy (meta empty not_found)',
+        query: parseBootQuery(''),
+        meta: validMetaEmpty,
+        makeDefaults: (storage) => ({
+          defaultSeed: 888,
+          defaultFloors: 4,
+          content: makeRevokedProxy(),
+          storage,
+        }),
+        expectedSeed: 888,
+        expectedFloors: 4,
+      },
+      {
+        label: 'defaults.content = null',
+        query: parseBootQuery(''),
+        meta: validMetaOk,
+        makeDefaults: (storage) => ({
+          defaultSeed: 999,
+          defaultFloors: 5,
+          content: null,
+          storage,
+        }),
+        expectedSeed: 999,
+        expectedFloors: 5,
+      },
+      {
+        label: 'defaults.content = primitive / array',
+        query: parseBootQuery(''),
+        meta: validMetaOk,
+        makeDefaults: (storage) => ({
+          defaultSeed: 555,
+          defaultFloors: 5,
+          content: [],
+          storage,
+        }),
+        expectedSeed: 555,
+        expectedFloors: 5,
+      },
+      {
+        label: 'hostile query = revoked Proxy with valid defaults + storage',
+        query: makeRevokedProxy(),
+        meta: validMetaOk,
+        makeDefaults: (storage) => ({
+          defaultSeed: 333,
+          defaultFloors: 5,
+          content: CONTENT_PACK,
+          storage,
+        }),
+        expectedSeed: 333,
+        expectedFloors: 5,
+      },
+      {
+        label: 'hostile query = throwing getter with valid defaults + storage',
+        query: makeThrowingGetterObject(['forceResume']),
+        meta: validMetaOk,
+        makeDefaults: (storage) => ({
+          defaultSeed: 444,
+          defaultFloors: 6,
+          content: CONTENT_PACK,
+          storage,
+        }),
+        expectedSeed: 444,
+        expectedFloors: 6,
+      },
+      {
+        label: 'hostile defaults = revoked Proxy with explicit storage argument',
+        query: validQuery,
+        meta: validMetaOk,
+        makeDefaults: () => makeRevokedProxy(),
+        expectedSeed: 1,
+        expectedFloors: 5,
+      },
+    ];
+
+    for (const tc of hostileCases) {
+      const tracked = makeTrackedStorage();
+      const plan = resolveBootPlan(
+        tc.query as BootQueryOptions,
+        tc.meta,
+        validRunRes,
+        tc.makeDefaults(tracked.storage) as Parameters<typeof resolveBootPlan>[3],
+        tracked.storage,
+      );
+      expect(plan, tc.label).toEqual({
+        mode: 'fresh',
+        resumedState: null,
+        seed: tc.expectedSeed,
+        maxFloors: tc.expectedFloors,
+        initialCodex: undefined,
+        initialUnlockedRelicIds: undefined,
+        metaLoaded: false,
+        persistRun: false,
+        persistMeta: false,
+        notice: 'none',
+      });
+      expect(tracked.getRemoveCalls(), `${tc.label}: removeCalls`).toBe(0);
+      expect(tracked.getSetCalls(), `${tc.label}: setCalls`).toBe(0);
+      expect(tracked.map.get(RUN_STORAGE_KEY), `${tc.label}: run slot preserved`).toBe(
+        '{"preserved":"custom-pack-run"}',
+      );
+    }
+  });
+
+  it('[R160-4-RT-3][P2] loadWithShadowBackupFallback normalizes invalid/hostile classifyResult return values to non_recoverable_corruption without .bak fallback', () => {
+    const storage = makeMemoryStorage();
+    storage.map.set('slot.cls', '{"v":1}');
+    storage.map.set('slot.cls.bak', '{"v":0}');
+
+    const bogusClassifications: readonly unknown[] = [
+      makeRevokedProxy(),
+      Symbol('cls'),
+      null,
+      undefined,
+      123,
+      'bogus_classification',
+      '__proto__',
+      {},
+      [],
+    ];
+
+    for (const bogus of bogusClassifications) {
+      const out = loadWithShadowBackupFallback({
+        storage,
+        primaryKey: 'slot.cls',
+        parseAndValidate: (raw: string) => ({ status: 'ok', raw }),
+        classifyResult: () => bogus as ReturnType<LoadWithShadowBackupOptions<unknown>['classifyResult']>,
+      });
+      expect(out.recoveredFromBackup).toBe(false);
+      expect(out.primaryHealed).toBe(false);
+      expect(out.primaryClassification).toBe('non_recoverable_corruption');
+    }
+    expect(storage.map.get('slot.cls')).toBe('{"v":1}');
+  });
+
+  it('[R160-4-RT-4][P2] executeTransactionalSettlement and recoverPendingSettlementTxn fail closed on explicit txnKey: null instead of redirecting to Slot 0 nightcodex.txn.v1', () => {
+    const storage = makeMemoryStorage();
+    const validTxnId = computeSettlementFingerprint({
+      runStateHash: 'runhash00000001',
+      seed: 42,
+      floor: 5,
+      phase: 'victory',
+      tick: 50,
+      metaHashAfter: 'metahash00000002',
+    });
+    const slot0TxnRaw = JSON.stringify({
+      schemaVersion: SETTLEMENT_TXN_SCHEMA_VERSION,
+      txnId: validTxnId,
+      runStateHash: 'runhash00000001',
+      metaHashBefore: 'metahash00000001',
+      metaHashAfter: 'metahash00000002',
+      phase: 'meta_committed',
+      createdAt: 1700000000000,
+    });
+    storage.map.set(SETTLEMENT_TXN_STORAGE_KEY, slot0TxnRaw);
+    storage.map.set('slot1.meta', '{"runs":0}');
+    storage.map.set('slot1.run', '{"active":true}');
+
+    // executeTransactionalSettlement with explicit txnKey: null MUST fail closed & leave Slot 0 txn untouched
+    const execRes = executeTransactionalSettlement({
+      storage,
+      metaKey: 'slot1.meta',
+      runKey: 'slot1.run',
+      txnKey: null as unknown as string,
+      txnId: validTxnId,
+      runStateHash: 'runhash00000001',
+      metaHashBefore: 'metahash00000001',
+      metaHashAfter: 'metahash00000002',
+      metaPayload: '{"runs":1}',
+      createdAt: 1700000000001,
+    });
+    expect(execRes.ok).toBe(false);
+    expect(execRes.reason).toBe('invalid_txn_input');
+    expect(execRes.metaWritten).toBe(false);
+    expect(execRes.runCleared).toBe(false);
+    expect(storage.map.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe(slot0TxnRaw);
+    expect(storage.map.get('slot1.meta')).toBe('{"runs":0}');
+    expect(storage.map.get('slot1.run')).toBe('{"active":true}');
+
+    // recoverPendingSettlementTxn with explicit txnKey: null MUST fail closed & leave Slot 0 txn untouched
+    const recRes = recoverPendingSettlementTxn({
+      storage,
+      metaKey: 'slot1.meta',
+      runKey: 'slot1.run',
+      txnKey: null as unknown as string,
+      inspectCurrentMeta: () => ({ status: 'ok', metaHash: 'metahash00000002' }),
+      inspectCurrentRun: () => ({ exists: true, stateHash: 'runhash00000001' }),
+    });
+    expect(recRes).toEqual({ status: 'none', reason: 'invalid_keys' });
+    expect(storage.map.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe(slot0TxnRaw);
+    expect(storage.map.get('slot1.run')).toBe('{"active":true}');
   });
 });

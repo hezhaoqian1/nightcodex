@@ -481,6 +481,22 @@ export type ShadowBackupClassification =
   | 'version_mismatch'
   | 'terminal';
 
+const VALID_SHADOW_BACKUP_CLASSIFICATIONS: ReadonlySet<string> =
+  new Set<ShadowBackupClassification>([
+    'ok',
+    'empty',
+    'recoverable_corruption',
+    'non_recoverable_corruption',
+    'version_mismatch',
+    'terminal',
+  ]);
+
+function normalizeShadowBackupClassification(value: unknown): ShadowBackupClassification {
+  return typeof value === 'string' && VALID_SHADOW_BACKUP_CLASSIFICATIONS.has(value)
+    ? (value as ShadowBackupClassification)
+    : 'non_recoverable_corruption';
+}
+
 export interface LoadWithShadowBackupOptions<TResult> {
   readonly storage: AtomicStorageLike | null | undefined;
   readonly primaryKey: string;
@@ -775,7 +791,7 @@ export function loadWithShadowBackupFallback<TResult>(
 
   let primaryClassification: ShadowBackupClassification;
   try {
-    primaryClassification = classifyResult(primaryResult);
+    primaryClassification = normalizeShadowBackupClassification(classifyResult(primaryResult));
   } catch {
     return {
       result: primaryResult,
@@ -1180,7 +1196,7 @@ export function executeTransactionalSettlement<TMeta = undefined>(
     return failInvalidOptions();
   }
 
-  const txnKey = txnKeyRaw ?? SETTLEMENT_TXN_STORAGE_KEY;
+  const txnKey = txnKeyRaw === undefined ? SETTLEMENT_TXN_STORAGE_KEY : txnKeyRaw;
   const metaProp = meta !== undefined ? { meta: meta as TMeta } : {};
   const failEarly = (
     reason: TransactionalSettlementWriteReason,
@@ -1740,6 +1756,8 @@ export function recoverPendingSettlementTxn(
     txnKeyRaw === PROP_READ_FAILED ||
     inspectCurrentMeta === PROP_READ_FAILED ||
     inspectCurrentRun === PROP_READ_FAILED ||
+    typeof inspectCurrentMeta !== 'function' ||
+    typeof inspectCurrentRun !== 'function' ||
     validatePendingMetaPayloadRaw === PROP_READ_FAILED ||
     validateExistingMetaRaw === PROP_READ_FAILED ||
     (validatePendingMetaPayloadRaw !== undefined &&
@@ -1749,7 +1767,7 @@ export function recoverPendingSettlementTxn(
     return { status: 'none', reason: 'invalid_options' };
   }
 
-  const txnKey = txnKeyRaw ?? SETTLEMENT_TXN_STORAGE_KEY;
+  const txnKey = txnKeyRaw === undefined ? SETTLEMENT_TXN_STORAGE_KEY : txnKeyRaw;
 
   if (!isAtomicStorageLike(storage)) {
     return { status: 'none', reason: 'storage_unavailable' };

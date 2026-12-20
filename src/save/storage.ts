@@ -17477,6 +17477,8 @@ export function resolveBootPlan(
     defaultsOk && isPositiveSafeInt(defaultFloorsRead.value) ? defaultFloorsRead.value : 5;
   const authoritativeTotal =
     defaultsOk && isPositiveSafeInt(authTotalRead.value) ? authTotalRead.value : null;
+  const contentHostile =
+    defaultsOk && contentRead.value !== undefined && !isSafeNonArrayRecord(contentRead.value);
   const contentOpt =
     defaultsOk && isSafeNonArrayRecord(contentRead.value)
       ? (contentRead.value as unknown as ContentPack)
@@ -17504,12 +17506,28 @@ export function resolveBootPlan(
     forceResumeRead.ok &&
     freshMetaRead.ok;
 
-  const explicitSeed =
-    queryOk && isSafeInt(explicitSeedRead.value) ? explicitSeedRead.value : null;
-  const explicitFloors =
-    queryOk && isPositiveSafeInt(explicitFloorsRead.value) ? explicitFloorsRead.value : null;
-  const forceResume = queryOk && forceResumeRead.value === true;
-  const freshMeta = queryOk && freshMetaRead.value === true;
+  const inputsHostile = !queryOk || !defaultsOk || contentHostile;
+  if (inputsHostile) {
+    return {
+      mode: 'fresh',
+      resumedState: null,
+      seed: safeDefaultSeed,
+      maxFloors: safeDefaultFloors,
+      initialCodex: undefined,
+      initialUnlockedRelicIds: undefined,
+      metaLoaded: false,
+      persistRun: false,
+      persistMeta: false,
+      notice: 'none',
+    };
+  }
+
+  const explicitSeed = isSafeInt(explicitSeedRead.value) ? explicitSeedRead.value : null;
+  const explicitFloors = isPositiveSafeInt(explicitFloorsRead.value)
+    ? explicitFloorsRead.value
+    : null;
+  const forceResume = forceResumeRead.value === true;
+  const freshMeta = freshMetaRead.value === true;
 
   const metaIsObj = isSafeNonArrayRecord(metaResult);
   const metaStatusRead = metaIsObj
@@ -17572,8 +17590,7 @@ export function resolveBootPlan(
   const metaData = rawMetaData;
   const isSeedIsolated = explicitSeed !== null && !forceResume;
   const isFreshIsolated = freshMeta && !forceResume;
-  const inputsHostile = !queryOk || !defaultsOk;
-  const persistRun = !inputsHostile && !isSeedIsolated && !isFreshIsolated;
+  const persistRun = !isSeedIsolated && !isFreshIsolated;
   const metaAuthoritativelyVerified =
     (metaStatus === 'ok' && metaDataValid) ||
     (metaStatus === 'empty' && metaReason === 'not_found');
@@ -17584,7 +17601,7 @@ export function resolveBootPlan(
     metaStatus === 'corrupted' ||
     (metaStatus === 'empty' && metaReason === 'storage_unavailable') ||
     (metaStatus !== 'ok' && metaStatus !== 'empty');
-  const persistMeta = !inputsHostile && !isSeedIsolated && !freshMeta && !metaUnreadable;
+  const persistMeta = !isSeedIsolated && !freshMeta && !metaUnreadable;
 
   const runIsObj = isSafeNonArrayRecord(runResult);
   const runStatusRead = runIsObj
