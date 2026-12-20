@@ -2167,8 +2167,14 @@ const UNSAFE_LIVE_INTERRUPT_REASON_LITERALS: ReadonlySet<string> = new Set([
   'valueOf',
 ]);
 
+const MAX_LIVE_INTERRUPT_REASON_RAW_LEN = 65536;
+
 function sanitizeLiveInterruptReason(raw: unknown): string {
-  if (typeof raw !== 'string') {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_LIVE_INTERRUPT_REASON_RAW_LEN
+  ) {
     return '';
   }
   const normalized = raw
@@ -2186,10 +2192,16 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
   let stripped = normalized
     .replace(/^[✦\u2605\u2606•·\s]+/, '')
     .replace(/^可打断[:：·\-\s]*/, '');
-  let prev = '';
-  while (stripped !== prev) {
-    prev = stripped;
-    stripped = stripped.replace(/可打断/g, '');
+  if (stripped.includes('可打断')) {
+    const stack: string[] = [];
+    for (let i = 0; i < stripped.length; i += 1) {
+      stack.push(stripped[i]!);
+      const n = stack.length;
+      if (n >= 3 && stack[n - 3] === '可' && stack[n - 2] === '打' && stack[n - 1] === '断') {
+        stack.length = n - 3;
+      }
+    }
+    stripped = stack.join('');
   }
   stripped = stripped
     .replace(/^[✦\u2605\u2606•·:：\-]+/, '')

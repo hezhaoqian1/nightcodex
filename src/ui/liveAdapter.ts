@@ -889,6 +889,23 @@ function sanitizeElement(rawElement: unknown, speciesId: unknown, index?: Conten
   return 'wood';
 }
 
+const MAX_VISUAL_SPECIES_SCAN = 4096;
+
+function isStaticFrozenDataProp(obj: object, prop: string): boolean {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(obj, prop);
+    return (
+      desc !== undefined &&
+      desc.get === undefined &&
+      desc.set === undefined &&
+      desc.writable === false &&
+      desc.configurable === false
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Pure presentation visual-clan lookup for map encounter icons where `EncounterNode`
  * carries `speciesId` without `clan`. Battle units always read `unit.clan` directly from RunState.
@@ -900,20 +917,87 @@ export function resolveVisualClanForSpecies(
   if (typeof speciesId !== 'string' || speciesId.trim().length === 0) {
     return FALLBACK_VISUAL_CLANS.echo;
   }
-  if (content && Array.isArray(content.species)) {
-    let cached = VISUAL_CLAN_CACHE.get(content);
-    if (cached === undefined) {
-      const map = new Map<string, { readonly clan: Clan; readonly element: Element }>();
-      for (const sp of content.species) {
-        if (isRecord(sp) && typeof sp.id === 'string' && isValidClan(sp.clan) && isValidElement(sp.element)) {
-          map.set(sp.id, { clan: sp.clan, element: sp.element });
+  if (isNonArrayObjectSafe(content)) {
+    const cached = VISUAL_CLAN_CACHE.get(content);
+    if (cached !== undefined) {
+      const found = cached.get(speciesId);
+      if (found) return found;
+    } else {
+      const rawSpecies = readPropSafe(content, 'species');
+      const scanLen = readBoundedArrayScanLen(rawSpecies, MAX_VISUAL_SPECIES_SCAN);
+      if (scanLen > 0) {
+        const arr = rawSpecies as readonly unknown[];
+        let canCacheImmutable = false;
+        try {
+          canCacheImmutable =
+            (isImmutableContentRef(content) ||
+              (Object.isFrozen(content) &&
+                Object.isFrozen(arr) &&
+                isStaticFrozenDataProp(content, 'species'))) &&
+            arr.length <= MAX_VISUAL_SPECIES_SCAN;
+        } catch {
+          canCacheImmutable = false;
+        }
+        if (canCacheImmutable) {
+          const alreadyDeepImmutable = isImmutableContentRef(content);
+          let allEntriesStaticFrozen = true;
+          const map = new Map<string, { readonly clan: Clan; readonly element: Element }>();
+          for (let i = 0; i < scanLen; i += 1) {
+            if (!alreadyDeepImmutable && allEntriesStaticFrozen && !isStaticFrozenDataProp(arr, String(i))) {
+              allEntriesStaticFrozen = false;
+            }
+            const sp = readOwnArrayElemSafe(arr, i);
+            if (!isNonArrayObjectSafe(sp)) {
+              if (!alreadyDeepImmutable) {
+                allEntriesStaticFrozen = false;
+              }
+              continue;
+            }
+            if (!alreadyDeepImmutable && allEntriesStaticFrozen) {
+              try {
+                if (
+                  !Object.isFrozen(sp) ||
+                  !isStaticFrozenDataProp(sp, 'id') ||
+                  !isStaticFrozenDataProp(sp, 'clan') ||
+                  !isStaticFrozenDataProp(sp, 'element')
+                ) {
+                  allEntriesStaticFrozen = false;
+                }
+              } catch {
+                allEntriesStaticFrozen = false;
+              }
+            }
+            const spId = readPropSafe(sp, 'id');
+            const spClan = readPropSafe(sp, 'clan');
+            const spElement = readPropSafe(sp, 'element');
+            if (typeof spId === 'string' && isValidClan(spClan) && isValidElement(spElement)) {
+              map.set(spId, { clan: spClan, element: spElement });
+            }
+          }
+          if (allEntriesStaticFrozen) {
+            VISUAL_CLAN_CACHE.set(content, map);
+          }
+          const found = map.get(speciesId);
+          if (found) return found;
+        } else {
+          for (let i = scanLen - 1; i >= 0; i -= 1) {
+            const sp = readOwnArrayElemSafe(arr, i);
+            if (!isNonArrayObjectSafe(sp)) {
+              continue;
+            }
+            const spId = readPropSafe(sp, 'id');
+            if (spId !== speciesId) {
+              continue;
+            }
+            const spClan = readPropSafe(sp, 'clan');
+            const spElement = readPropSafe(sp, 'element');
+            if (isValidClan(spClan) && isValidElement(spElement)) {
+              return { clan: spClan, element: spElement };
+            }
+          }
         }
       }
-      VISUAL_CLAN_CACHE.set(content, map);
-      cached = map;
     }
-    const found = cached.get(speciesId);
-    if (found) return found;
   }
   const fromDataset = SPECIES_BY_ID.get(speciesId);
   if (fromDataset) return { clan: fromDataset.clan, element: fromDataset.element };
@@ -35376,6 +35460,11 @@ function projectPartyUnits(
   return party;
 }
 
+const EMPTY_FALLBACK_RUN_STATE: RunState = Object.freeze({
+  phase: 'explore',
+  seed: 0,
+}) as unknown as RunState;
+
 function projectWithIndex(
   state: RunState, index: ContentIndex, audioMuted: boolean, selectedTargetIndex?: number,
   precomputedDungeon?: DungeonView, precomputedCodex?: CodexView,
@@ -35402,13 +35491,17 @@ function projectWithIndex(
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
 ): UiViewModel {
+  if (!isNonArrayObjectSafe(state)) {
+    state = EMPTY_FALLBACK_RUN_STATE;
+  }
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const hasActiveSynergy =
     state.relicSynergyMode === true && safeRelics.length > 0 && index.synergyDefsById.size > 0;
-  const isBattleProjection = state.phase === 'battle' && isRecord(state.battle);
+  const battleObj = state.battle;
+  const isBattleProjection = state.phase === 'battle' && isRecord(battleObj);
   const rawBaseOnceKeys =
-    isBattleProjection && isSafeArray(state.battle.triggeredOnceKeys)
-      ? state.battle.triggeredOnceKeys
+    isBattleProjection && isSafeArray(battleObj.triggeredOnceKeys)
+      ? battleObj.triggeredOnceKeys
       : undefined;
   const isTerminalProjection = state.phase === 'gameover' || state.phase === 'victory';
   const previewTurnCache: PreviewTurnCache | undefined =
@@ -36417,7 +36510,10 @@ export function createLiveViewModelSource(
   return Object.freeze({
     mode: 'live' as const,
     getSnapshot(): UiViewModel {
-      const state = getState();
+      const rawState = getState();
+      const state: RunState = isNonArrayObjectSafe(rawState)
+        ? (rawState as unknown as RunState)
+        : EMPTY_FALLBACK_RUN_STATE;
       const currentContent = options?.content;
       const audioMuted = Boolean(options?.getAudioMuted?.());
       const rawAudioMixer = options?.getAudioMixer?.();

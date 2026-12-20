@@ -1,0 +1,359 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import {
+  createRun,
+  type ContentPack,
+  type CreatureInstance,
+  type RunState,
+  type SkillDef,
+} from '../src/sim/index';
+import { resolveBossBattleTacticalHint } from '../src/scenes/sceneHelpers';
+import {
+  createLiveViewModelSource,
+  projectRunStateToViewModel,
+  resolveVisualClanForSpecies,
+} from '../src/ui/liveAdapter';
+
+function makeBossChargeState(): { state: RunState; snapshot: ReturnType<typeof projectRunStateToViewModel> } {
+  const base = createRun(202607, {
+    starterParty: [
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'seal_stele' },
+      { speciesId: 'ember_candle' },
+    ],
+    maxFloors: 5,
+    content: CONTENT_PACK,
+  });
+  const hero = base.party.members[0]!;
+  const boss: CreatureInstance = {
+    ...hero,
+    uid: 'boss_r157',
+    speciesId: 'f3_boss_warden',
+    clan: 'ember',
+    element: 'fire',
+    row: 'front',
+    hp: 300,
+    maxHp: 300,
+    shield: 40,
+    atk: 30,
+    def: 15,
+    spd: 12,
+    charge: 2,
+    maxCharge: 4,
+    statuses: [],
+    skillIds: ['basic_strike'],
+  };
+  const state: RunState = {
+    ...base,
+    phase: 'battle',
+    battle: {
+      encounterId: 'enc_r157_boss',
+      turn: 2,
+      isBoss: true,
+      allowEvade: false,
+      enemies: [boss],
+      enemyIntents: [
+        {
+          actorUid: boss.uid,
+          skillId: 'basic_strike',
+          targetSide: 'enemy',
+          estimatedDamage: 25,
+          targetRow: 'front',
+        },
+      ],
+      bossState: {
+        archetypeId: 'warden_brazier',
+        bossUid: boss.uid,
+        phase: 1,
+        maxPhases: 3,
+        charge: {
+          skillId: 'warden_brazier_ult',
+          skillName: '焚渊赤炉',
+          interruptKinds: ['charge_lock'],
+          pierceShield: false,
+          turnsRemaining: 1,
+        },
+        turnsSinceCharge: 0,
+        summonCount: 0,
+      },
+      triggeredOnceKeys: [],
+      skillCooldowns: {},
+      enemyEnrageStacks: 0,
+    } as unknown as NonNullable<RunState['battle']>,
+  };
+  const snapshot = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+  return { state, snapshot };
+}
+
+describe('R157 Combat Audit Closures ([R157-2], [R157-6c], liveAdapter Obs1/Obs2)', () => {
+  it('[R157-2][P1] sanitizeLiveInterruptReason handles adversarial nested 可打断 in linear O(N) (< 25ms) with exact fixed-point semantics', () => {
+    const { state, snapshot } = makeBossChargeState();
+    const baseActive = snapshot.party[0]!;
+    const baseSkills = baseActive.skills ?? [];
+    const baseSlot = baseSkills[0]!;
+    const makePatchedVm = (interruptReason: string) => {
+      const patchedSlot = {
+        ...baseSlot,
+        castable: true,
+        interruptsBossCharge: true,
+        interruptReason,
+      };
+      const patchedActive = {
+        ...baseActive,
+        skills: [patchedSlot, ...baseSkills.slice(1)],
+      };
+      return {
+        ...snapshot,
+        party: [patchedActive, ...snapshot.party.slice(1)],
+        battle: snapshot.battle
+          ? {
+              ...snapshot.battle,
+              allies: [patchedActive, ...snapshot.battle.allies.slice(1)],
+              activeSkills: [patchedSlot, ...(snapshot.battle.activeSkills ?? []).slice(1)],
+            }
+          : null,
+      };
+    };
+
+    // Exact R157-2 PoC: 36KB nested 可*12000 + 打断*12000 (was 313.99ms O(N^2)!)
+    const pocReason = '可'.repeat(12000) + '打断'.repeat(12000);
+    const t0 = performance.now();
+    const hintPoc = resolveBossBattleTacticalHint(state, makePatchedVm(pocReason), CONTENT_PACK);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(25);
+    expect(hintPoc).not.toBeNull();
+    expect(hintPoc!.stepTag).toBe('蓄力打断');
+    // Fully stripped -> no empty/corrupt parenthetical reason
+    expect(hintPoc!.text).not.toContain('（可');
+    expect(hintPoc!.text).toContain('直接打断蓄力触发反噬！');
+
+    // Exact fixed-point equivalence on nested 可打断 with meaningful payload
+    const hintNested = resolveBossBattleTacticalHint(
+      state,
+      makePatchedVm('可打可打断断：破盾清甲'),
+      CONTENT_PACK,
+    );
+    expect(hintNested).not.toBeNull();
+    expect(hintNested!.text).toContain('（破盾清甲）直接打断触发反噬！');
+
+    // Oversized (> 64KB) adversarial reason fails closed fast (< 10ms)
+    const hugeReason = '可'.repeat(40000) + '打断'.repeat(40000);
+    const tHuge0 = performance.now();
+    const hintHuge = resolveBossBattleTacticalHint(state, makePatchedVm(hugeReason), CONTENT_PACK);
+    expect(performance.now() - tHuge0).toBeLessThan(10);
+    expect(hintHuge).not.toBeNull();
+    expect(hintHuge!.text).toContain('直接打断蓄力触发反噬！');
+  });
+
+  it('[R157-6c][P1] skillDefAppliesWeakness & skillDefStripsShield survive sparse-hole, null, throwing-getter, and revoked-Proxy effects', () => {
+    const { state, snapshot } = makeBossChargeState();
+    const sparseEffects = new Array(2) as SkillDef['effects'];
+    const revokedEffects = Proxy.revocable([], {});
+    revokedEffects.revoke();
+    const throwingEffect = Object.defineProperty({}, 'kind', {
+      enumerable: true,
+      get() {
+        throw new Error('boom-effect-kind');
+      },
+    });
+    const hostileSkills: SkillDef[] = [
+      {
+        id: 'test_r157_sparse_skill',
+        name: '空洞技',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 50,
+        cost: { type: 'none', amount: 0 },
+        description: 'sparse test',
+        effects: sparseEffects,
+      },
+      {
+        id: 'test_r157_revoked_skill',
+        name: '撤销技',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 50,
+        cost: { type: 'none', amount: 0 },
+        description: 'revoked test',
+        effects: revokedEffects.proxy as unknown as SkillDef['effects'],
+      },
+      {
+        id: 'test_r157_throw_skill',
+        name: '抛错技',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 50,
+        cost: { type: 'none', amount: 0 },
+        description: 'throw test',
+        effects: [null as never, throwingEffect as never],
+      },
+    ];
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, ...hostileSkills],
+    };
+    const activeWithHostileSkills: CreatureInstance = {
+      ...state.party.members[0]!,
+      skillIds: hostileSkills.map((s) => s.id),
+    };
+    const weakState: RunState = {
+      ...state,
+      party: {
+        ...state.party,
+        members: [activeWithHostileSkills, ...state.party.members.slice(1)],
+      },
+    };
+    const shieldState: RunState = {
+      ...weakState,
+      battle: {
+        ...weakState.battle!,
+        bossState: {
+          ...weakState.battle!.bossState!,
+          charge: {
+            skillId: 'warden_brazier_ult',
+            skillName: '焚渊赤炉',
+            interruptKinds: ['shield_break'],
+            pierceShield: false,
+            turnsRemaining: 1,
+          },
+        } as unknown as NonNullable<RunState['battle']>['bossState'],
+      },
+    };
+    expect(() => resolveBossBattleTacticalHint(weakState, snapshot, pack)).not.toThrow();
+    expect(() => resolveBossBattleTacticalHint(shieldState, snapshot, pack)).not.toThrow();
+  });
+
+  it('[R157-Obs1] resolveVisualClanForSpecies avoids stale VISUAL_CLAN_CACHE on mutable ContentPack and bounds sparse/revoked species arrays', () => {
+    const mutableSpecies = CONTENT_PACK.species.map((sp) => ({ ...sp }));
+    const mutablePack: ContentPack = {
+      ...CONTENT_PACK,
+      species: mutableSpecies,
+    };
+
+    // 1. First query misses unknown custom species -> fallback echo
+    const beforePush = resolveVisualClanForSpecies('custom_r157_species', mutablePack);
+    expect(beforePush.clan).toBe('echo');
+
+    // 2. Push new species into mutable pack -> MUST reflect immediately (no stale cache!)
+    mutableSpecies.push({
+      ...mutableSpecies[0]!,
+      id: 'custom_r157_species',
+      clan: 'ember',
+      element: 'fire',
+    });
+    const afterPush = resolveVisualClanForSpecies('custom_r157_species', mutablePack);
+    expect(afterPush).toEqual({ clan: 'ember', element: 'fire' });
+
+    // 3. In-place clan/element mutation -> MUST reflect immediately
+    const pushedEntry = mutableSpecies[mutableSpecies.length - 1]!;
+    (pushedEntry as { clan: string }).clan = 'seal';
+    (pushedEntry as { element: string }).element = 'earth';
+    expect(resolveVisualClanForSpecies('custom_r157_species', mutablePack)).toEqual({
+      clan: 'seal',
+      element: 'earth',
+    });
+
+    // 4. Huge sparse array (5_000_000) -> bounded & fast (< 20ms)
+    const sparseSpecies = new Array(5_000_000);
+    sparseSpecies[0] = { id: 'sparse_r157_sp', clan: 'corrode', element: 'water' };
+    const sparsePack = { ...CONTENT_PACK, species: sparseSpecies } as unknown as ContentPack;
+    const t0 = performance.now();
+    const sparseRes = resolveVisualClanForSpecies('sparse_r157_sp', sparsePack);
+    expect(performance.now() - t0).toBeLessThan(20);
+    expect(sparseRes).toEqual({ clan: 'corrode', element: 'water' });
+
+    // 5. Revoked Proxy ContentPack & throwing species getter -> no throw, clean fallback
+    const revokedPack = Proxy.revocable({ species: [] }, {});
+    revokedPack.revoke();
+    expect(() =>
+      resolveVisualClanForSpecies('corrode_moss', revokedPack.proxy as unknown as ContentPack),
+    ).not.toThrow();
+    expect(
+      resolveVisualClanForSpecies('corrode_moss', revokedPack.proxy as unknown as ContentPack),
+    ).toEqual({ clan: 'corrode', element: 'wood' });
+
+    // 5b. Frozen ContentPack with dynamic getter MUST NOT cache stale values
+    let dynamicClan: 'ember' | 'seal' = 'ember';
+    const dynamicFrozenPack = Object.freeze({
+      ...CONTENT_PACK,
+      get species() {
+        return [
+          Object.freeze({
+            ...CONTENT_PACK.species[0]!,
+            id: 'dyn_r157_sp',
+            clan: dynamicClan,
+            element: 'fire' as const,
+          }),
+        ];
+      },
+    }) as unknown as ContentPack;
+    expect(resolveVisualClanForSpecies('dyn_r157_sp', dynamicFrozenPack)).toEqual({
+      clan: 'ember',
+      element: 'fire',
+    });
+    dynamicClan = 'seal';
+    expect(resolveVisualClanForSpecies('dyn_r157_sp', dynamicFrozenPack)).toEqual({
+      clan: 'seal',
+      element: 'fire',
+    });
+
+    // 6. Frozen real CONTENT_PACK continues to return exact results cleanly
+    expect(resolveVisualClanForSpecies('ember_candle', CONTENT_PACK)).toEqual({
+      clan: 'ember',
+      element: 'fire',
+    });
+  });
+
+  it('[R157-Obs2] createLiveViewModelSource and projectRunStateToViewModel fail closed cleanly on null/undefined/primitive/revoked-Proxy state and recover', () => {
+    const validState = createRun(202608, {
+      starterParty: [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'seal_stele' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const revokedState = Proxy.revocable({}, {});
+    revokedState.revoke();
+
+    const invalidInputs: unknown[] = [null, undefined, 42, 'bad', [], revokedState.proxy];
+    for (const bad of invalidInputs) {
+      const src = createLiveViewModelSource(() => bad as RunState, { content: CONTENT_PACK });
+      expect(() => src.getSnapshot()).not.toThrow();
+      const vm = src.getSnapshot();
+      expect(vm.phase).toBe('explore');
+      expect(vm.party).toEqual([]);
+      expect(vm.relics).toEqual([]);
+      expect(vm.battle).toBeNull();
+      expect(vm.settlement).toBeNull();
+
+      expect(() =>
+        projectRunStateToViewModel(bad as RunState, { content: CONTENT_PACK }),
+      ).not.toThrow();
+    }
+
+    // Recovery transition: valid -> null -> valid
+    let cur: RunState = validState;
+    const recoveringSrc = createLiveViewModelSource(() => cur, { content: CONTENT_PACK });
+    const vm1 = recoveringSrc.getSnapshot();
+    expect(vm1.party.length).toBeGreaterThan(0);
+
+    cur = null as unknown as RunState;
+    const vmNull = recoveringSrc.getSnapshot();
+    expect(vmNull.party).toEqual([]);
+
+    cur = validState;
+    const vmRecovered = recoveringSrc.getSnapshot();
+    expect(vmRecovered.party.length).toBe(vm1.party.length);
+  });
+});
