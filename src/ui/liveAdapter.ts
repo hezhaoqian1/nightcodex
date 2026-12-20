@@ -1055,6 +1055,31 @@ function cloneCreatureWithSafeMaxCharge(
     rawAffixes === SAFE_PROP_READ_FAILED
       ? EMPTY_STRING_ARRAY_VIEW
       : (rawAffixes as readonly string[]);
+  const safeMaxCharge = safeRepairedUnitMaxCharge(unit, index);
+  if (powerScaleBp !== undefined) {
+    return {
+      uid: unit.uid,
+      speciesId: unit.speciesId,
+      element,
+      clan: unit.clan,
+      row,
+      level: unit.level,
+      hp,
+      maxHp: unit.maxHp,
+      shield,
+      atk: unit.atk,
+      def,
+      spd: unit.spd,
+      charge,
+      maxCharge: safeMaxCharge,
+      weakness,
+      hostility,
+      skillIds,
+      affixes: safeAffixes,
+      statuses,
+      powerScaleBp,
+    };
+  }
   return {
     uid: unit.uid,
     speciesId: unit.speciesId,
@@ -1069,13 +1094,12 @@ function cloneCreatureWithSafeMaxCharge(
     def,
     spd: unit.spd,
     charge,
-    maxCharge: safeRepairedUnitMaxCharge(unit, index),
+    maxCharge: safeMaxCharge,
     weakness,
     hostility,
     skillIds,
     affixes: safeAffixes,
     statuses,
-    ...(powerScaleBp !== undefined ? { powerScaleBp } : {}),
   };
 }
 
@@ -1086,6 +1110,22 @@ interface SkillCostSnapshot {
   readonly from: SkillDef['cost']['from'] | undefined;
   readonly isRealStackCost: boolean;
 }
+
+const NONE_SKILL_COST_SNAPSHOT: SkillCostSnapshot = Object.freeze({
+  type: 'none',
+  amount: 0,
+  statusId: '',
+  from: undefined,
+  isRealStackCost: false,
+});
+
+const CHARGE_SKILL_COST_SNAPSHOTS: readonly (SkillCostSnapshot | undefined)[] = Object.freeze([
+  undefined,
+  Object.freeze({ type: 'charge', amount: 1, statusId: '', from: undefined, isRealStackCost: false }),
+  Object.freeze({ type: 'charge', amount: 2, statusId: '', from: undefined, isRealStackCost: false }),
+  Object.freeze({ type: 'charge', amount: 3, statusId: '', from: undefined, isRealStackCost: false }),
+  Object.freeze({ type: 'charge', amount: 4, statusId: '', from: undefined, isRealStackCost: false }),
+]);
 
 function parseSkillCostSnapshot(rawCost: unknown): SkillCostSnapshot | undefined {
   if (!isRecord(rawCost)) {
@@ -1099,6 +1139,14 @@ function parseSkillCostSnapshot(rawCost: unknown): SkillCostSnapshot | undefined
   const statusId = readTrimmedString(rawCost.statusId);
   const rawFrom = rawCost.from;
   const from = rawFrom === 'self' || rawFrom === 'target' ? rawFrom : undefined;
+  if (statusId.length === 0 && from === undefined) {
+    if (type === 'none' && amount === 0) {
+      return NONE_SKILL_COST_SNAPSHOT;
+    }
+    if (type === 'charge' && amount >= 1 && amount <= 4) {
+      return CHARGE_SKILL_COST_SNAPSHOTS[amount]!;
+    }
+  }
   const isRealStackCost = type === 'stacks' && statusId.length > 0 && from !== undefined;
   return { type, amount, statusId, from, isRealStackCost };
 }
@@ -9129,6 +9177,9 @@ function simulateUnitSwitchIncoming(
   let forcedPostEnterTurnEndState: ForcedPostEnterTurnEndState | undefined;
   let forcedBenchCannotReachTurnEnd = false;
   let onEnterCostSnapshots: Map<string, SkillCostSnapshot | null | undefined> | undefined;
+  let firstOnTurnEndCostId = '';
+  let firstOnTurnEndCostSnap: SkillCostSnapshot | undefined;
+  let firstOnTurnEndCostFailed = false;
   let onTurnEndCostSnapshots: Map<string, SkillCostSnapshot | null | undefined> | undefined;
   let benchOnEnterSimulated = false;
   let triggeredBenchOnEnter: BenchTriggeredOnEnterRecord[] | undefined;
@@ -11387,6 +11438,9 @@ function simulateUnitSwitchIncoming(
           } else {
             parsedCostSnap = cached;
           }
+        } else if (isBenchOnTurnEnd && firstOnTurnEndCostId === passiveId) {
+          costReadFailed = firstOnTurnEndCostFailed;
+          parsedCostSnap = firstOnTurnEndCostSnap;
         } else if (
           isBenchOnTurnEnd &&
           onTurnEndCostSnapshots !== undefined &&
@@ -11410,10 +11464,16 @@ function simulateUnitSwitchIncoming(
             }
             onEnterCostSnapshots.set(passiveId, costReadFailed ? null : parsedCostSnap);
           } else if (isBenchOnTurnEnd && ownerSkillScanCount > 1) {
-            if (onTurnEndCostSnapshots === undefined) {
-              onTurnEndCostSnapshots = new Map<string, SkillCostSnapshot | null | undefined>();
+            if (firstOnTurnEndCostId.length === 0) {
+              firstOnTurnEndCostId = passiveId;
+              firstOnTurnEndCostSnap = parsedCostSnap;
+              firstOnTurnEndCostFailed = costReadFailed;
+            } else {
+              if (onTurnEndCostSnapshots === undefined) {
+                onTurnEndCostSnapshots = new Map<string, SkillCostSnapshot | null | undefined>();
+              }
+              onTurnEndCostSnapshots.set(passiveId, costReadFailed ? null : parsedCostSnap);
             }
-            onTurnEndCostSnapshots.set(passiveId, costReadFailed ? null : parsedCostSnap);
           }
         }
         const costSnap = parsedCostSnap;
