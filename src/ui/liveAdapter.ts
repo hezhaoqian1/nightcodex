@@ -9,6 +9,7 @@
  * - Strictly respects fog-of-war: unseen encounters NEVER leak onto dungeon/minimap cells.
  */
 
+import { CONTENT_PACK } from '../data/content-pack';
 import { findForbiddenTerm, SPECIES_BY_ID } from '../data/index';
 import {
   formatChargeTargetSummary,
@@ -205,7 +206,7 @@ interface ContentIndex {
 
 type DeepValueSnap =
   | { readonly kind: 'prim'; readonly value: unknown }
-  | { readonly kind: 'immutable'; readonly ref: object }
+  | { readonly kind: 'immutable'; readonly ref: object; readonly probeNodes: readonly object[] }
   | {
       readonly kind: 'array';
       readonly ref: readonly unknown[];
@@ -220,16 +221,23 @@ type DeepValueSnap =
       readonly values: readonly DeepValueSnap[];
     };
 
+interface CachedImmutableContentEntry {
+  readonly index: ContentIndex;
+  readonly probeNodes: readonly object[];
+}
+
 interface MutableContentPackSnap {
   readonly index: ContentIndex;
   readonly clean: boolean;
   readonly root: DeepValueSnap | null;
 }
 
-const DEEP_IMMUTABLE_OBJECTS = new WeakSet<object>();
-const IMMUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, ContentIndex>();
+const EMPTY_OBJECT_ARRAY: readonly object[] = Object.freeze([]);
+const IMMUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, CachedImmutableContentEntry>();
 const MUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, MutableContentPackSnap>();
 const CONTENT_SNAP_NODE_BUDGET = 100_000;
+let defaultContentPackIndex: ContentIndex | null = null;
+let trustedContentPackObjects: WeakSet<object> | null = null;
 const EMPTY_CONTENT_INDEX: ContentIndex = Object.freeze({
   speciesById: new Map(), skillsById: new Map(), affixesById: new Map(),
   relicsById: new Map(), relicTriggersById: new Map(), synergyDefsById: new Map(), habitatBySpecies: new Map(),
@@ -531,28 +539,74 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
   };
 }
 
-function isDeeplyImmutableGraph(root: object): boolean {
-  if (DEEP_IMMUTABLE_OBJECTS.has(root)) {
+function getDefaultContentPackIndex(): ContentIndex {
+  if (defaultContentPackIndex === null) {
+    defaultContentPackIndex = buildContentIndex(CONTENT_PACK);
+  }
+  return defaultContentPackIndex;
+}
+
+function getTrustedContentPackObjects(): WeakSet<object> {
+  if (trustedContentPackObjects !== null) {
+    return trustedContentPackObjects;
+  }
+  const set = new WeakSet<object>();
+  const stack: object[] = [CONTENT_PACK];
+  while (stack.length > 0) {
+    const obj = stack.pop()!;
+    if (set.has(obj)) {
+      continue;
+    }
+    set.add(obj);
+    const keys = Reflect.ownKeys(obj);
+    for (let i = 0; i < keys.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+      if (desc !== undefined && desc.value !== null && typeof desc.value === 'object') {
+        const child = desc.value as object;
+        if (!set.has(child)) {
+          stack.push(child);
+        }
+      }
+    }
+  }
+  trustedContentPackObjects = set;
+  return set;
+}
+
+function areProbeNodesAlive(nodes: readonly object[]): boolean {
+  try {
+    for (let i = 0; i < nodes.length; i += 1) {
+      Object.getPrototypeOf(nodes[i]!);
+    }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function collectImmutableGraphProbeNodes(root: object): readonly object[] | null {
+  const trusted = getTrustedContentPackObjects();
+  if (trusted.has(root)) {
+    return EMPTY_OBJECT_ARRAY;
   }
   const visiting = new Set<object>();
+  const probeNodes: object[] = [];
   const stack: object[] = [root];
   try {
     while (stack.length > 0) {
       const obj = stack.pop()!;
-      if (DEEP_IMMUTABLE_OBJECTS.has(obj) || visiting.has(obj)) {
+      if (trusted.has(obj) || visiting.has(obj)) {
         continue;
       }
       if (!Object.isFrozen(obj)) {
-        return false;
+        return null;
       }
-      if (!Array.isArray(obj)) {
-        const proto: unknown = Object.getPrototypeOf(obj);
-        if (proto !== Object.prototype && proto !== null) {
-          return false;
-        }
+      const proto: unknown = Object.getPrototypeOf(obj);
+      if (!Array.isArray(obj) && proto !== Object.prototype && proto !== null) {
+        return null;
       }
       visiting.add(obj);
+      probeNodes.push(obj);
       const keys = Reflect.ownKeys(obj);
       for (let i = 0; i < keys.length; i += 1) {
         const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
@@ -563,17 +617,17 @@ function isDeeplyImmutableGraph(root: object): boolean {
           desc.writable ||
           desc.configurable
         ) {
-          return false;
+          return null;
         }
         const val: unknown = desc.value;
         if (val !== null) {
           const t = typeof val;
           if (t === 'function') {
-            return false;
+            return null;
           }
           if (t === 'object') {
             const child = val as object;
-            if (!DEEP_IMMUTABLE_OBJECTS.has(child) && !visiting.has(child)) {
+            if (!trusted.has(child) && !visiting.has(child)) {
               stack.push(child);
             }
           }
@@ -581,12 +635,9 @@ function isDeeplyImmutableGraph(root: object): boolean {
       }
     }
   } catch {
-    return false;
+    return null;
   }
-  for (const verified of visiting) {
-    DEEP_IMMUTABLE_OBJECTS.add(verified);
-  }
-  return true;
+  return probeNodes;
 }
 
 function captureDeepValueSnap(
@@ -609,12 +660,15 @@ function captureDeepValueSnap(
     return { kind: 'prim', value };
   }
   const obj = value as object;
-  if (DEEP_IMMUTABLE_OBJECTS.has(obj)) {
-    return { kind: 'immutable', ref: obj };
+  if (getTrustedContentPackObjects().has(obj)) {
+    return { kind: 'immutable', ref: obj, probeNodes: EMPTY_OBJECT_ARRAY };
   }
   try {
-    if (Object.isFrozen(obj) && isDeeplyImmutableGraph(obj)) {
-      return { kind: 'immutable', ref: obj };
+    if (Object.isFrozen(obj)) {
+      const probeNodes = collectImmutableGraphProbeNodes(obj);
+      if (probeNodes !== null) {
+        return { kind: 'immutable', ref: obj, probeNodes };
+      }
     }
   } catch {
     return null;
@@ -694,7 +748,7 @@ function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
     case 'prim':
       return Object.is(value, snap.value);
     case 'immutable':
-      return value === snap.ref;
+      return value === snap.ref && (snap.probeNodes.length === 0 || areProbeNodesAlive(snap.probeNodes));
     case 'array': {
       if (value !== snap.ref || !Array.isArray(value)) {
         return false;
@@ -751,24 +805,40 @@ function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
 }
 
 function isImmutableContentRef(content?: ContentPack): boolean {
-  return !isRecord(content) || IMMUTABLE_CONTENT_INDEX_CACHE.has(content);
+  return !isRecord(content) || content === CONTENT_PACK;
 }
 
 function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
+  if (content === CONTENT_PACK) {
+    return getDefaultContentPackIndex();
+  }
   if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
-  const immutableIndex = IMMUTABLE_CONTENT_INDEX_CACHE.get(content);
-  if (immutableIndex !== undefined) return immutableIndex;
+  const cachedImmutable = IMMUTABLE_CONTENT_INDEX_CACHE.get(content);
+  if (cachedImmutable !== undefined) {
+    if (
+      cachedImmutable.probeNodes.length === 0 ||
+      areProbeNodesAlive(cachedImmutable.probeNodes)
+    ) {
+      return cachedImmutable.index;
+    }
+    IMMUTABLE_CONTENT_INDEX_CACHE.delete(content);
+  }
   let isFrozenContent = false;
   try {
     isFrozenContent = Object.isFrozen(content);
   } catch {
     isFrozenContent = false;
   }
-  if (isFrozenContent && isDeeplyImmutableGraph(content)) {
-    const index = buildContentIndex(content);
-    IMMUTABLE_CONTENT_INDEX_CACHE.set(content, index);
-    MUTABLE_CONTENT_INDEX_CACHE.delete(content);
-    return index;
+  if (isFrozenContent) {
+    const probeNodes = collectImmutableGraphProbeNodes(content);
+    if (probeNodes !== null) {
+      const index = buildContentIndex(content);
+      if (probeNodes.length === 0 || areProbeNodesAlive(probeNodes)) {
+        IMMUTABLE_CONTENT_INDEX_CACHE.set(content, { index, probeNodes });
+      }
+      MUTABLE_CONTENT_INDEX_CACHE.delete(content);
+      return index;
+    }
   }
   const cachedMutable = MUTABLE_CONTENT_INDEX_CACHE.get(content);
   if (cachedMutable !== undefined && cachedMutable.clean && cachedMutable.root !== null) {
@@ -781,6 +851,7 @@ function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
     if (matched) {
       return cachedMutable.index;
     }
+    MUTABLE_CONTENT_INDEX_CACHE.delete(content);
   }
   const index = buildContentIndex(content);
   let root: DeepValueSnap | null = null;
@@ -846,8 +917,10 @@ function resolveSkillDisplayName(
   if (skillId === 'basic_strike') return '基础击';
   if (skillId === 'probe_weakness') return '压制破绽';
   if (skillId === 'echo_discharge') return '余响回击';
+  const skDef = index.skillsById.get(skillId);
+  const skName = isNonArrayObjectSafe(skDef) ? readPropSafe(skDef, 'name') : undefined;
   return (
-    index.skillsById.get(skillId)?.name ??
+    (typeof skName === 'string' ? skName : undefined) ??
     resolveBossUltimateDisplayName(skillId, bossPhase) ??
     skillId
   );
@@ -885,10 +958,12 @@ export function resolveSpeciesDisplayName(
   return speciesId;
 }
 
-const VISUAL_CLAN_CACHE = new WeakMap<
-  ContentPack,
-  ReadonlyMap<string, { readonly clan: Clan; readonly element: Element }>
->();
+interface CachedVisualClanEntry {
+  readonly map: ReadonlyMap<string, { readonly clan: Clan; readonly element: Element }>;
+  readonly probeNodes: readonly object[];
+}
+
+const VISUAL_CLAN_CACHE = new WeakMap<ContentPack, CachedVisualClanEntry>();
 
 const FALLBACK_VISUAL_CLANS: Readonly<
   Record<Clan, { readonly clan: Clan; readonly element: Element }>
@@ -938,8 +1013,11 @@ function sanitizeClan(rawClan: unknown, speciesId: unknown, index?: ContentIndex
   }
   if (typeof speciesId === 'string') {
     const fromIndex = index?.speciesById.get(speciesId);
-    if (fromIndex && isValidClan(fromIndex.clan)) {
-      return fromIndex.clan;
+    if (isNonArrayObjectSafe(fromIndex)) {
+      const idxClan = readPropSafe(fromIndex, 'clan');
+      if (isValidClan(idxClan)) {
+        return idxClan;
+      }
     }
     const visual = resolveVisualClanForSpecies(speciesId);
     if (isValidClan(visual.clan)) {
@@ -955,8 +1033,11 @@ function sanitizeElement(rawElement: unknown, speciesId: unknown, index?: Conten
   }
   if (typeof speciesId === 'string') {
     const fromIndex = index?.speciesById.get(speciesId);
-    if (fromIndex && isValidElement(fromIndex.element)) {
-      return fromIndex.element;
+    if (isNonArrayObjectSafe(fromIndex)) {
+      const idxElement = readPropSafe(fromIndex, 'element');
+      if (isValidElement(idxElement)) {
+        return idxElement;
+      }
     }
     const visual = resolveVisualClanForSpecies(speciesId);
     if (isValidElement(visual.element)) {
@@ -998,17 +1079,24 @@ export function resolveVisualClanForSpecies(
     return FALLBACK_VISUAL_CLANS.echo;
   }
   if (isNonArrayObjectSafe(content)) {
+    const isTrustedPack = content === CONTENT_PACK;
+    let visualCacheHit = false;
     const cached = VISUAL_CLAN_CACHE.get(content);
     if (cached !== undefined) {
-      const found = cached.get(speciesId);
-      if (found) return found;
-    } else {
-      let alreadyDeepImmutable = false;
-      try {
-        alreadyDeepImmutable = isImmutableContentRef(content);
-      } catch {
-        alreadyDeepImmutable = false;
+      if (
+        isTrustedPack ||
+        cached.probeNodes.length === 0 ||
+        areProbeNodesAlive(cached.probeNodes)
+      ) {
+        visualCacheHit = true;
+        const found = cached.map.get(speciesId);
+        if (found) return found;
+      } else {
+        VISUAL_CLAN_CACHE.delete(content);
       }
+    }
+    if (!visualCacheHit) {
+      const alreadyDeepImmutable = isTrustedPack;
       // Read static frozen own-property descriptors directly (`desc.value`, never invoking ES Proxy
       // `get` traps) so a frozen Proxy with a throwing `get` trap can never poison VISUAL_CLAN_CACHE.
       let frozenArr: readonly unknown[] | null = null;
@@ -1068,6 +1156,12 @@ export function resolveVisualClanForSpecies(
         }
         if (allEntriesStaticFrozen) {
           const map = new Map<string, { readonly clan: Clan; readonly element: Element }>();
+          const trusted = isTrustedPack ? null : getTrustedContentPackObjects();
+          const probeNodes: object[] = [];
+          if (trusted !== null) {
+            if (!trusted.has(content)) probeNodes.push(content);
+            if (!trusted.has(frozenArr)) probeNodes.push(frozenArr);
+          }
           let cacheSafe = true;
           for (let i = 0; i < frozenLen; i += 1) {
             const sp = readStaticFrozenDataValue(frozenArr, String(i));
@@ -1077,6 +1171,9 @@ export function resolveVisualClanForSpecies(
             }
             if (!isNonArrayObjectSafe(sp)) {
               continue;
+            }
+            if (trusted !== null && !trusted.has(sp)) {
+              probeNodes.push(sp);
             }
             const spId = readStaticFrozenDataValue(sp, 'id');
             const spClan = readStaticFrozenDataValue(sp, 'clan');
@@ -1093,9 +1190,12 @@ export function resolveVisualClanForSpecies(
               map.set(spId, { clan: spClan, element: spElement });
             }
           }
-          if (cacheSafe) {
+          if (cacheSafe && (isTrustedPack || areProbeNodesAlive(probeNodes))) {
             try {
-              VISUAL_CLAN_CACHE.set(content, map);
+              VISUAL_CLAN_CACHE.set(content, {
+                map,
+                probeNodes: isTrustedPack ? EMPTY_OBJECT_ARRAY : probeNodes,
+              });
             } catch {
               // ignore if revoked mid-call
             }
@@ -22531,8 +22631,9 @@ function projectEliteTrialOffer(
   };
 }
 
-function formatCodexSkillCostTag(def: SkillDef): string | null {
-  const costSnap = parseSkillCostSnapshot(def.cost);
+function formatCodexSkillCostTagRaw(rawCost: unknown): string | null {
+  const costSnap =
+    rawCost === SAFE_PROP_READ_FAILED ? undefined : parseSkillCostSnapshot(rawCost);
   if (costSnap === undefined || costSnap.amount <= 0) {
     return null;
   }
@@ -22567,15 +22668,23 @@ function projectCodexSpeciesSkills(
     const id = readSkillIdAtSafe(skillArr, i);
     if (id === undefined) continue;
     const def = index.skillsById.get(id);
-    if (!def) continue;
-    const desc = def.description.trim();
-    const costTag = formatCodexSkillCostTag(def);
+    if (!isNonArrayObjectSafe(def)) continue;
+    const rawId = readPropSafe(def, 'id');
+    const rawName = readPropSafe(def, 'name');
+    if (typeof rawId !== 'string' || typeof rawName !== 'string') continue;
+    const rawDesc = readPropSafe(def, 'description');
+    const rawTrigger = readPropSafe(def, 'trigger');
+    const rawRowTarget = readPropSafe(def, 'rowTarget');
+    const desc = typeof rawDesc === 'string' ? rawDesc.trim() : '';
+    const costTag = formatCodexSkillCostTagRaw(readPropSafe(def, 'cost'));
     out.push({
-      id: def.id,
-      name: def.name,
-      trigger: def.trigger === 'active' ? 'active' : 'passive',
+      id: rawId,
+      name: rawName,
+      trigger: rawTrigger === 'active' ? 'active' : 'passive',
       ...(costTag !== null ? { costTag } : {}),
-      ...(def.rowTarget !== undefined ? { rowTarget: def.rowTarget } : {}),
+      ...(rawRowTarget === 'front' || rawRowTarget === 'back'
+        ? { rowTarget: rawRowTarget }
+        : {}),
       description: desc.length > 0 ? desc : '固有夜兽秘技。',
     });
   }
@@ -22620,45 +22729,73 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   const entries: CodexEntryView[] = [];
 
   for (const sp of index.speciesById.values()) {
-    const rec = Object.prototype.hasOwnProperty.call(codexEntries, sp.id)
-      ? codexEntries[sp.id]
+    if (!isNonArrayObjectSafe(sp)) continue;
+    const rawSpId = readPropSafe(sp, 'id');
+    if (typeof rawSpId !== 'string') continue;
+    const rawSpName = readPropSafe(sp, 'name');
+    const rawSpClan = readPropSafe(sp, 'clan');
+    const rawSpElement = readPropSafe(sp, 'element');
+    const rawSpRarity = readPropSafe(sp, 'rarity');
+    const rawSpDesc = readPropSafe(sp, 'description');
+    const rawSpBondCond = readPropSafe(sp, 'bondCondition');
+    const spDesc = typeof rawSpDesc === 'string' ? rawSpDesc : '';
+    const spName = typeof rawSpName === 'string' ? rawSpName : rawSpId;
+    const spRarity: SpeciesDef['rarity'] =
+      rawSpRarity === 'common' ||
+      rawSpRarity === 'uncommon' ||
+      rawSpRarity === 'rare' ||
+      rawSpRarity === 'boss'
+        ? rawSpRarity
+        : 'common';
+    const rec = Object.prototype.hasOwnProperty.call(codexEntries, rawSpId)
+      ? codexEntries[rawSpId]
       : undefined;
     const discovered = isRecord(rec) && (rec.seenCount > 0 || rec.pactedCount > 0);
-    const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
+    const habitat = formatHabitat(index.habitatBySpecies.get(rawSpId));
     const speciesSkills = discovered
       ? projectCodexSpeciesSkills(readPropSafe(sp, 'skillIds'), index)
       : [];
-    const notes = discovered ? extractCodexNotes(sp.description) : {};
+    const notes = discovered ? extractCodexNotes(spDesc) : {};
     const discoveredAffixes =
       isRecord(rec) && Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
+    const rawBaseStats = discovered ? readPropSafe(sp, 'baseStats') : undefined;
+    const safeBaseStats = isNonArrayObjectSafe(rawBaseStats) ? rawBaseStats : null;
+    const rawMaxHp = safeBaseStats !== null ? readPropSafe(safeBaseStats, 'maxHp') : undefined;
+    const rawAtk = safeBaseStats !== null ? readPropSafe(safeBaseStats, 'atk') : undefined;
+    const rawDef = safeBaseStats !== null ? readPropSafe(safeBaseStats, 'def') : undefined;
+    const rawSpd = safeBaseStats !== null ? readPropSafe(safeBaseStats, 'spd') : undefined;
     entries.push({
-      speciesId: sp.id,
-      name: sp.name,
-      clan: sanitizeClan(sp.clan, sp.id, index),
-      element: sanitizeElement(sp.element, sp.id, index),
+      speciesId: rawSpId,
+      name: spName,
+      clan: sanitizeClan(rawSpClan, rawSpId, index),
+      element: sanitizeElement(rawSpElement, rawSpId, index),
       discovered,
       boundCount: isRecord(rec) ? safeNonNegInt(rec.pactedCount, 0) : 0,
-      rarity: sp.rarity,
-      lore: sp.description,
+      rarity: spRarity,
+      lore: spDesc,
       signatureAffixes: discoveredAffixes
         .filter((id): id is string => typeof id === 'string')
         .map((id) => projectAffix(id, index)),
-      bondHint: formatBondConditionLabel(sp.bondCondition),
+      bondHint: formatBondConditionLabel(
+        isNonArrayObjectSafe(rawSpBondCond)
+          ? (rawSpBondCond as unknown as PactConditionDef)
+          : undefined,
+      ),
       ...habitat,
       ...(discovered
         ? {
             baseStats: {
-              maxHp: safeNonNegInt(sp.baseStats.maxHp, 1),
-              atk: safeNonNegInt(sp.baseStats.atk, 1),
-              def: safeNonNegInt(sp.baseStats.def, 0),
-              spd: safeNonNegInt(sp.baseStats.spd, 1),
+              maxHp: safeNonNegInt(typeof rawMaxHp === 'number' ? rawMaxHp : Number.NaN, 1),
+              atk: safeNonNegInt(typeof rawAtk === 'number' ? rawAtk : Number.NaN, 1),
+              def: safeNonNegInt(typeof rawDef === 'number' ? rawDef : Number.NaN, 0),
+              spd: safeNonNegInt(typeof rawSpd === 'number' ? rawSpd : Number.NaN, 1),
             },
             skills: speciesSkills,
             ...notes,
           }
         : {}),
     });
-    addedIds.add(sp.id);
+    addedIds.add(rawSpId);
   }
 
   for (const [speciesId, rec] of Object.entries(codexEntries)) {
@@ -36958,6 +37095,58 @@ function projectWithIndex(
   }
 }
 
+function projectSafeFallbackViewModel(
+  candidateIndex: ContentIndex,
+  audioMuted: boolean,
+  audioMixer: AudioMixerView | undefined,
+): UiViewModel {
+  try {
+    return projectWithIndex(
+      EMPTY_FALLBACK_RUN_STATE,
+      candidateIndex,
+      audioMuted,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      audioMixer,
+    );
+  } catch {
+    try {
+      return projectWithIndex(
+        EMPTY_FALLBACK_RUN_STATE,
+        getDefaultContentPackIndex(),
+        audioMuted,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        audioMixer,
+      );
+    } catch {
+      return projectWithIndex(
+        EMPTY_FALLBACK_RUN_STATE,
+        EMPTY_CONTENT_INDEX,
+        audioMuted,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+      );
+    }
+  }
+}
+
 export function projectRunStateToViewModel(
   state: RunState,
   options?: {
@@ -37067,19 +37256,7 @@ export function projectRunStateToViewModel(
       lastBattleTier,
     );
   } catch {
-    return projectWithIndex(
-      EMPTY_FALLBACK_RUN_STATE,
-      contentIndex,
-      audioMuted,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      normalizedAudioMixer,
-    );
+    return projectSafeFallbackViewModel(contentIndex, audioMuted, normalizedAudioMixer);
   }
 }
 
@@ -37960,17 +38137,9 @@ export function createLiveViewModelSource(
           Object.is(currentContent, lastContentRef) && lastContentImmutable
             ? index
             : getOrBuildContentIndex(currentContent);
-        return projectWithIndex(
-          EMPTY_FALLBACK_RUN_STATE,
+        return projectSafeFallbackViewModel(
           fallbackIndex,
           audioMuted,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          false,
           hasAudioMixer
             ? {
                 masterVolume: nextMasterVolume,
@@ -38521,17 +38690,9 @@ export function createLiveViewModelSource(
       } catch {
         cachedSwitchSimByBenchUnit.clear();
         lastSwitchSimBattleRef = null;
-        return projectWithIndex(
-          EMPTY_FALLBACK_RUN_STATE,
+        return projectSafeFallbackViewModel(
           index,
           audioMuted,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          false,
           hasAudioMixer
             ? {
                 masterVolume: nextMasterVolume,

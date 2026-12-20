@@ -3,6 +3,7 @@
  * Strictly read-only presentation logic: zero gameplay math, RNG, or state mutation.
  */
 
+import { CONTENT_PACK } from '../data/content-pack';
 import type { BattleEntrancePhase } from '../render/battleEntrance';
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type FogState, type Point2D } from '../render/coords';
 import { ELEMENT_LABELS, PALETTE, type ElementId } from '../render/palette';
@@ -11292,22 +11293,84 @@ const MAX_ROAMER_SCOUT_ENCOUNTERS = 128;
 const MAX_ROAMER_SCOUT_PARTY_MEMBERS = 64;
 const MAX_ROAMER_SCOUT_CODEX_IDS = 512;
 const MAX_ROAMER_SCOUT_SPECIES_ENTRIES = 512;
+interface CachedSpeciesLookupEntry {
+  readonly map: ReadonlyMap<string, SpeciesDef>;
+  readonly probeNodes: readonly object[];
+}
+
 const SPECIES_LOOKUP_CACHE = new WeakMap<
   readonly SpeciesDef[],
-  ReadonlyMap<string, SpeciesDef>
+  CachedSpeciesLookupEntry
 >();
 
+let defaultSpeciesLookupMap: ReadonlyMap<string, SpeciesDef> | null = null;
+let trustedContentPackSpeciesSet: WeakSet<object> | null = null;
+
+function getDefaultSpeciesLookupMap(): ReadonlyMap<string, SpeciesDef> {
+  if (defaultSpeciesLookupMap !== null) {
+    return defaultSpeciesLookupMap;
+  }
+  const map = new Map<string, SpeciesDef>();
+  const species = CONTENT_PACK.species;
+  const cap = Math.min(species.length, MAX_ROAMER_SCOUT_SPECIES_ENTRIES);
+  for (let i = 0; i < cap; i += 1) {
+    const sp = species[i];
+    if (sp !== undefined && typeof sp.id === 'string' && sp.id.length > 0) {
+      map.set(sp.id, sp);
+    }
+  }
+  defaultSpeciesLookupMap = map;
+  return map;
+}
+
+function getTrustedContentPackSpeciesSet(): WeakSet<object> {
+  if (trustedContentPackSpeciesSet !== null) {
+    return trustedContentPackSpeciesSet;
+  }
+  const set = new WeakSet<object>();
+  set.add(CONTENT_PACK.species);
+  for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
+    const sp = CONTENT_PACK.species[i];
+    if (sp != null && typeof sp === 'object') {
+      set.add(sp);
+    }
+  }
+  trustedContentPackSpeciesSet = set;
+  return set;
+}
+
+function assertSpeciesLookupNodesAlive(nodes: readonly object[]): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    Object.getPrototypeOf(nodes[i]!);
+  }
+}
+
 function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  if (content === CONTENT_PACK) {
+    return getDefaultSpeciesLookupMap();
+  }
   if (content == null || (typeof content !== 'object' && typeof content !== 'function')) {
     return null;
   }
+  Object.getPrototypeOf(content);
   const species = content.species;
+  if (species === CONTENT_PACK.species) {
+    return getDefaultSpeciesLookupMap();
+  }
   if (!Array.isArray(species)) {
     return null;
   }
   const cached = SPECIES_LOOKUP_CACHE.get(species);
   if (cached !== undefined) {
-    return cached;
+    if (cached.probeNodes.length > 0) {
+      try {
+        assertSpeciesLookupNodesAlive(cached.probeNodes);
+      } catch (err) {
+        SPECIES_LOOKUP_CACHE.delete(species);
+        throw err;
+      }
+    }
+    return cached.map;
   }
   const map = new Map<string, SpeciesDef>();
   const rawLen = species.length;
@@ -11321,6 +11384,8 @@ function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, Sp
     rawLen >= 0 &&
     rawLen <= MAX_ROAMER_SCOUT_SPECIES_ENTRIES &&
     Object.isFrozen(species);
+  const trustedSpecies = canCache ? getTrustedContentPackSpeciesSet() : null;
+  const probeNodes: object[] = canCache ? [species] : [];
   for (let i = 0; i < scanCap; i += 1) {
     if (canCache) {
       const elemDesc = Object.getOwnPropertyDescriptor(species, i);
@@ -11348,6 +11413,8 @@ function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, Sp
             idDesc.configurable
           ) {
             canCache = false;
+          } else if (trustedSpecies !== null && !trustedSpecies.has(sp)) {
+            probeNodes.push(sp);
           }
         }
       }
@@ -11360,7 +11427,8 @@ function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, Sp
     }
   }
   if (canCache) {
-    SPECIES_LOOKUP_CACHE.set(species, map);
+    assertSpeciesLookupNodesAlive(probeNodes);
+    SPECIES_LOOKUP_CACHE.set(species, { map, probeNodes });
   }
   return map;
 }
