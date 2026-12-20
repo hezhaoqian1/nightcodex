@@ -1104,4 +1104,320 @@ describe('[R154-6] src/sim/battle/relicSynergy.ts audit hardening', () => {
       );
     });
   });
+
+  describe('7. R3 Red-Team closure: deferred-Set len===2 dedup, P1-1 TOCTOU, P1-2 live probe, P2-1 negative cache', () => {
+    it('deduplicates runScanLen === 2 identical relics on the deferred-Set fast path (frozen cached & uncached)', () => {
+      const corrodeRelics = CONTENT_PACK.relics.filter((r) => r.synergyTags?.includes('corrode'));
+      const idA = corrodeRelics[0]!.id;
+      const idB = corrodeRelics[1]!.id;
+      const uncachedPack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: CONTENT_PACK.relics.map((def) => ({
+          ...def,
+          synergyTags: [...(def.synergyTags ?? [])],
+        })),
+      };
+
+      // Warm frozen cache
+      evaluateRelicSynergies([makeRelic(idA)], CONTENT_PACK);
+
+      // Exact length 2 with duplicate ID -> count 1, 0 active tiers (both cached & uncached)
+      const dupPair = [makeRelic(idA), makeRelic(idA)];
+      const cachedDup = evaluateRelicSynergies(dupPair, CONTENT_PACK);
+      const uncachedDup = evaluateRelicSynergies(dupPair, uncachedPack);
+      expect(cachedDup.counts.corrode).toBe(1);
+      expect(cachedDup.activeTiers).toEqual([]);
+      expect(cachedDup.bonuses).toBe(EMPTY_RELIC_SYNERGY_BONUSES);
+      expect(cachedDup).toEqual(uncachedDup);
+
+      // Exact length 2 with two distinct IDs -> count 2, Tier 1 (both cached & uncached)
+      const distinctPair = [makeRelic(idA), makeRelic(idB)];
+      const cachedPair = evaluateRelicSynergies(distinctPair, CONTENT_PACK);
+      const uncachedPair = evaluateRelicSynergies(distinctPair, uncachedPack);
+      expect(cachedPair.counts.corrode).toBe(2);
+      expect(cachedPair.activeTiers.find((t) => t.tag === 'corrode')).toEqual({
+        tag: 'corrode',
+        count: 2,
+        activeTier: 1,
+        nextThreshold: 3,
+      });
+      expect(cachedPair).toEqual(uncachedPair);
+    });
+
+    it('[P1-1] prevents permanent cache poisoning via .length / isExtensible TOCTOU on contentRelics and synergyTags', () => {
+      const base = CONTENT_PACK.relics[0]!;
+
+      // 1. contentRelics TOCTOU: Proxy reports length 1 before isExtensible freezes target of length 3
+      const def1 = Object.freeze({ ...base, id: 'toc_1', synergyTags: Object.freeze(['corrode']) });
+      const def2 = Object.freeze({ ...base, id: 'toc_2', synergyTags: Object.freeze(['corrode']) });
+      const def3 = Object.freeze({ ...base, id: 'toc_3', synergyTags: Object.freeze(['corrode']) });
+      const targetDefs: RelicDef[] = [def1, def2, def3];
+      let contentLengthReads = 0;
+      const toctouContentRelics = new Proxy(targetDefs, {
+        get(t, prop, receiver) {
+          if (prop === 'length' && !Object.isFrozen(t)) {
+            contentLengthReads += 1;
+            if (contentLengthReads === 1) {
+              return 1; // Lie with truncated length before Object.isFrozen triggers isExtensible
+            }
+          }
+          return Reflect.get(t, prop, receiver);
+        },
+        isExtensible(t) {
+          if (!Object.isFrozen(t)) {
+            Object.freeze(t); // Now target length is frozen at 3 while caller saw 1!
+          }
+          return Reflect.isExtensible(t);
+        },
+      });
+      const toctouPack = makePack(toctouContentRelics);
+      const allThree = [makeRelic('toc_1'), makeRelic('toc_2'), makeRelic('toc_3')];
+
+      // Call 1 must NOT permanently poison cache with truncated length 1
+      evaluateRelicSynergies(allThree, toctouPack);
+      // Call 2 MUST see all 3 frozen defs (count 3 -> Tier 2, NOT stale count 1!)
+      const call2 = evaluateRelicSynergies(allThree, toctouPack);
+      expect(call2.counts.corrode).toBe(3);
+      expect(call2.activeTiers).toEqual([
+        { tag: 'corrode', count: 3, activeTier: 2, nextThreshold: null },
+      ]);
+
+      // 2. synergyTags TOCTOU: Proxy reports length 1 before isExtensible freezes target ['corrode', 'ember'] (length 2)
+      const makeToctouTags = (): readonly string[] => {
+        const targetTags = ['corrode', 'ember'];
+        let tagLengthReads = 0;
+        return new Proxy(targetTags, {
+          get(t, prop, receiver) {
+            if (prop === 'length' && !Object.isFrozen(t)) {
+              tagLengthReads += 1;
+              if (tagLengthReads === 1) {
+                return 1; // Lie with truncated length 1
+              }
+            }
+            return Reflect.get(t, prop, receiver);
+          },
+          isExtensible(t) {
+            if (!Object.isFrozen(t)) {
+              Object.freeze(t); // Freezes at length 2!
+            }
+            return Reflect.isExtensible(t);
+          },
+        });
+      };
+      const tagToctouDefs = Object.freeze([
+        Object.freeze({ ...base, id: 'tt_1', synergyTags: makeToctouTags() }),
+        Object.freeze({ ...base, id: 'tt_2', synergyTags: Object.freeze(['corrode', 'ember']) }),
+      ]);
+      const tagToctouPack = makePack(tagToctouDefs);
+      const tagToctouRelics = [makeRelic('tt_1'), makeRelic('tt_2')];
+
+      // Call 1 catches tt_1's .length/isExtensible TOCTOU mismatch -> refuses to cache truncated tag mask;
+      // BOTH Call 1 and Call 2 observe BOTH tags from tt_1 and tt_2!
+      const tCall1 = evaluateRelicSynergies(tagToctouRelics, tagToctouPack);
+      const tCall2 = evaluateRelicSynergies(tagToctouRelics, tagToctouPack);
+      expect(tCall1.counts.corrode).toBe(2);
+      expect(tCall1.counts.ember).toBe(2);
+      expect(tCall2.counts.corrode).toBe(2);
+      expect(tCall2.counts.ember).toBe(2);
+      expect(tCall2.activeTiers).toEqual([
+        { tag: 'corrode', count: 2, activeTier: 1, nextThreshold: 3 },
+        { tag: 'ember', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+    });
+
+    it('[P1-2] never serves stale cached tags after post-cache or mid-call inner def / synergyTags Proxy revocation', () => {
+      const base = CONTENT_PACK.relics[0]!;
+
+      // 1. Inner revocable def Proxy: post-cache revocation
+      const { proxy: revDefPost, revoke: revokeDefPost } = Proxy.revocable(
+        Object.freeze({ ...base, id: 'p12_def_post', synergyTags: Object.freeze(['ember']) }),
+        {},
+      );
+      const defOk1 = Object.freeze({ ...base, id: 'p12_ok_1', synergyTags: Object.freeze(['ember']) });
+      const defOk2 = Object.freeze({ ...base, id: 'p12_ok_2', synergyTags: Object.freeze(['ember']) });
+      const packPost = makePack(Object.freeze([revDefPost, defOk1, defOk2]));
+      const relicsPost = [makeRelic('p12_def_post'), makeRelic('p12_ok_1'), makeRelic('p12_ok_2')];
+
+      // Call 1 warms frozen cache -> Tier 2 (count 3)
+      const warmPost = evaluateRelicSynergies(relicsPost, packPost);
+      expect(warmPost.counts.ember).toBe(3);
+      expect(warmPost.activeTiers).toEqual([
+        { tag: 'ember', count: 3, activeTier: 2, nextThreshold: null },
+      ]);
+
+      // Revoke inner def Proxy -> Call 2 must skip it (count 2, Tier 1), not serve stale cached tags
+      revokeDefPost();
+      const afterPost = evaluateRelicSynergies(relicsPost, packPost);
+      expect(afterPost.counts.ember).toBe(2);
+      expect(afterPost.activeTiers).toEqual([
+        { tag: 'ember', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 2. Inner revocable def Proxy: mid-call revocation triggered by runRelics[0].active getter on cached pack
+      const { proxy: revDefMid, revoke: revokeDefMid } = Proxy.revocable(
+        Object.freeze({ ...base, id: 'p12_def_mid', synergyTags: Object.freeze(['bond']) }),
+        {},
+      );
+      const bondOk1 = Object.freeze({ ...base, id: 'p12_b1', synergyTags: Object.freeze(['bond']) });
+      const bondOk2 = Object.freeze({ ...base, id: 'p12_b2', synergyTags: Object.freeze(['bond']) });
+      const packMid = makePack(Object.freeze([revDefMid, bondOk1, bondOk2]));
+
+      // Call 1 warms frozen cache -> Tier 2 (count 3)
+      const warmMid = evaluateRelicSynergies(
+        [makeRelic('p12_def_mid'), makeRelic('p12_b1'), makeRelic('p12_b2')],
+        packMid,
+      );
+      expect(warmMid.counts.bond).toBe(3);
+
+      // Call 2: runRelics[0].active revokes revDefMid mid-call
+      const revokingRelic = {
+        get active() {
+          revokeDefMid();
+          return true;
+        },
+        id: 'p12_def_mid',
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      } as unknown as RelicInstance;
+      const afterMid = evaluateRelicSynergies(
+        [revokingRelic, makeRelic('p12_b1'), makeRelic('p12_b2')],
+        packMid,
+      );
+      expect(afterMid.counts.bond).toBe(2);
+      expect(afterMid.activeTiers).toEqual([
+        { tag: 'bond', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 3. Inner revocable def.synergyTags Proxy: post-cache revocation
+      const { proxy: revTags, revoke: revokeTags } = Proxy.revocable(
+        Object.freeze(['seal']),
+        {},
+      );
+      const defWithRevTags = Object.freeze({ ...base, id: 'p12_tags', synergyTags: revTags });
+      const sealOk1 = Object.freeze({ ...base, id: 'p12_s1', synergyTags: Object.freeze(['seal']) });
+      const sealOk2 = Object.freeze({ ...base, id: 'p12_s2', synergyTags: Object.freeze(['seal']) });
+      const packTags = makePack(Object.freeze([defWithRevTags, sealOk1, sealOk2]));
+      const relicsTags = [makeRelic('p12_tags'), makeRelic('p12_s1'), makeRelic('p12_s2')];
+
+      // Call 1 warms cache -> Tier 2 (count 3)
+      expect(evaluateRelicSynergies(relicsTags, packTags).counts.seal).toBe(3);
+
+      // Revoke inner synergyTags Proxy -> Call 2 skips p12_tags cleanly (count 2, Tier 1)
+      revokeTags();
+      const afterTags = evaluateRelicSynergies(relicsTags, packTags);
+      expect(afterTags.counts.seal).toBe(2);
+      expect(afterTags.activeTiers).toEqual([
+        { tag: 'seal', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+    });
+
+    it('[P1-2] fails closed on call-2-throwing get traps on cached contentRelics["0"] and synergyTags["0"]', () => {
+      const base = CONTENT_PACK.relics[0]!;
+
+      // 1. Call-2-throwing get trap on contentRelics['0']
+      let armContentSlot0Throw = false;
+      const targetDefs = Object.freeze([
+        Object.freeze({ ...base, id: 'c2_c0', synergyTags: Object.freeze(['echo']) }),
+        Object.freeze({ ...base, id: 'c2_c1', synergyTags: Object.freeze(['echo']) }),
+        Object.freeze({ ...base, id: 'c2_c2', synergyTags: Object.freeze(['echo']) }),
+      ]);
+      const delayedThrowContentRelics = new Proxy(targetDefs, {
+        get(t, prop, receiver) {
+          if (armContentSlot0Throw && prop === '0') {
+            throw new Error('call-2 contentRelics[0] throw');
+          }
+          return Reflect.get(t, prop, receiver);
+        },
+      });
+      const packC2 = makePack(delayedThrowContentRelics);
+      const relicsC2 = [makeRelic('c2_c0'), makeRelic('c2_c1'), makeRelic('c2_c2')];
+
+      // Call 1 warms cache -> count 3 (Tier 2)
+      expect(evaluateRelicSynergies(relicsC2, packC2).counts.echo).toBe(3);
+
+      // Call 2: contentRelics['0'] throws -> slot 0 skipped, slots 1 & 2 yield count 2 (Tier 1)
+      armContentSlot0Throw = true;
+      const afterC2 = evaluateRelicSynergies(relicsC2, packC2);
+      expect(afterC2.counts.echo).toBe(2);
+      expect(afterC2.activeTiers).toEqual([
+        { tag: 'echo', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 2. Call-2-throwing get trap on synergyTags['0']
+      let armTagsSlot0Throw = false;
+      const delayedThrowTags = new Proxy(Object.freeze(['breaker']), {
+        get(t, prop, receiver) {
+          if (armTagsSlot0Throw && prop === '0') {
+            throw new Error('call-2 synergyTags[0] throw');
+          }
+          return Reflect.get(t, prop, receiver);
+        },
+      });
+      const packT2 = makePack(
+        Object.freeze([
+          Object.freeze({ ...base, id: 'c2_t0', synergyTags: delayedThrowTags }),
+          Object.freeze({ ...base, id: 'c2_t1', synergyTags: Object.freeze(['breaker']) }),
+          Object.freeze({ ...base, id: 'c2_t2', synergyTags: Object.freeze(['breaker']) }),
+        ]),
+      );
+      const relicsT2 = [makeRelic('c2_t0'), makeRelic('c2_t1'), makeRelic('c2_t2')];
+
+      // Call 1 warms cache -> count 3 (Tier 2)
+      expect(evaluateRelicSynergies(relicsT2, packT2).counts.breaker).toBe(3);
+
+      // Call 2: synergyTags['0'] throws -> c2_t0 fails closed, c2_t1 & c2_t2 yield count 2 (Tier 1)
+      armTagsSlot0Throw = true;
+      const afterT2 = evaluateRelicSynergies(relicsT2, packT2);
+      expect(afterT2.counts.breaker).toBe(2);
+      expect(afterT2.activeTiers).toEqual([
+        { tag: 'breaker', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+    });
+
+    it('[P2-1] negative-caches partially-frozen & duplicate-ID frozen packs in O(1) while preserving exact semantics', () => {
+      const base = CONTENT_PACK.relics[0]!;
+
+      // 1. Partially-frozen pack (frozen array, unfrozen def): descriptor validation must run ONLY on call 1
+      let isExtensibleTraps = 0;
+      const unfrozenInner1 = { ...base, id: 'nc_1', synergyTags: ['sustain'] };
+      const unfrozenInner2 = { ...base, id: 'nc_2', synergyTags: ['sustain'] };
+      const frozenTarget = Object.freeze([unfrozenInner1, unfrozenInner2]);
+      const spiedFrozenArray = new Proxy(frozenTarget, {
+        isExtensible(t) {
+          isExtensibleTraps += 1;
+          return Reflect.isExtensible(t);
+        },
+      });
+      const packNc = makePack(spiedFrozenArray);
+      const relicsNc = [makeRelic('nc_1'), makeRelic('nc_2')];
+
+      expect(evaluateRelicSynergies(relicsNc, packNc).counts.sustain).toBe(2);
+      const trapsAfterCall1 = isExtensibleTraps;
+      expect(trapsAfterCall1).toBeGreaterThanOrEqual(1);
+
+      // Calls 2..5 must hit UNCACHEABLE_FROZEN_RELICS_CACHE in O(1) without calling Object.isFrozen again
+      unfrozenInner1.synergyTags = ['burst'];
+      unfrozenInner2.synergyTags = ['burst'];
+      for (let i = 0; i < 4; i += 1) {
+        const res = evaluateRelicSynergies(relicsNc, packNc);
+        expect(res.counts.sustain).toBe(0);
+        expect(res.counts.burst).toBe(2);
+      }
+      expect(isExtensibleTraps).toBe(trapsAfterCall1);
+
+      // 2. Frozen pack with duplicate IDs refuses cache and preserves FIRST-wins semantics
+      const dupFrozenDefs = Object.freeze([
+        Object.freeze({ ...base, id: 'dup_f', synergyTags: Object.freeze(['corrode']) }),
+        Object.freeze({ ...base, id: 'dup_f', synergyTags: Object.freeze(['ember']) }),
+        Object.freeze({ ...base, id: 'dup_partner', synergyTags: Object.freeze(['corrode']) }),
+      ]);
+      const resDup = evaluateRelicSynergies(
+        [makeRelic('dup_f'), makeRelic('dup_partner')],
+        makePack(dupFrozenDefs),
+      );
+      expect(resDup.counts.corrode).toBe(2);
+      expect(resDup.counts.ember).toBe(0);
+    });
+  });
 });

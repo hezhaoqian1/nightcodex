@@ -98,6 +98,8 @@ const FROZEN_RELIC_TAG_MASK_BY_ID_CACHE = new WeakMap<
   ReadonlyMap<string, number>
 >();
 
+const UNCACHEABLE_FROZEN_RELICS_CACHE = new WeakSet<readonly unknown[]>();
+
 export const RELIC_SYNERGY_TIER_RULES: readonly RelicSynergyTierRule[] = Object.freeze([
   Object.freeze({
     tag: 'corrode',
@@ -318,6 +320,23 @@ function isFrozenDataDescriptor(
   );
 }
 
+function verifyFrozenArrayLength(arr: readonly unknown[], expectedLen: number): boolean {
+  let lenDesc: PropertyDescriptor | undefined;
+  try {
+    lenDesc = Object.getOwnPropertyDescriptor(arr, 'length');
+  } catch {
+    return false;
+  }
+  if (!isFrozenDataDescriptor(lenDesc) || !Object.is(lenDesc.value, expectedLen)) {
+    return false;
+  }
+  try {
+    return Object.is(arr.length, expectedLen);
+  } catch {
+    return false;
+  }
+}
+
 function safeReadArraySlot(arr: readonly unknown[], index: number): unknown {
   let hasOwn: boolean;
   try {
@@ -339,7 +358,10 @@ function tryBuildFrozenTagMaskCache(
   contentRelics: readonly unknown[],
   contentRelicsLen: number,
 ): ReadonlyMap<string, number> | null {
-  if (contentRelicsLen > MAX_CONTENT_RELICS_SCAN || !safeIsFrozen(contentRelics)) {
+  if (
+    contentRelicsLen > MAX_CONTENT_RELICS_SCAN ||
+    !verifyFrozenArrayLength(contentRelics, contentRelicsLen)
+  ) {
     return null;
   }
 
@@ -383,9 +405,9 @@ function tryBuildFrozenTagMaskCache(
       return null;
     }
 
-    // Preserve FIRST-wins semantics; duplicate entry's id was still verified immutable above.
+    // Refuse to cache packs with duplicate IDs so each cached id maps to one unique frozen slot index.
     if (tagMaskById.has(defId)) {
-      continue;
+      return null;
     }
 
     let tagsDesc: PropertyDescriptor | undefined;
@@ -411,7 +433,12 @@ function tryBuildFrozenTagMaskCache(
     if (rawSynergyTags !== undefined) {
       if (safeIsArray(rawSynergyTags)) {
         const tagsLen = safeReadArrayLength(rawSynergyTags);
-        if (tagsLen < 0 || tagsLen > MAX_SYNERGY_TAGS_SCAN || !safeIsFrozen(rawSynergyTags)) {
+        if (
+          tagsLen < 0 ||
+          tagsLen > MAX_SYNERGY_TAGS_SCAN ||
+          !safeIsFrozen(rawSynergyTags) ||
+          !verifyFrozenArrayLength(rawSynergyTags, tagsLen)
+        ) {
           return null;
         }
         for (let j = 0; j < tagsLen; j += 1) {
@@ -447,7 +474,7 @@ function tryBuildFrozenTagMaskCache(
       }
     }
 
-    tagMaskById.set(defId, tagMask);
+    tagMaskById.set(defId, (i << 8) | tagMask);
   }
 
   return tagMaskById;
@@ -534,11 +561,18 @@ export function evaluateRelicSynergies(
   }
 
   let cachedTagMaskById = FROZEN_RELIC_TAG_MASK_BY_ID_CACHE.get(contentRelics);
-  if (cachedTagMaskById === undefined) {
+  if (
+    cachedTagMaskById === undefined &&
+    contentRelicsLen <= MAX_CONTENT_RELICS_SCAN &&
+    !UNCACHEABLE_FROZEN_RELICS_CACHE.has(contentRelics) &&
+    safeIsFrozen(contentRelics)
+  ) {
     const builtCache = tryBuildFrozenTagMaskCache(contentRelics, contentRelicsLen);
     if (builtCache !== null) {
       FROZEN_RELIC_TAG_MASK_BY_ID_CACHE.set(contentRelics, builtCache);
       cachedTagMaskById = builtCache;
+    } else {
+      UNCACHEABLE_FROZEN_RELICS_CACHE.add(contentRelics);
     }
   }
 
@@ -640,11 +674,54 @@ export function evaluateRelicSynergies(
 
     let tagMask: number;
     if (cachedTagMaskById !== undefined) {
-      const cachedMask = cachedTagMaskById.get(relicId);
-      if (cachedMask === undefined || cachedMask === 0) {
+      const packed = cachedTagMaskById.get(relicId);
+      if (packed === undefined) {
         continue;
       }
-      tagMask = cachedMask;
+      const candidateMask = packed & 0xff;
+      if (candidateMask === 0) {
+        continue;
+      }
+      const defIndex = packed >>> 8;
+      try {
+        const def: unknown = contentRelics[defIndex];
+        if (
+          def === null ||
+          def === undefined ||
+          typeof def !== 'object' ||
+          Array.isArray(def) ||
+          (def as Record<string, unknown>)['id'] !== relicId
+        ) {
+          continue;
+        }
+        const tags: unknown = (def as Record<string, unknown>)['synergyTags'];
+        if (
+          tags === null ||
+          tags === undefined ||
+          typeof tags !== 'object' ||
+          !Array.isArray(tags)
+        ) {
+          continue;
+        }
+        const tLen: unknown = tags.length;
+        if (
+          typeof tLen !== 'number' ||
+          !Number.isInteger(tLen) ||
+          tLen <= 0 ||
+          tLen > MAX_SYNERGY_TAGS_SCAN
+        ) {
+          continue;
+        }
+        for (let j = 0; j < tLen; j += 1) {
+          void tags[j];
+        }
+      } catch {
+        if (!safeIsArray(contentRelics)) {
+          return EMPTY_RELIC_SYNERGY_EVALUATION;
+        }
+        continue;
+      }
+      tagMask = candidateMask;
     } else {
       const def = defsById!.get(relicId);
       if (def === undefined) {
