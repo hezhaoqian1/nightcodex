@@ -1272,15 +1272,30 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
-function readQuadraticCurveToSafe(
+type CanvasMethodKey = {
+  [K in keyof CanvasRenderingContext2D]: CanvasRenderingContext2D[K] extends (
+    ...args: never[]
+  ) => unknown
+    ? K
+    : never;
+}[keyof CanvasRenderingContext2D];
+
+function readCtxMethodSafe<K extends CanvasMethodKey>(
   ctx: CanvasRenderingContext2D,
-): CanvasRenderingContext2D['quadraticCurveTo'] | null {
+  key: K,
+): CanvasRenderingContext2D[K] | null {
   try {
-    const fn = ctx.quadraticCurveTo;
+    const fn = ctx[key];
     return typeof fn === 'function' ? fn : null;
   } catch {
     return null;
   }
+}
+
+function readQuadraticCurveToSafe(
+  ctx: CanvasRenderingContext2D,
+): CanvasRenderingContext2D['quadraticCurveTo'] | null {
+  return readCtxMethodSafe(ctx, 'quadraticCurveTo');
 }
 
 function traceSwapStrandSafe(
@@ -1377,15 +1392,14 @@ function hasVfxCanvasContext(
     return false;
   }
   try {
+    if (layer === 'overlay') {
+      return typeof ctx.fillRect === 'function';
+    }
     const hasWorldOps = hasVfxPathOps(ctx) && typeof ctx.arc === 'function';
-    const hasOverlayOps = typeof ctx.fillRect === 'function';
     if (layer === 'world') {
       return hasWorldOps;
     }
-    if (layer === 'overlay') {
-      return hasOverlayOps;
-    }
-    return hasWorldOps && hasOverlayOps;
+    return hasWorldOps && typeof ctx.fillRect === 'function';
   } catch {
     return false;
   }
@@ -1398,9 +1412,14 @@ function fillRectSafe(
   w: number,
   h: number,
 ): void {
-  if (typeof ctx.fillRect === 'function') {
-    ctx.fillRect(x, y, w, h);
-    return;
+  try {
+    const fn = ctx.fillRect;
+    if (typeof fn === 'function') {
+      fn.call(ctx, x, y, w, h);
+      return;
+    }
+  } catch {
+    // Fall back to path fill when optional fillRect getter/call throws.
   }
   if (!hasVfxPathOps(ctx)) {
     return;
@@ -1667,15 +1686,7 @@ function drawOutlinedText(
   ctx.strokeStyle = PALETTE.inkDeep;
   ctx.lineWidth = safeStrokeWidth;
   const hasMaxWidth = maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0;
-  let strokeTextFn: CanvasRenderingContext2D['strokeText'] | null = null;
-  try {
-    const fn = ctx.strokeText;
-    if (typeof fn === 'function') {
-      strokeTextFn = fn;
-    }
-  } catch {
-    // Degrade cleanly on throwing/restricted Canvas2D strokeText getters.
-  }
+  const strokeTextFn = readCtxMethodSafe(ctx, 'strokeText');
   if (strokeTextFn !== null) {
     if (hasMaxWidth) {
       strokeTextFn.call(ctx, safeText, x, y, maxWidth);
@@ -1684,15 +1695,7 @@ function drawOutlinedText(
     }
   }
   ctx.fillStyle = fillColor;
-  let fillTextFn: CanvasRenderingContext2D['fillText'] | null = null;
-  try {
-    const fn = ctx.fillText;
-    if (typeof fn === 'function') {
-      fillTextFn = fn;
-    }
-  } catch {
-    // Degrade cleanly on throwing/restricted Canvas2D fillText getters.
-  }
+  const fillTextFn = readCtxMethodSafe(ctx, 'fillText');
   if (fillTextFn !== null) {
     if (hasMaxWidth) {
       fillTextFn.call(ctx, safeText, x, y, maxWidth);
@@ -6582,23 +6585,12 @@ export class BattleVfxDirector {
     try {
       hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
       if (!hasFullLayerContext) {
-        hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
-        hasOverlay = typeof ctx.fillRect === 'function';
+        hasArcFreeWorld = hasVfxPathOps(ctx) && readCtxMethodSafe(ctx, 'ellipse') !== null;
+        hasOverlay = readCtxMethodSafe(ctx, 'fillRect') !== null;
         if (hasOverlay) {
-          let hasText = false;
-          try {
-            hasText = typeof ctx.fillText === 'function';
-          } catch {
-            // Optional text getter threw; probe sibling below.
-          }
-          if (!hasText) {
-            try {
-              hasText = typeof ctx.strokeText === 'function';
-            } catch {
-              // Degrade cleanly on throwing strokeText getter.
-            }
-          }
-          hasArcFreeOverlay = hasText;
+          hasArcFreeOverlay =
+            readCtxMethodSafe(ctx, 'fillText') !== null ||
+            readCtxMethodSafe(ctx, 'strokeText') !== null;
         }
       }
     } catch {
@@ -13686,7 +13678,7 @@ export class BattleVfxDirector {
           ctx.lineCap = 'round';
           const rOuter = r * 0.92;
           const rInner = r * 0.56;
-          if (typeof ctx.arc === 'function') {
+          if (readCtxMethodSafe(ctx, 'arc') !== null) {
             const aOut = Math.PI * 0.36;
             const aIn = Math.PI * 0.28;
             ctx.moveTo(Math.cos(-aOut) * rOuter, Math.sin(-aOut) * rOuter);
@@ -14664,7 +14656,7 @@ export class BattleVfxDirector {
     } else if (el === 'water') {
       // 2 concentric broken ripple arc pairs (arc segments with safe polygonal fallback)
       ctx.lineCap = 'round';
-      const hasArc = typeof ctx.arc === 'function';
+      const hasArc = readCtxMethodSafe(ctx, 'arc') !== null;
       const r1 = outerR * 0.98;
       const r2 = Math.min(r1 * 0.74, innerR * 1.18);
       const baseA1 = 0.25 + u * 0.35;
@@ -16447,7 +16439,10 @@ export class BattleVfxDirector {
     ctx.stroke();
 
     // 5. Full-mode horizontal ground landing settle ring once ribbon reaches the landing half (t >= 0.32)
-    if (t >= 0.32 && (typeof ctx.ellipse === 'function' || typeof ctx.arc === 'function')) {
+    if (
+      t >= 0.32 &&
+      (readCtxMethodSafe(ctx, 'ellipse') !== null || readCtxMethodSafe(ctx, 'arc') !== null)
+    ) {
       const isBackLanding = isBackRowX(sourceX);
       const rowScale = isBackLanding ? 0.74 : 1;
       const maxSettleRx = isBackLanding ? 44 : 64;
@@ -17138,15 +17133,17 @@ export class BattleVfxDirector {
 
       // Faint bronze-amber astrolabe watermark behind title
       const cx = width * 0.5;
-      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+      const astrolabeBegin = readCtxMethodSafe(ctx, 'beginPath');
+      const astrolabeArc = astrolabeBegin !== null ? readCtxMethodSafe(ctx, 'arc') : null;
+      if (astrolabeBegin !== null && astrolabeArc !== null) {
         ctx.save();
         try {
           ctx.translate(cx, bandCenterY);
           ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
           ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
           ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);
+          astrolabeBegin.call(ctx);
+          astrolabeArc.call(ctx, 0, 0, bandHeight * 0.44, 0, Math.PI * 2);
           ctx.stroke();
         } finally {
           ctx.restore();
@@ -17205,15 +17202,7 @@ export class BattleVfxDirector {
       );
 
       ctx.fillStyle = PALETTE.textOnAmber;
-      let badgeFillText: CanvasRenderingContext2D['fillText'] | null = null;
-      try {
-        const fn = ctx.fillText;
-        if (typeof fn === 'function') {
-          badgeFillText = fn;
-        }
-      } catch {
-        // Degrade cleanly on throwing/restricted Canvas2D fillText getters.
-      }
+      const badgeFillText = readCtxMethodSafe(ctx, 'fillText');
       if (badgeFillText !== null) {
         badgeFillText.call(ctx, badgeText, cx, badgeY + 0.5);
       }
@@ -17377,6 +17366,31 @@ export class BattleVfxDirector {
     const baseAlpha = batch.baseAlpha;
     const composedAlpha = clamp(baseAlpha * alpha, 0, 1);
 
+    let restoredFallbackSave = false;
+    if (batch.useTransformReset && batch.drawnCount > 0) {
+      try {
+        batch.setTransform?.call(
+          ctx,
+          batch.baseA,
+          batch.baseB,
+          batch.baseC,
+          batch.baseD,
+          batch.baseE,
+          batch.baseF,
+        );
+      } catch {
+        batch.useTransformReset = false;
+        batch.setTransform = null;
+        ctx.restore();
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        batch.activeFont = null;
+        batch.activeFontApplied = false;
+        batch.activeGlobalAlpha = Number.NaN;
+        restoredFallbackSave = true;
+      }
+    }
     if (batch.drawnCount === 0) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -17387,230 +17401,225 @@ export class BattleVfxDirector {
       batch.activeFont = font;
       batch.activeFontApplied = fontApplied;
     }
-    if (batch.useTransformReset) {
-      if (batch.drawnCount > 0) {
-        try {
-          batch.setTransform?.call(
-            ctx,
-            batch.baseA,
-            batch.baseB,
-            batch.baseC,
-            batch.baseD,
-            batch.baseE,
-            batch.baseF,
-          );
-        } catch {
-          batch.useTransformReset = false;
-          batch.setTransform = null;
-        }
-      }
-      if (batch.activeGlobalAlpha !== composedAlpha) {
-        writeBaseAlphaSafe(ctx, composedAlpha);
-        batch.activeGlobalAlpha = composedAlpha;
-      }
-    } else {
-      writeBaseAlphaSafe(ctx, composedAlpha);
+    if (restoredFallbackSave) {
+      ctx.save();
     }
-    batch.drawnCount += 1;
+    try {
+      if (batch.useTransformReset) {
+        if (batch.activeGlobalAlpha !== composedAlpha) {
+          writeBaseAlphaSafe(ctx, composedAlpha);
+          batch.activeGlobalAlpha = composedAlpha;
+        }
+      } else {
+        writeBaseAlphaSafe(ctx, composedAlpha);
+      }
+      batch.drawnCount += 1;
 
-    const ctxToken = batch.ctxToken;
-    let textW = callout.cachedTextWidth;
-    if (
-      textW === undefined ||
-      ctxToken === 0 ||
-      callout.cachedText !== callout.text ||
-      callout.cachedFont !== font ||
-      callout.cachedCtxToken !== ctxToken
-    ) {
-      const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
-      if (measuredTextW !== null) {
-        textW = measuredTextW;
-        if (ctxToken !== 0) {
-          callout.cachedTextWidth = measuredTextW;
-          callout.cachedText = callout.text;
-          callout.cachedFont = font;
-          callout.cachedCtxToken = ctxToken;
+      const ctxToken = batch.ctxToken;
+      let textW = callout.cachedTextWidth;
+      if (
+        textW === undefined ||
+        ctxToken === 0 ||
+        callout.cachedText !== callout.text ||
+        callout.cachedFont !== font ||
+        callout.cachedCtxToken !== ctxToken
+      ) {
+        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
+        if (measuredTextW !== null) {
+          textW = measuredTextW;
+          if (ctxToken !== 0) {
+            callout.cachedTextWidth = measuredTextW;
+            callout.cachedText = callout.text;
+            callout.cachedFont = font;
+            callout.cachedCtxToken = ctxToken;
+          } else {
+            callout.cachedTextWidth = undefined;
+            callout.cachedText = undefined;
+            callout.cachedFont = undefined;
+            callout.cachedCtxToken = undefined;
+          }
         } else {
+          textW = estimateTextWidthFallback(callout.text, fontSize);
           callout.cachedTextWidth = undefined;
           callout.cachedText = undefined;
           callout.cachedFont = undefined;
           callout.cachedCtxToken = undefined;
         }
+      }
+      const padX = 18;
+      const calloutElement: ElementId | null = isValidElementId(callout.element)
+        ? callout.element
+        : null;
+      const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
+      const gap = calloutElement !== null ? 6 : 0;
+      const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
+      const pillPadX = isMinor ? 5 : 8;
+      const pillPadY = isMinor ? 3 : 4.5;
+      const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
+      const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
+      const contentW = callout.banner
+        ? textW + padX * 2
+        : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
+      const contentH = callout.banner
+        ? fontSize + 14
+        : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
+      const halfW = contentW * 0.5 * scale;
+      const halfH = contentH * 0.5 * scale;
+
+      const safePad = VIEWPORT.safePadding;
+      const minX = safePad + halfW;
+      const maxX = width - safePad - halfW;
+      const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
+      const minY = safePad + halfH;
+      const maxY = height - safePad - halfH;
+      const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
+
+      ctx.translate(drawX, drawY);
+      ctx.scale(scale, scale);
+
+      if (callout.banner) {
+        const boxW = textW + padX * 2;
+        const boxH = fontSize + 14;
+        ctx.fillStyle = CALLOUT_BANNER_BG_FILL;
+        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
+        ctx.fillStyle = PALETTE.amberPrimary;
+        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
+        ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
       } else {
-        textW = estimateTextWidthFallback(callout.text, fontSize);
-        callout.cachedTextWidth = undefined;
-        callout.cachedText = undefined;
-        callout.cachedFont = undefined;
-        callout.cachedCtxToken = undefined;
-      }
-    }
-    const padX = 18;
-    const calloutElement: ElementId | null = isValidElementId(callout.element)
-      ? callout.element
-      : null;
-    const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
-    const gap = calloutElement !== null ? 6 : 0;
-    const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
-    const pillPadX = isMinor ? 5 : 8;
-    const pillPadY = isMinor ? 3 : 4.5;
-    const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
-    const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
-    const contentW = callout.banner
-      ? textW + padX * 2
-      : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
-    const contentH = callout.banner
-      ? fontSize + 14
-      : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
-    const halfW = contentW * 0.5 * scale;
-    const halfH = contentH * 0.5 * scale;
+        const pillHalfW = pillInnerW * 0.5 + pillPadX;
+        const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
+        const pillChamfer = isMinor ? 3 : 4;
+        const hasPathOps = hasVfxPathOps(ctx);
 
-    const safePad = VIEWPORT.safePadding;
-    const minX = safePad + halfW;
-    const maxX = width - safePad - halfW;
-    const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
-    const minY = safePad + halfH;
-    const maxY = height - safePad - halfH;
-    const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
-
-    ctx.translate(drawX, drawY);
-    ctx.scale(scale, scale);
-
-    if (callout.banner) {
-      const boxW = textW + padX * 2;
-      const boxH = fontSize + 14;
-      ctx.fillStyle = CALLOUT_BANNER_BG_FILL;
-      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
-      ctx.fillStyle = PALETTE.amberPrimary;
-      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
-      ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
-    } else {
-      const pillHalfW = pillInnerW * 0.5 + pillPadX;
-      const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
-      const pillChamfer = isMinor ? 3 : 4;
-      const hasPathOps =
-        typeof ctx.beginPath === 'function' &&
-        typeof ctx.moveTo === 'function' &&
-        typeof ctx.lineTo === 'function' &&
-        typeof ctx.closePath === 'function';
-
-      if (isSubtleMinor) {
-        // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
-        const subtleBedAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
-        writeBaseAlphaSafe(ctx, subtleBedAlpha);
-        if (batch.useTransformReset) {
-          batch.activeGlobalAlpha = subtleBedAlpha;
+        if (isSubtleMinor) {
+          // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
+          const subtleBedAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
+          writeBaseAlphaSafe(ctx, subtleBedAlpha);
+          if (batch.useTransformReset) {
+            batch.activeGlobalAlpha = subtleBedAlpha;
+          }
         }
-      }
-      ctx.fillStyle = isLevelUpMinor
-        ? CALLOUT_PILL_BG_LEVELUP_FILL
-        : isEchoDamage
-          ? CALLOUT_PILL_BG_ECHO_FILL
-          : isMinor
-            ? CALLOUT_PILL_BG_MINOR_FILL
-            : CALLOUT_PILL_BG_MAJOR_FILL;
-      if (hasPathOps && typeof ctx.fill === 'function') {
-        traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
-        ctx.fill();
-        if (typeof ctx.stroke === 'function') {
-          let rimStroke: string;
-          if (isLevelUpMinor) {
-            rimStroke = CALLOUT_LEVELUP_RIM_STROKE;
-          } else if (isEchoDamage) {
-            rimStroke = CALLOUT_ECHO_RIM_STROKE;
-          } else if (isMinor) {
-            rimStroke = CALLOUT_MINOR_RIM_STROKE;
-          } else if (callout.effectiveness === 'disadvantage') {
-            rimStroke = isClimaxPop || isAdvantagePop ? CALLOUT_DISADV_CLIMAX_RIM_STROKE : CALLOUT_DISADV_RIM_STROKE;
-          } else {
-            const rimColor = callout.color;
-            const rimAlpha = isClimaxPop || isAdvantagePop ? 0.48 : 0.34;
-            if (callout.cachedRimStroke !== undefined && callout.cachedRimColor === rimColor && callout.cachedRimAlpha === rimAlpha) {
-              rimStroke = callout.cachedRimStroke;
-            } else {
-              rimStroke = withAlpha(rimColor, rimAlpha);
-              callout.cachedRimStroke = rimStroke;
-              callout.cachedRimColor = rimColor;
-              callout.cachedRimAlpha = rimAlpha;
-            }
-          }
-          if (batch.useTransformReset && batch.drawnCount > 1) {
-            ctx.lineCap = batch.baseLineCap;
-            ctx.miterLimit = batch.baseMiterLimit;
-          }
-          ctx.lineJoin = 'miter';
-          ctx.strokeStyle = rimStroke;
-          ctx.lineWidth = pillRimW;
-          ctx.stroke();
-          if (isMinor || isEchoDamage) {
-            const insetX = Math.max(0, pillHalfW - pillChamfer);
-            const insetY = Math.max(0, pillHalfH - 0.5);
-            let accentStroke: string;
+        ctx.fillStyle = isLevelUpMinor
+          ? CALLOUT_PILL_BG_LEVELUP_FILL
+          : isEchoDamage
+            ? CALLOUT_PILL_BG_ECHO_FILL
+            : isMinor
+              ? CALLOUT_PILL_BG_MINOR_FILL
+              : CALLOUT_PILL_BG_MAJOR_FILL;
+        if (hasPathOps && readCtxMethodSafe(ctx, 'fill') !== null) {
+          traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
+          ctx.fill();
+          if (readCtxMethodSafe(ctx, 'stroke') !== null) {
+            let rimStroke: string;
             if (isLevelUpMinor) {
-              accentStroke = CALLOUT_LEVELUP_ACCENT_STROKE;
+              rimStroke = CALLOUT_LEVELUP_RIM_STROKE;
             } else if (isEchoDamage) {
-              accentStroke = CALLOUT_ECHO_ACCENT_STROKE;
+              rimStroke = CALLOUT_ECHO_RIM_STROKE;
+            } else if (isMinor) {
+              rimStroke = CALLOUT_MINOR_RIM_STROKE;
+            } else if (callout.effectiveness === 'disadvantage') {
+              rimStroke = isClimaxPop || isAdvantagePop ? CALLOUT_DISADV_CLIMAX_RIM_STROKE : CALLOUT_DISADV_RIM_STROKE;
             } else {
-              let minorAccentStroke = callout.cachedMinorAccentStroke;
-              if (minorAccentStroke === undefined || callout.cachedMinorAccentColor !== callout.color) {
-                minorAccentStroke = withAlpha(callout.color, 0.64);
-                callout.cachedMinorAccentStroke = minorAccentStroke;
-                callout.cachedMinorAccentColor = callout.color;
+              const rimColor = callout.color;
+              const rimAlpha = isClimaxPop || isAdvantagePop ? 0.48 : 0.34;
+              if (callout.cachedRimStroke !== undefined && callout.cachedRimColor === rimColor && callout.cachedRimAlpha === rimAlpha) {
+                rimStroke = callout.cachedRimStroke;
+              } else {
+                rimStroke = withAlpha(rimColor, rimAlpha);
+                callout.cachedRimStroke = rimStroke;
+                callout.cachedRimColor = rimColor;
+                callout.cachedRimAlpha = rimAlpha;
               }
-              accentStroke = minorAccentStroke;
             }
-            ctx.lineCap = 'butt';
-            ctx.beginPath();
-            ctx.moveTo(-insetX, -insetY);
-            ctx.lineTo(insetX, -insetY);
-            ctx.moveTo(-insetX, insetY);
-            ctx.lineTo(insetX, insetY);
-            ctx.strokeStyle = accentStroke;
+            if (batch.useTransformReset && batch.drawnCount > 1) {
+              ctx.lineCap = batch.baseLineCap;
+              ctx.miterLimit = batch.baseMiterLimit;
+            }
+            ctx.lineJoin = 'miter';
+            ctx.strokeStyle = rimStroke;
             ctx.lineWidth = pillRimW;
             ctx.stroke();
+            if (isMinor || isEchoDamage) {
+              const insetX = Math.max(0, pillHalfW - pillChamfer);
+              const insetY = Math.max(0, pillHalfH - 0.5);
+              let accentStroke: string;
+              if (isLevelUpMinor) {
+                accentStroke = CALLOUT_LEVELUP_ACCENT_STROKE;
+              } else if (isEchoDamage) {
+                accentStroke = CALLOUT_ECHO_ACCENT_STROKE;
+              } else {
+                let minorAccentStroke = callout.cachedMinorAccentStroke;
+                if (minorAccentStroke === undefined || callout.cachedMinorAccentColor !== callout.color) {
+                  minorAccentStroke = withAlpha(callout.color, 0.64);
+                  callout.cachedMinorAccentStroke = minorAccentStroke;
+                  callout.cachedMinorAccentColor = callout.color;
+                }
+                accentStroke = minorAccentStroke;
+              }
+              ctx.lineCap = 'butt';
+              ctx.beginPath();
+              ctx.moveTo(-insetX, -insetY);
+              ctx.lineTo(insetX, -insetY);
+              ctx.moveTo(-insetX, insetY);
+              ctx.lineTo(insetX, insetY);
+              ctx.strokeStyle = accentStroke;
+              ctx.lineWidth = pillRimW;
+              ctx.stroke();
+            }
+          }
+        } else {
+          const pillFillRect = readCtxMethodSafe(ctx, 'fillRect');
+          if (pillFillRect !== null) {
+            pillFillRect.call(ctx, -pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
           }
         }
-      } else if (typeof ctx.fillRect === 'function') {
-        ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
-      }
-      if (isSubtleMinor) {
-        writeBaseAlphaSafe(ctx, composedAlpha);
-        if (batch.useTransformReset) {
-          batch.activeGlobalAlpha = composedAlpha;
+        if (isSubtleMinor) {
+          writeBaseAlphaSafe(ctx, composedAlpha);
+          if (batch.useTransformReset) {
+            batch.activeGlobalAlpha = composedAlpha;
+          }
         }
       }
-    }
 
-    const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
-    // Under calloutClarity (locked 0.56 alpha), subtle-minor status tags use moonlit textPrimary
-    // for WCAG 2.1 AA (>= 4.5:1) over the dark abyss pill while twin inset rails retain semantic hues.
-    const textFillColor =
-      this.calloutClarity && isSubtleMinor ? PALETTE.textPrimary : callout.color;
+      const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
+      // Under calloutClarity (locked 0.56 alpha), subtle-minor status tags use moonlit textPrimary
+      // for WCAG 2.1 AA (>= 4.5:1) over the dark abyss pill while twin inset rails retain semantic hues.
+      const textFillColor =
+        this.calloutClarity && isSubtleMinor ? PALETTE.textPrimary : callout.color;
 
-    if (calloutElement !== null) {
-      const totalW = emblemSize + gap + textW;
-      const emblemX = -totalW * 0.5 + emblemSize * 0.5;
-      const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
+      if (calloutElement !== null) {
+        const totalW = emblemSize + gap + textW;
+        const emblemX = -totalW * 0.5 + emblemSize * 0.5;
+        const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
 
-      // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
-      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
-        ctx.beginPath();
-        ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-        ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
-        ctx.fill();
+        // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
+        const emblemBegin = readCtxMethodSafe(ctx, 'beginPath');
+        const emblemArc = emblemBegin !== null ? readCtxMethodSafe(ctx, 'arc') : null;
+        if (emblemBegin !== null && emblemArc !== null) {
+          emblemBegin.call(ctx);
+          emblemArc.call(ctx, emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
+          ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
+          ctx.fill();
+        }
+
+        drawElementEmblem(
+          ctx,
+          calloutElement,
+          emblemX,
+          0,
+          emblemSize,
+          CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
+        );
+
+        drawOutlinedText(ctx, callout.text, textCenterX, 0, textFillColor, strokeWidth, maxTextW);
+      } else {
+        drawOutlinedText(ctx, callout.text, 0, 0, textFillColor, strokeWidth, maxTextW);
       }
-
-      drawElementEmblem(
-        ctx,
-        calloutElement,
-        emblemX,
-        0,
-        emblemSize,
-        CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
-      );
-
-      drawOutlinedText(ctx, callout.text, textCenterX, 0, textFillColor, strokeWidth, maxTextW);
-    } else {
-      drawOutlinedText(ctx, callout.text, 0, 0, textFillColor, strokeWidth, maxTextW);
+    } finally {
+      if (restoredFallbackSave) {
+        writeBaseAlphaSafe(ctx, batch.baseAlpha);
+        ctx.restore();
+      }
     }
   }
 }
