@@ -122,7 +122,7 @@ function findEncounterApproach(
   let st = createRun(seed, {
     starterParty,
     content: CONTENT_PACK,
-    rollStarterAffixes: true,
+    rollStarterAffixes: false,
     shrineChoiceMode: true,
   });
   const d = st.dungeon;
@@ -594,6 +594,29 @@ describe('R124 [R123-Play-1] — Battle Cadence Same-Key Skill Buffer & Tight Do
 
       // 6. Reduced motion (80ms): +40ms bounce stays blocked, +45ms intentional repeat buffers & fires at 80ms!
       stepFrames(scene, 200, 20);
+      // Keep the battle alive through Section 6's reduced-motion buffering assertions
+      // regardless of starter affix or skill damage variance.
+      scene.runState = {
+        ...scene.runState!,
+        party: {
+          ...scene.runState!.party,
+          members: scene.runState!.party.members.map((m) => ({
+            ...m,
+            hp: Math.max(m.hp, 300),
+            maxHp: Math.max(m.maxHp, 300),
+            charge: Math.max(m.charge, 20),
+          })),
+        },
+        battle: {
+          ...scene.runState!.battle!,
+          enemies: scene.runState!.battle!.enemies.map((e) => ({
+            ...e,
+            hp: Math.max(e.hp, 400),
+            maxHp: Math.max(e.maxHp, 400),
+          })),
+        },
+      };
+      scene.refreshViewModel();
       scene.toggleMotionMode();
       expect(scene.reducedMotion).toBe(true);
       const turnBeforeRed = scene.runState!.battle!.turn;
