@@ -35048,7 +35048,7 @@ interface SharedBattleEnemiesSnapshot {
   readonly safeByRaw: ReadonlyMap<CreatureInstance, CreatureInstance>;
 }
 
-function snapshotBattleEnemiesOnce(
+function projectBattleEnemiesSnapshot(
   battleObj: Record<string, unknown>,
   index: ContentIndex,
 ): SharedBattleEnemiesSnapshot {
@@ -35128,7 +35128,7 @@ function projectBattle(
 
   const enemySnap =
     sharedBattleEnemies ??
-    snapshotBattleEnemiesOnce(battle as unknown as Record<string, unknown>, index);
+    projectBattleEnemiesSnapshot(battle as unknown as Record<string, unknown>, index);
   const rawEnemies = enemySnap.rawEnemies;
   const safeEnemies = enemySnap.safeEnemies;
   const foeRawHp = enemySnap.foeRawHp;
@@ -38754,7 +38754,7 @@ function projectPartyUnits(
   const hasBattleObj = isNonArrayObjectSafe(rawBattleObj);
   const enemySnap =
     rawPhase === 'battle' && hasBattleObj
-      ? (sharedBattleEnemies ?? snapshotBattleEnemiesOnce(rawBattleObj, index))
+      ? (sharedBattleEnemies ?? projectBattleEnemiesSnapshot(rawBattleObj, index))
       : undefined;
   const livingBattleEnemies: CreatureInstance[] = [];
   const allSafeBattleEnemies =
@@ -38992,7 +38992,7 @@ function projectWithIndex(
       ? new Map<CreatureInstance, SwitchIncomingSimResult>()
       : undefined);
   const sharedBattleEnemies = isBattleProjection
-    ? snapshotBattleEnemiesOnce(battleObj, index)
+    ? projectBattleEnemiesSnapshot(battleObj, index)
     : undefined;
   const party =
     precomputedSlices?.party ??
