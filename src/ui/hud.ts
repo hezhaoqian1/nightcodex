@@ -168,7 +168,7 @@ const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
 
 let minimapWalkableGridScratch = new Uint8Array(0);
 // Flat 0-alloc Pass 1 -> Pass 2 marker snapshots: stride 3 [cx, cy, flags(bit0=visible, bit1=chasing)] + parallel marker string list
-const minimapMarkedCoordScratch: number[] = [];
+const minimapMarkedCellsScratch: number[] = [];
 const minimapMarkedMarkerScratch: MinimapCellView['marker'][] = [];
 const minimapHearthsHashScratch: number[] = [];
 const minimapHearthsRenderScratch: number[] = [];
@@ -2412,7 +2412,7 @@ function renderMinimap(
   const cellGrid = minimapWalkableGridScratch;
 
   // Pass 1: Index floor/wall/lantern/walkable state & collect markers in 1 scan, then batch terrain fills
-  minimapMarkedCoordScratch.length = 0;
+  minimapMarkedCellsScratch.length = 0;
   minimapMarkedMarkerScratch.length = 0;
   try {
     let presentFillMask = 0;
@@ -2491,7 +2491,7 @@ function renderMinimap(
       if (cy > maxPaintedRow) maxPaintedRow = cy;
 
       if (typeof cellMarker === 'string' && cellMarker !== 'none') {
-        minimapMarkedCoordScratch.push(
+        minimapMarkedCellsScratch.push(
           cx,
           cy,
           (cellFog === 'visible' ? 1 : 0) | (cellChasing ? 2 : 0),
@@ -2683,9 +2683,9 @@ function renderMinimap(
     const markedCount = minimapMarkedMarkerScratch.length;
     for (let i = 0; i < markedCount; i += 1) {
       const base = i * 3;
-      const cellX = minimapMarkedCoordScratch[base]!;
-      const cellY = minimapMarkedCoordScratch[base + 1]!;
-      const flags = minimapMarkedCoordScratch[base + 2]!;
+      const cellX = minimapMarkedCellsScratch[base]!;
+      const cellY = minimapMarkedCellsScratch[base + 1]!;
+      const flags = minimapMarkedCellsScratch[base + 2]!;
       const isVisible = (flags & 1) !== 0;
       const isChasing = (flags & 2) !== 0;
       const marker = minimapMarkedMarkerScratch[i]!;
@@ -2810,7 +2810,7 @@ function renderMinimap(
       drawPlayerDiamond(ctx, playerCx, playerCy, Math.max(2.5, Math.min(4.8, cellSize * 0.34)), true);
     }
   } finally {
-    minimapMarkedCoordScratch.length = 0;
+    minimapMarkedCellsScratch.length = 0;
     minimapMarkedMarkerScratch.length = 0;
     minimapHearthsRenderScratch.length = 0;
     minimapBraziersRenderScratch.length = 0;
