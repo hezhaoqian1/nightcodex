@@ -2212,22 +2212,28 @@ function drawSteleBrazierMinimapMarker(
       ctx.arc(cx, cy + r * 0.06, Math.max(1.2, r * 0.36), 0, Math.PI * 2);
       ctx.fill();
     } else if (stateCode === MINIMAP_BRAZIER_STATE_SPENT) {
-      // Spent stele brazier: #0B0F1A backing + #68C3B7 allyTeal ring (1.5px) + #C4D0E8 center ash pip
+      // R69-B9B (16781 R140 Top #3): Spent stele brazier stays in the square stone brazier family:
+      // #0B0F1A backing disc + hollow #A8B8D4 muted-slate stone square frame (1.5px) + #E2A44F warm ash-ember center square pip
+      // (zero #68C3B7 circular ring collision with Sanctuary 憩息, distinct from unlit empty square, lit flame diamond & 1F octagonal/circular hearths)
       ctx.fillStyle = PALETTE.bgAbyss;
       ctx.beginPath();
       ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = PALETTE.allyTeal;
+      const h = r * 0.82;
+      ctx.strokeStyle = '#A8B8D4';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2);
+      ctx.moveTo(cx - h, cy - h);
+      ctx.lineTo(cx + h, cy - h);
+      ctx.lineTo(cx + h, cy + h);
+      ctx.lineTo(cx - h, cy + h);
+      ctx.closePath();
       ctx.stroke();
 
-      ctx.fillStyle = MINIMAP_BRAZIER_UNLIT_STONE;
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(1.2, r * 0.38), 0, Math.PI * 2);
-      ctx.fill();
+      const p = Math.max(1.0, r * 0.34);
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fillRect(cx - p, cy - p, p * 2, p * 2);
     } else {
       // Unlit stele brazier: #0B0F1A backing disc + hollow #C4D0E8 cool stone square frame (1.5px, empty center)
       ctx.fillStyle = PALETTE.bgAbyss;
