@@ -1518,7 +1518,7 @@ export function mountSettlementOverlay(
         }
       }
       let boundSignature =
-        `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
+        `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}${SIG_FIELD}${pactsSucc}` +
         `${SIG_GROUP}${unlockTitles.length}`;
       for (let i = 0; i < unlockTitles.length; i += 1) {
         boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
@@ -1873,7 +1873,9 @@ export function mountSettlementOverlay(
           createEl(
             'p',
             'nc-settlement-bound-empty',
-            '战斗中按 [1]/[2]/[3] 切出挂弱夜兽（如苔蚀兽）或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
+            pactsSucc > 0
+              ? `本局成功结契 ${pactsSucc} 次（均为兽谱已录夜兽，未新增未收录物种）；下局可按 [C] 查尚缺物种出没层，优先对未收录异兽按 [P] 结契以推进兽谱与共鸣。`
+              : '战斗中按 [1]/[2]/[3] 切出挂弱夜兽（如苔蚀兽）或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
           ),
         );
       }

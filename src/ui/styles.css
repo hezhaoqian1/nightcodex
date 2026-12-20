@@ -10270,7 +10270,7 @@
   padding: 8px 12px;
   border-radius: var(--nc-radius);
   background: rgba(226, 164, 79, 0.12);
-  border: 1px solid var(--nc-amber-muted);
+  border: 1px solid var(--nc-amber-primary);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-sm);
   font-weight: 500;
@@ -13832,7 +13832,7 @@
 .nc-settlement-beast-pill--sealed {
   background: var(--nc-ink-deep);
   border-style: dashed;
-  border-color: var(--nc-amber-muted);
+  border-color: var(--nc-amber-primary);
   opacity: 1;
   transform: translateY(4px) scale(0.96);
   box-shadow: inset 0 0 0 1px rgba(50, 66, 100, 0.55);
@@ -14150,7 +14150,7 @@
   flex-shrink: 0;
   min-height: 20px;
   padding: 0 8px;
-  border-color: var(--nc-amber-muted);
+  border-color: var(--nc-amber-primary);
   background: var(--nc-ink-deep);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
@@ -14217,7 +14217,7 @@
 .nc-basecamp-harvest-card--sealed {
   background: var(--nc-ink-deep);
   border-style: dashed;
-  border-color: var(--nc-amber-muted);
+  border-color: var(--nc-amber-primary);
   opacity: 1;
   transform: translateY(4px) scale(0.96);
 }
@@ -15901,6 +15901,11 @@
 
   .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-embark-bar {
     padding: 3px 0;
+  }
+
+  /* R69-B9J ([R164-3]): Match rigid child minimum (8 chrome + 37 diff + 66 relics + 91 detail + 4 gaps = 206px) inside 700..780px band so squad-col scrolls cleanly instead of overflow:hidden clipping .nc-basecamp-loadout-detail (preserving 167px for 681..699px e.g. 1121x681) */
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section {
+    min-height: 206px;
   }
 
   .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {

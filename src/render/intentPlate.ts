@@ -38,6 +38,65 @@ const PRIMARY_PLATE_FIT_CACHE = new WeakMap<
   WeakMap<IntentVisual, PrimaryPlateFitCacheEntry>
 >();
 
+const MAX_INTENT_PLATE_RAW_SCAN = 2048;
+const MAX_INTENT_PLATE_LEN = 512;
+
+function isWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+/**
+ * Core [R160-3][P1]: Linear O(N) whitespace normalization + bounded length cap
+ * preventing O(N^2) regex backtracking on pathological whitespace or huge strings.
+ */
+function normalizeIntentPlateInput(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    return '';
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const scanLen = Math.min(trimmed.length, MAX_INTENT_PLATE_RAW_SCAN);
+  let out = '';
+  let prevSpace = false;
+  for (let i = 0; i < scanLen && out.length < MAX_INTENT_PLATE_LEN; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (isWhitespaceCode(code)) {
+      if (!prevSpace && out.length > 0) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (out.length + 2 > MAX_INTENT_PLATE_LEN) {
+        break;
+      }
+      if (i + 1 < scanLen) {
+        out += trimmed[i]! + trimmed[i + 1]!;
+        i += 1;
+      } else {
+        break;
+      }
+    } else {
+      out += trimmed[i]!;
+    }
+    prevSpace = false;
+  }
+  return out.endsWith(' ') ? out.slice(0, -1) : out;
+}
+
 export function releaseIntentPlateContextCache(
   ctx: CanvasRenderingContext2D | null | undefined,
 ): void {
@@ -87,27 +146,26 @@ function buildTacticalIntentPlateText(ultra: string, kind: IntentPlateKind): str
       const first = m[2] ?? '';
       const inner = (m[3] ?? '')
         .replace(/本回(?:合)?释放/g, '本回释')
-        .replace(/剩余\s*(\d+)\s*回合/g, '余$1回');
+        .replace(/剩余 ?(\d+) ?回合/g, '余$1回');
       return `${glyph}${first}蓄力·${inner}`;
     }
   }
 
   return ultra
     .replace(/·本回(?:合)?释放/g, '·本回释')
-    .replace(/本回(?:合)?释放/g, '本回释')
+    .replace(/本回(?:合)?释放/g, '·本回释'.slice(1))
     .replace(
-      /\s*·\s*(?:剩余\s*(\d+)\s*回合|余(\d+)回)/g,
+      / ?· ?(?:剩余 ?(\d+) ?回合|余(\d+)回)/g,
       (_m, a: string | undefined, b: string | undefined) => `·余${a ?? b ?? ''}回`,
     )
-    .replace(/群攻穿盾\s*/g, '穿群')
-    .replace(/群攻\s*/g, '群')
+    .replace(/群攻穿盾 ?/g, '穿群')
+    .replace(/群攻 ?/g, '群')
     .replace(/袭后排/g, '袭后')
     .replace(/\(后60%\)/g, '后60%')
     .replace(/·(?=[+-]\d)/g, '')
     .replace(/先手·(?=穿群|群|袭后|前锋)/g, '先手')
-    .replace(/(穿群|群|袭后(?:\[\d+\])?(?:穿盾)?|前锋)\s+(?=\d)/g, '$1')
+    .replace(/(穿群|群|袭后(?:\[\d+\])?(?:穿盾)?|前锋) (?=\d)/g, '$1')
     .replace(/,无伤(?=\)|$)/g, '')
-    .replace(/\s{2,}/g, ' ')
     .trim();
 }
 
@@ -119,53 +177,60 @@ export function buildCompactIntentPlateTiers(
   readonly ultraCompactPlateText: string;
   readonly tacticalPlateText: string;
 } {
-  const safeText = typeof plateText === 'string' ? plateText : '';
+  const safeText = normalizeIntentPlateInput(plateText);
+  if (safeText.length === 0) {
+    return {
+      compactPlateText: '',
+      ultraCompactPlateText: '',
+      tacticalPlateText: '',
+    };
+  }
   let compact = safeText
     .replace(/（/g, '(')
     .replace(/）/g, ')')
-    .replace(/\s+\(/g, '(')
-    .replace(/\s*，\s*/g, ', ')
+    .replace(/ \(/g, '(')
+    .replace(/ ?， ?/g, ', ')
     .replace(/本回合无直伤/g, '无直伤')
     .replace(/\(后排60%\)/g, '(后60%)')
     .replace(/袭后排\(转前锋\)/g, '袭后→前锋')
     .replace(/ · 预计 (\d+) 伤/g, ' 预计$1伤')
     .replace(/ · 本回合释放/g, ' · 本回释放')
-    .replace(/\s*·\s*剩余\s*(\d+)\s*回合/g, ' · 余$1回')
+    .replace(/ ?· ?剩余 ?(\d+) ?回合/g, ' · 余$1回')
     .replace(/\(剩余 (\d+) 回合\)/g, '(余$1回)');
 
   if (kind === 'shield') {
     compact = compact
-      .replace(/\(自身 \+(\d+),\s*(?=[^\s无)])/g, '(+$1盾/')
+      .replace(/\(自身 \+(\d+), ?(?=[^\s无)])/g, '(+$1盾/')
       .replace(/\(自身 \+(\d+)/g, '(+$1盾')
-      .replace(/\(全体 \+(\d+),\s*(?=[^\s无)])/g, '(全体+$1盾/')
+      .replace(/\(全体 \+(\d+), ?(?=[^\s无)])/g, '(全体+$1盾/')
       .replace(/\(全体 \+(\d+)/g, '(全体+$1盾')
       .replace(/\(自身 盾\+/g, '(盾+')
       .replace(/\(全体 盾\+/g, '(全盾+');
   } else if (kind === 'heal') {
     compact = compact
-      .replace(/\(自身 \+(\d+),\s*(?=[^\s无)])/g, '(+$1血/')
+      .replace(/\(自身 \+(\d+), ?(?=[^\s无)])/g, '(+$1血/')
       .replace(/\(自身 \+(\d+)/g, '(+$1血')
-      .replace(/\(全体 \+(\d+),\s*(?=[^\s无)])/g, '(全体+$1/')
+      .replace(/\(全体 \+(\d+), ?(?=[^\s无)])/g, '(全体+$1/')
       .replace(/\(全体 \+(\d+)/g, '(全体+$1')
       .replace(/\(自身 回\+/g, '(回+')
       .replace(/\(全体 回\+/g, '(全回+');
   } else if (kind === 'debuff') {
     compact = compact
-      .replace(/\(自身增益,\s*(?=[^\s无)])/g, '(增益/')
+      .replace(/\(自身增益, ?(?=[^\s无)])/g, '(增益/')
       .replace(/\(自身增益/g, '(增益')
       .replace(/自身盾\+/g, '盾+')
       .replace(/自身回\+/g, '回+');
   }
 
-  compact = compact.replace(/,\s*(?=[+-]\d)/g, '/').replace(/\s{2,}/g, ' ').trim();
+  compact = compact.replace(/, ?(?=[+-]\d)/g, '/').trim();
 
   const ultra = compact
-    .replace(/^([■+◆▲▶])\s+/, '$1')
-    .replace(/\s*·\s*/g, '·')
-    .replace(/\s*,\s*/g, ',')
+    .replace(/^([■+◆▲▶]) /, '$1')
+    .replace(/ ?· ?/g, '·')
+    .replace(/ ?, ?/g, ',')
     .replace(/\(×(\d+)\)/g, '×$1')
-    .replace(/\(全体\s+回\+(\d+)\/盾\+(\d+)/g, '(全回$1/盾$2')
-    .replace(/\(全体\s+盾\+(\d+)\/回\+(\d+)/g, '(全盾$1/回$2')
+    .replace(/\(全体 回\+(\d+)\/盾\+(\d+)/g, '(全回$1/盾$2')
+    .replace(/\(全体 盾\+(\d+)\/回\+(\d+)/g, '(全盾$1/回$2')
     .replace(/回\+(\d+)\/盾\+(\d+)/g, '回$1/盾$2')
     .replace(/盾\+(\d+)\/回\+(\d+)/g, '盾$1/回$2')
     .replace(/回复叠盾·/g, '回盾·')
@@ -254,7 +319,12 @@ function truncateTextWithHost<THost, TCtx>(
 function readSafeVisualString(visual: IntentVisual, key: keyof IntentVisual): string {
   try {
     const val = visual[key];
-    return typeof val === 'string' ? val : '';
+    if (typeof val !== 'string' || val.length === 0) {
+      return '';
+    }
+    return val.length <= MAX_INTENT_PLATE_LEN
+      ? val
+      : val.slice(0, clampSliceEnd(val, MAX_INTENT_PLATE_LEN));
   } catch {
     return '';
   }
