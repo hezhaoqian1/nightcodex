@@ -1367,13 +1367,38 @@ export function mountChronicleModal(
     }
     backupAsyncSeq += 1;
     const seq = backupAsyncSeq;
-    const res = callbacks.onExportBackup();
-    if (!res.ok) {
-      setBackupStatus(formatBackupExportError(res.reason), 'error');
+    let res: unknown;
+    try {
+      res = callbacks.onExportBackup();
+    } catch {
+      setBackupStatus(formatBackupExportError('invalid_meta'), 'error');
       return;
     }
-    backupInput.value = res.code;
-    backupInput.select?.();
+    if (!isSafeRecord(res)) {
+      setBackupStatus(formatBackupExportError('invalid_meta'), 'error');
+      return;
+    }
+    const rawOk = readPropStrict(res, 'ok');
+    if (rawOk === SAFE_PROP_THREW || rawOk !== true) {
+      const rawReason = readPropStrict(res, 'reason');
+      const safeReason =
+        rawReason !== SAFE_PROP_THREW && typeof rawReason === 'string' && rawReason.length > 0
+          ? rawReason
+          : 'invalid_meta';
+      setBackupStatus(formatBackupExportError(safeReason), 'error');
+      return;
+    }
+    const rawCode = readPropStrict(res, 'code');
+    if (rawCode === SAFE_PROP_THREW || typeof rawCode !== 'string' || rawCode.length === 0) {
+      setBackupStatus(formatBackupExportError('invalid_meta'), 'error');
+      return;
+    }
+    backupInput.value = rawCode;
+    try {
+      backupInput.select?.();
+    } catch {
+      // Ignore headless/restricted input selection errors.
+    }
 
     const nav =
       typeof navigator !== 'undefined'
@@ -1382,7 +1407,7 @@ export function mountChronicleModal(
     const writeText = nav?.clipboard?.writeText;
     if (typeof writeText === 'function') {
       try {
-        const maybePromise = writeText.call(nav?.clipboard, res.code);
+        const maybePromise = writeText.call(nav?.clipboard, rawCode);
         if (
           maybePromise !== null &&
           typeof maybePromise === 'object' &&
@@ -1424,12 +1449,31 @@ export function mountChronicleModal(
       callbacks.onUiSound?.('focus');
       return;
     }
-    const res = callbacks.onImportBackup(rawCode, mode);
-    if (!res.ok) {
-      setBackupStatus(formatBackupImportError(res.reason), 'error');
+    let res: unknown;
+    try {
+      res = callbacks.onImportBackup(rawCode, mode);
+    } catch {
+      setBackupStatus(formatBackupImportError('invalid_format'), 'error');
       return;
     }
-    if (res.mode === 'merge') {
+    if (!isSafeRecord(res)) {
+      setBackupStatus(formatBackupImportError('invalid_format'), 'error');
+      return;
+    }
+    const rawOk = readPropStrict(res, 'ok');
+    if (rawOk === SAFE_PROP_THREW || rawOk !== true) {
+      const rawReason = readPropStrict(res, 'reason');
+      const safeReason =
+        rawReason !== SAFE_PROP_THREW && typeof rawReason === 'string' && rawReason.length > 0
+          ? rawReason
+          : 'invalid_format';
+      setBackupStatus(formatBackupImportError(safeReason), 'error');
+      return;
+    }
+    const rawMode = readPropStrict(res, 'mode');
+    const resolvedMode: MetaBackupImportMode =
+      rawMode === 'merge' || rawMode === 'replace' ? rawMode : mode;
+    if (resolvedMode === 'merge') {
       setBackupStatus('已合并导入备份码，更高进度与夜行记录已保留。', 'ok');
     } else {
       setBackupStatus('已覆盖导入备份码，当前档案已同步完成。', 'ok');

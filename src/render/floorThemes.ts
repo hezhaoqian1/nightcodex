@@ -348,7 +348,7 @@ export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
  * clears `wallRimColor` >= 3.0:1 across Normal + Machado P/D/T.
  */
 export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
-  brazierBorder: '#3D2207', // L=0.02151<=0.022, warm bronze-charcoal, minCR=4.83(foeOchre[P])
+  brazierBorder: '#2A1704', // L=0.01114<=0.015, warm hearth-bronze, minCR=5.52(bare), 5.13(+amb@0.048), 4.55(+focal@0.115), core@0.1536 L=0.03723<wallCap
   mossBorder: '#132A26', // L=0.01934<=0.022, mossy drainage slate, minCR=4.63(foeOchre[P])
   causewayUnderbed: '#151D30', // L=0.01252, lifted slate underbed for V0/V1 slabs
   eaveTimber: '#54371B', // L=0.0470, ruined-eave cedar fascia, minCR(wallRim)=3.78 Normal+P/D/T
@@ -356,20 +356,38 @@ export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
 
 /**
  * Architectural pigments exclusively for 3F Imperial Seal Court static terrain
- * ([WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION]): raised 2x2 imperial sandstone
- * dais (`sandstoneSlab`), oxidized verdigris seal-channel & corridor fillet (`verdigrisInlay`),
- * sunken shadow-slate corridor shoulder lane (`corridorSlate`), and wall-cap v1 oxidized-verdigris
- * seal-tablet backplate (`wallVerdigris`). All walkable pigments stay strictly L <= 0.022 < L(wallCap)
- * and >= 4.5:1 across 19 FGs in Normal + Machado P/D/T; `wallVerdigris` clears `wallRimColor` >= 4.5:1.
+ * ([WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION], R55 [WORLD-AUD-55.3]): raised 2x2
+ * imperial sandstone dais (`sandstoneSlab`), oxidized verdigris seal-channel & corridor fillet
+ * (`verdigrisInlay`), sunken shadow-slate corridor shoulder lane (`corridorSlate`), and wall-cap v1
+ * oxidized-verdigris seal-tablet backplate (`wallVerdigris`). All walkable pigments stay strictly
+ * L <= 0.022 < L(wallCap) and >= 4.5:1 across 19 FGs in Normal + Machado P/D/T (with stacked static
+ * motifs & Pass 2a-seal embers also clearing >= 4.5:1 & zero wall/floor inversion); `wallVerdigris`
+ * clears `wallRimColor` >= 4.5:1.
  */
 export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
-  sandstoneSlab: '#382412', // L=0.02146<=0.022, warm imperial sandstone dais, minCR=4.76(foeOchre[P])
+  sandstoneSlab: '#2A1A0C', // L=0.01258<=0.016, warm imperial sandstone dais, minCR=5.38(bare), 5.08(+embF), 4.64(+bev28), 4.53(+seal32), 4.54(+brk12)
   verdigrisInlay: '#062A31', // L=0.01916<=0.022, oxidized verdigris seal-channel (162° opp), minCR=4.59
   corridorSlate: '#0B0F13', // L=0.00460<=0.022, cool sunken shadow-slate corridor shoulder, minCR=5.99
   wallVerdigris: '#1E4A4D', // L=0.05709, wall-cap v1 oxidized-verdigris seal-tablet backplate, minCR=4.54 vs wallRim
 });
 
-// Pre-register every unique Floor 2-5 palette, minimap, and 1F/3F inlay/architecture pigment hex into Tier-1
+/**
+ * Architectural pigments exclusively for 5F Resonant Bell Gallery static terrain
+ * ([WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION]): tarnished antique bell-gold 2x2
+ * sanctum framing band, hub resonator chevron & corridor harmonic runner rails (`bellGoldInlay`),
+ * lifted moon-amethyst raised sanctum bay stone & recessed-well curb (`sanctumSlate`), and
+ * wall-cap v1 cast bell-gold medallion & twin acoustic cheek plaques (`belfryGoldCrest`).
+ * All walkable pigments stay strictly L <= 0.016 << 0.022 < L(wallCap) so both bare surfaces
+ * and stacked static/dynamic overlays clear 19-FG Normal + Machado P/D/T >= 4.5:1 and
+ * anti-inversion; `belfryGoldCrest` clears `wallRimColor` >= 4.0:1 across Normal + Machado P/D/T.
+ */
+export const BELL_GALLERY_ARCHITECTURE_PIGMENTS = Object.freeze({
+  bellGoldInlay: '#281D07', // L=0.01345<=0.016, tarnished antique bell-gold (40.0°/83%, 135.5° opp), bare minCR=5.28
+  sanctumSlate: '#281C2F', // L=0.01487<=0.016, lifted moon-amethyst raised bay stone (277.9°/40%), bare minCR=5.10
+  belfryGoldCrest: '#5A4918', // L=0.07005, wall-cap v1 cast bell-gold medallion & cheek plaques, minCR=4.27 vs wallRim
+});
+
+// Pre-register every unique Floor 2-5 palette, minimap, and 1F/3F/5F inlay/architecture pigment hex into Tier-1
 // PALETTE_ALPHA_TABLES before buildMinimapPalette/buildFloorSpecialRoomInlayStyles run so
 // all withAlpha() lookups bypass Tier-2 LRU churn.
 {
@@ -409,6 +427,13 @@ export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
   const sealCourtArchHexes = Object.values(SEAL_COURT_ARCHITECTURE_PIGMENTS);
   for (let i = 0; i < sealCourtArchHexes.length; i += 1) {
     const hex = sealCourtArchHexes[i];
+    if (hex !== undefined) {
+      uniqueThemeHexes.add(hex);
+    }
+  }
+  const bellGalleryArchHexes = Object.values(BELL_GALLERY_ARCHITECTURE_PIGMENTS);
+  for (let i = 0; i < bellGalleryArchHexes.length; i += 1) {
+    const hex = bellGalleryArchHexes[i];
     if (hex !== undefined) {
       uniqueThemeHexes.add(hex);
     }
@@ -3704,10 +3729,15 @@ function drawSealCourtFloor(
     }
   }
 
+  // Raised sandstone dais (blockBias === 0) tightens ritual corner bracket alpha to 0.12 so
+  // sandstoneSlab + plinthBracket stays L = 0.02469 < L(wallCap) = 0.04277 with >= 4.5:1 AA+CVD
+  // across all 19 FGs ([WORLD-AUD-55.3]), while recessed abyssBg wells (blockBias === 1) keep 0.26.
+  const ritualBracketAlpha = blockBias === 0 ? 0.12 : 0.26;
+
   if (plinthVariant !== -1) {
     // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones.
     const tick = size * 0.1;
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, ritualBracketAlpha);
     ctx.lineWidth = bracketLW;
     ctx.beginPath();
     ctx.moveTo(innerX + tick, innerY);
@@ -3822,7 +3852,7 @@ function drawSealCourtFloor(
   // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones only.
   if (checker === 0) {
     const tick = size * 0.1;
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, ritualBracketAlpha);
     ctx.lineWidth = bracketLW;
     ctx.beginPath();
     ctx.moveTo(innerX + tick, innerY);
@@ -6754,13 +6784,13 @@ function drawBellGalleryCorridor(
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
 
-  // 2b. Deep sunken flanking acoustic sound-trough channels strictly inside outer sound-chambers
-  //     [0.03..0.11] & [0.89..0.97] (solid abyssBg: 0 rgba tokens, zero .xx5 drift, continuous 0..size).
+  // 2b. Deep sunken flanking acoustic sound-trough channels spanning outer sound-chambers
+  //     [0.00..0.14] & [0.86..1.00] (solid abyssBg: 0 rgba tokens, zero .xx5 drift, continuous 0..size).
   if (size >= 8) {
     const trough0 = size * 0.07;
     const trough1 = size * 0.93;
     ctx.strokeStyle = p.abyssBg;
-    ctx.lineWidth = size * 0.08;
+    ctx.lineWidth = size * 0.14;
     ctx.beginPath();
     if (horiz) {
       ctx.moveTo(x, y + trough0);
@@ -6772,6 +6802,62 @@ function drawBellGalleryCorridor(
       ctx.lineTo(x + trough0, y + size);
       ctx.moveTo(x + trough1, y);
       ctx.lineTo(x + trough1, y + size);
+    }
+    ctx.stroke();
+  }
+
+  // 2c. Twin sunken obsidian runner-bay channels ([0.19..0.31] & [0.69..0.81]) + deepened central
+  //     velvet-obsidian nave channel ([0.38..0.62], size >= 16) for crisp room-vs-corridor tonal separation.
+  if (size >= 16) {
+    const bayChan0 = size * 0.25;
+    const bayChan1 = size * 0.75;
+    ctx.strokeStyle = p.abyssBg;
+    ctx.lineWidth = size * 0.12;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + bayChan0);
+      ctx.lineTo(x + size, y + bayChan0);
+      ctx.moveTo(x, y + bayChan1);
+      ctx.lineTo(x + size, y + bayChan1);
+    } else {
+      ctx.moveTo(x + bayChan0, y);
+      ctx.lineTo(x + bayChan0, y + size);
+      ctx.moveTo(x + bayChan1, y);
+      ctx.lineTo(x + bayChan1, y + size);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = p.abyssBg;
+    ctx.lineWidth = size * 0.24;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + half);
+      ctx.lineTo(x + size, y + half);
+    } else {
+      ctx.moveTo(x + half, y);
+      ctx.lineTo(x + half, y + size);
+    }
+    ctx.stroke();
+  }
+
+  // 2d. Twin continuous tarnished bell-gold harmonic runner rails ([0.30..0.32] & [0.68..0.70], size >= 24),
+  //     strictly clearing transverse sleeper ribs ([0.20..0.30] & [0.70..0.80]) and spine grooves (0.33/0.67).
+  if (size >= 24) {
+    const goldRail0 = size * 0.31;
+    const goldRail1 = size * 0.69;
+    ctx.strokeStyle = BELL_GALLERY_ARCHITECTURE_PIGMENTS.bellGoldInlay;
+    ctx.lineWidth = size * 0.02;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + goldRail0);
+      ctx.lineTo(x + size, y + goldRail0);
+      ctx.moveTo(x, y + goldRail1);
+      ctx.lineTo(x + size, y + goldRail1);
+    } else {
+      ctx.moveTo(x + goldRail0, y);
+      ctx.lineTo(x + goldRail0, y + size);
+      ctx.moveTo(x + goldRail1, y);
+      ctx.lineTo(x + goldRail1, y + size);
     }
     ctx.stroke();
   }
@@ -7386,6 +7472,102 @@ function drawBellGalleryFloor(
   } else {
     ctx.fillStyle = withAlpha(p.floorWash, blockBias === 0 ? 0.56 : washRoll < 0.25 ? 0.28 : 0.56);
     ctx.fillRect(x, y, size, size);
+  }
+
+  // Dual-tone 2x2 Resonant Bell-Sanctum bays (size >= 24, zero-alloc polygon fill() passes):
+  // - blockBias === 0: raised moon-amethyst sanctum bay (sanctumSlate) + stepped antique bell-gold
+  //   outer 2x2 framing L-band (bellGoldInlay, non-overlapping 6-vertex simple polygon).
+  // - blockBias === 1: raised moon-amethyst outer 2x2 curb (sanctumSlate, non-overlapping 6-vertex
+  //   L-frame [0.04..0.20]) framing a recessed obsidian acoustic well (abyssBg [0.20..1.00]) +
+  //   2x2 hub octagonal bell-gold resonator chevron (bellGoldInlay) inside the sunken well.
+  if (size >= 24) {
+    const pad = size * 0.04;
+    if (blockBias === 0) {
+      const bx0 = qx === 0 ? x + pad : x;
+      const bx1 = qx === 1 ? x + size - pad : x + size;
+      const by0 = qy === 0 ? y + pad : y;
+      const by1 = qy === 1 ? y + size - pad : y + size;
+      ctx.fillStyle = BELL_GALLERY_ARCHITECTURE_PIGMENTS.sanctumSlate;
+      ctx.beginPath();
+      ctx.moveTo(bx0, by0);
+      ctx.lineTo(bx1, by0);
+      ctx.lineTo(bx1, by1);
+      ctx.lineTo(bx0, by1);
+      closeSubpathOrLineTo(ctx, bx0, by0);
+      ctx.fill();
+
+      const b0 = size * 0.1;
+      const b1 = size * 0.16;
+      const ox0 = qx === 0 ? x + b0 : x + size - b0;
+      const ox1 = qx === 0 ? x + b1 : x + size - b1;
+      const ix = qx === 0 ? x + size : x;
+      const oy0 = qy === 0 ? y + b0 : y + size - b0;
+      const oy1 = qy === 0 ? y + b1 : y + size - b1;
+      const iy = qy === 0 ? y + size : y;
+      ctx.fillStyle = BELL_GALLERY_ARCHITECTURE_PIGMENTS.bellGoldInlay;
+      ctx.beginPath();
+      ctx.moveTo(ox0, oy0);
+      ctx.lineTo(ix, oy0);
+      ctx.lineTo(ix, oy1);
+      ctx.lineTo(ox1, oy1);
+      ctx.lineTo(ox1, iy);
+      ctx.lineTo(ox0, iy);
+      closeSubpathOrLineTo(ctx, ox0, oy0);
+      ctx.fill();
+    } else {
+      const wPad = size * 0.2;
+      const cx0 = qx === 0 ? x + pad : x + size - pad;
+      const cx1 = qx === 0 ? x + wPad : x + size - wPad;
+      const ix = qx === 0 ? x + size : x;
+      const cy0 = qy === 0 ? y + pad : y + size - pad;
+      const cy1 = qy === 0 ? y + wPad : y + size - wPad;
+      const iy = qy === 0 ? y + size : y;
+      ctx.fillStyle = BELL_GALLERY_ARCHITECTURE_PIGMENTS.sanctumSlate;
+      ctx.beginPath();
+      ctx.moveTo(cx0, cy0);
+      ctx.lineTo(ix, cy0);
+      ctx.lineTo(ix, cy1);
+      ctx.lineTo(cx1, cy1);
+      ctx.lineTo(cx1, iy);
+      ctx.lineTo(cx0, iy);
+      closeSubpathOrLineTo(ctx, cx0, cy0);
+      ctx.fill();
+
+      const wx0 = qx === 0 ? x + wPad : x;
+      const wx1 = qx === 1 ? x + size - wPad : x + size;
+      const wy0 = qy === 0 ? y + wPad : y;
+      const wy1 = qy === 1 ? y + size - wPad : y + size;
+      ctx.fillStyle = p.abyssBg;
+      ctx.beginPath();
+      ctx.moveTo(wx0, wy0);
+      ctx.lineTo(wx1, wy0);
+      ctx.lineTo(wx1, wy1);
+      ctx.lineTo(wx0, wy1);
+      closeSubpathOrLineTo(ctx, wx0, wy0);
+      ctx.fill();
+
+      const hx = qx === 0 ? x + size : x;
+      const hy = qy === 0 ? y + size : y;
+      const sx = qx === 0 ? -1 : 1;
+      const sy = qy === 0 ? -1 : 1;
+      const hA = size * 0.14;
+      const hB = size * 0.36;
+      const hW = size * 0.06;
+      const hInnerA = hA - hW * 0.5;
+      const hInnerB = hB - hW;
+      ctx.fillStyle = BELL_GALLERY_ARCHITECTURE_PIGMENTS.bellGoldInlay;
+      ctx.beginPath();
+      ctx.moveTo(hx + sx * hB, hy);
+      ctx.lineTo(hx + sx * hB, hy + sy * hA);
+      ctx.lineTo(hx + sx * hA, hy + sy * hB);
+      ctx.lineTo(hx, hy + sy * hB);
+      ctx.lineTo(hx, hy + sy * hInnerB);
+      ctx.lineTo(hx + sx * hInnerA, hy + sy * hInnerB);
+      ctx.lineTo(hx + sx * hInnerB, hy + sy * hInnerA);
+      ctx.lineTo(hx + sx * hInnerB, hy);
+      closeSubpathOrLineTo(ctx, hx + sx * hB, hy);
+      ctx.fill();
+    }
   }
 
   // Classify both alternating shared corner vertices so all 4 tiles around any (vx, vy)
@@ -9171,23 +9353,25 @@ function drawBellGalleryWallCapArchitraveRelief(
     const halfS = strokeW * 0.5;
 
     const hasArc = typeof ctx.arc === 'function';
-    const x0 = rx + halfS;
-    const x1 = rx + rw - halfS;
-    const y0 = ry + halfS;
-    const y1 = ry + rh - halfS;
-    const innerW = x1 - x0;
-    const innerH = y1 - y0;
+    const innerW = rw - strokeW;
+    const innerH = rh - strokeW;
     if (innerW <= 1 || innerH <= 1) {
       return;
     }
 
+    const x0 = rx + halfS;
+    const x1 = rx + rw - halfS;
+    const y0 = ry + halfS;
+    const y1 = ry + rh - halfS;
     const cx = rx + rw * 0.5;
     const archR = Math.min(innerW * 0.26, innerH * 0.44);
+    const tierOff = innerW * 0.14;
+    const plinthOff = innerH * 0.22;
+    const bodySpan = Math.max(0, innerH - archR - plinthOff);
     const springY = y0 + archR;
-    const tierL = x0 + innerW * 0.14;
-    const tierR = x1 - innerW * 0.14;
-    const plinthY = y1 - innerH * 0.22;
-    const bodySpan = Math.max(0, plinthY - springY);
+    const tierL = x0 + tierOff;
+    const tierR = x1 - tierOff;
+    const plinthY = y1 - plinthOff;
 
     ctx.lineCap = 'butt';
     ctx.lineJoin = hasArc ? 'miter' : 'bevel';
@@ -9210,11 +9394,13 @@ function drawBellGalleryWallCapArchitraveRelief(
 
     // 2. Tarnished amethyst-bronze acoustic chamber backing wash nested inside coffer cheeks (accentDark@0.36).
     const washInset = halfS * 0.74;
-    const washL = tierL + washInset;
-    const washR = tierR - washInset;
-    const washT = springY + washInset;
-    const washB = y1 - washInset;
-    if (washR > washL + 0.6 && washB > washT + 0.6) {
+    const washW = innerW - tierOff * 2 - washInset * 2;
+    const washH = innerH - archR - washInset * 2;
+    if (washW > 0.6 && washH > 0.6) {
+      const washL = tierL + washInset;
+      const washR = tierR - washInset;
+      const washT = springY + washInset;
+      const washB = y1 - washInset;
       ctx.fillStyle = withAlpha(p.accentDark, 0.36);
       ctx.beginPath();
       ctx.moveTo(washL, washB);
@@ -9228,28 +9414,34 @@ function drawBellGalleryWallCapArchitraveRelief(
     // 3. Stepped moonlight-amethyst architrave cornice bevel & vaulted crest highlight (wallTrimStrong@0.68).
     const moonInset = halfS + catchW * 0.54;
     const moonArchR = archR - moonInset - Math.max(0.14, archR * 0.06);
-    const moonShY = springY + moonInset;
-    const moonLeftX = tierL + moonInset;
-    const moonRightX = tierR - moonInset;
+    const moonShYOff = archR + moonInset;
+    const moonLeftXOff = tierOff + moonInset;
+    const moonShY = y0 + moonShYOff;
+    const moonLeftX = x0 + moonLeftXOff;
+    const moonRightX = x1 - moonLeftXOff;
+    const moonLeftShSpan = innerW * 0.5 - archR - halfS * 0.38 - moonLeftXOff;
     const moonLeftShX1 = cx - archR - halfS * 0.38;
     const moonRightShX0 = cx + archR + halfS * 0.38;
-    const moonPlinthY = plinthY + moonInset;
+    const moonPlinthYOff = innerH - plinthOff + moonInset;
+    const moonPlinthY = y0 + moonPlinthYOff;
+    const moonEarSpan = tierOff - halfS * 0.34 - moonInset;
     const moonEarL0 = x0 + moonInset;
     const moonEarL1 = tierL - halfS * 0.34;
     const moonEarR0 = tierR + halfS * 0.34;
     const moonEarR1 = x1 - moonInset;
-    const moonCheekBot = plinthY - halfS - catchW * 0.44;
+    const moonCheekBotOff = innerH - plinthOff - halfS - catchW * 0.44;
+    const moonCheekBot = y0 + moonCheekBotOff;
 
-    const botFrameLimit = y1 - halfS - 0.1;
-    const hasMoonArch = moonArchR > catchW * 0.5 + 0.22 && springY - moonArchR - catchW * 0.5 >= y0;
-    const hasMoonLeftSh = moonLeftShX1 > moonLeftX + 0.35 && moonShY + catchW * 0.5 <= botFrameLimit;
-    const hasMoonRightSh = moonRightX > moonRightShX0 + 0.35 && moonShY + catchW * 0.5 <= botFrameLimit;
+    const botFrameLimitOff = innerH - halfS - 0.1;
+    const hasMoonArch = moonArchR > catchW * 0.5 + 0.22 && archR - moonArchR - catchW * 0.5 >= 0;
+    const hasMoonLeftSh = moonLeftShSpan > 0.35 && moonShYOff + catchW * 0.5 <= botFrameLimitOff;
+    const hasMoonRightSh = hasMoonLeftSh;
     const hasMoonCheekL =
-      moonCheekBot > moonShY + 0.35 &&
-      moonLeftX - catchW * 0.5 >= tierL + halfS &&
-      moonLeftX + catchW * 0.5 <= tierR - halfS - 0.1;
-    const hasMoonPlinthL = moonEarL1 > moonEarL0 + 0.35 && moonPlinthY + catchW * 0.5 <= botFrameLimit;
-    const hasMoonPlinthR = moonEarR1 > moonEarR0 + 0.35 && moonPlinthY + catchW * 0.5 <= botFrameLimit;
+      moonCheekBotOff > moonShYOff + 0.35 &&
+      moonInset - catchW * 0.5 >= halfS &&
+      moonLeftXOff + catchW * 0.5 <= innerW - tierOff - halfS - 0.1;
+    const hasMoonPlinthL = moonEarSpan > 0.35 && moonPlinthYOff + catchW * 0.5 <= botFrameLimitOff;
+    const hasMoonPlinthR = hasMoonPlinthL;
 
     if (hasMoonArch || hasMoonLeftSh || hasMoonRightSh || hasMoonCheekL || hasMoonPlinthL || hasMoonPlinthR) {
       ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.68);
@@ -9284,12 +9476,14 @@ function drawBellGalleryWallCapArchitraveRelief(
 
     // 4. Centered hanging-bell silhouette crest & twin vertical acoustic cheek flutes (accentMid@0.44).
     const safeArchR = hasMoonArch ? Math.max(0, moonArchR - catchW * 0.5 - 0.15) : 0;
-    const bellBotY = plinthY - Math.max(halfS * 0.72, bodySpan * 0.12);
+    const bellBotOff = innerH - plinthOff - Math.max(halfS * 0.72, bodySpan * 0.12);
     const maxBellRise = hasMoonArch
-      ? Math.min(moonArchR * 0.58, safeArchR * 0.72, Math.max(0, bellBotY - springY) * 1.75)
+      ? Math.min(moonArchR * 0.58, safeArchR * 0.72, Math.max(0, bellBotOff - archR) * 1.75)
       : 0;
-    const bellTopY = springY - maxBellRise;
-    const bellH = bellBotY - bellTopY;
+    const bellTopOff = archR - maxBellRise;
+    const bellH = bellBotOff - bellTopOff;
+    const bellTopY = y0 + bellTopOff;
+    const bellBotY = y0 + bellBotOff;
     const bellLipHalf = Math.min(archR * 0.58, innerW * 0.14);
     const maxCrownAtTop = hasMoonArch
       ? Math.sqrt(Math.max(0, safeArchR * safeArchR - maxBellRise * maxBellRise))
@@ -9301,12 +9495,13 @@ function drawBellGalleryWallCapArchitraveRelief(
       bellH >= 1.1 &&
       bellLipHalf >= 0.7 &&
       bellCrownHalf >= 0.25 &&
-      bellTopY >= y0 + halfS &&
-      bellBotY <= y1 - halfS &&
+      bellTopOff >= halfS &&
+      bellBotOff <= innerH - halfS &&
       (!hasMoonArch || safeArchR >= 0.35);
 
+    const bellWaistOff = bellTopOff + bellH * 0.64;
     if (hasBell) {
-      const bellWaistY = bellTopY + bellH * 0.64;
+      const bellWaistY = y0 + bellWaistOff;
       ctx.fillStyle = withAlpha(p.accentMid, 0.44);
       ctx.beginPath();
       ctx.moveTo(cx - bellCrownHalf, bellTopY);
@@ -9321,25 +9516,96 @@ function drawBellGalleryWallCapArchitraveRelief(
 
     // Twin vertical acoustic flutes along the left & right cheek pilasters + hanging bell clapper stem.
     const flutePad = halfS + fluteW * 0.5 + innerW * 0.035;
-    const fluteLX = tierL + flutePad;
-    const fluteRX = tierR - flutePad;
-    const baseFluteTop = springY + halfS + fluteW * 0.6;
-    const fluteTop =
+    const fluteOffX = tierOff + flutePad;
+    const fluteLX = x0 + fluteOffX;
+    const fluteRX = x1 - fluteOffX;
+    const baseFluteTopOff = archR + halfS + fluteW * 0.6;
+    const fluteTopOff =
       hasMoonLeftSh || hasMoonRightSh
-        ? Math.max(baseFluteTop, moonShY + catchW * 0.5 + 0.25)
-        : baseFluteTop;
-    const fluteBot = plinthY - halfS - fluteW * 0.4;
-    const fluteMinLeft = hasMoonCheekL ? moonLeftX + catchW * 0.5 + 0.2 : tierL + halfS + 0.2;
-    const fluteMaxRight = tierR - (fluteMinLeft - tierL);
+        ? Math.max(baseFluteTopOff, moonShYOff + catchW * 0.5 + 0.25)
+        : baseFluteTopOff;
+    const fluteBotOff = innerH - plinthOff - halfS - fluteW * 0.4;
+    const fluteTop = y0 + fluteTopOff;
+    const fluteBot = y0 + fluteBotOff;
+    const fluteMinOffX = hasMoonCheekL ? moonLeftXOff + catchW * 0.5 + 0.2 : tierOff + halfS + 0.2;
     const hasFlutes =
-      fluteBot > fluteTop + 0.5 &&
-      fluteLX - fluteW * 0.5 >= fluteMinLeft &&
-      fluteRX + fluteW * 0.5 <= fluteMaxRight &&
-      fluteLX + fluteW * 0.5 < cx - bellLipHalf - 0.35 &&
-      fluteRX - fluteW * 0.5 > cx + bellLipHalf + 0.35;
-    const clapperTop = hasBell ? bellTopY + bellH * 0.24 : springY;
-    const clapperBot = Math.min(y1 - halfS - fluteW * 0.5, bellBotY + Math.max(0.4, innerH * 0.08));
-    const hasClapper = hasBell && clapperBot > clapperTop + 0.5;
+      fluteBotOff > fluteTopOff + 0.5 &&
+      fluteOffX - fluteW * 0.5 >= fluteMinOffX &&
+      fluteOffX + fluteW * 0.5 < innerW * 0.5 - bellLipHalf - 0.35;
+
+    // 4b. Cast bell-gold inner medallion & twin acoustic cheek plaques (single fill() pass, 5-method stub safe).
+    const gTopOff = bellTopOff + bellH * 0.14;
+    const gWaistOff = bellTopOff + bellH * 0.62;
+    const gBotOff = bellBotOff - Math.max(0.28, halfS + 0.16);
+    const gCrownHalf = bellCrownHalf * 0.74;
+    const gWaistHalf = bellCrownHalf * 0.94;
+    const outerAtGBot =
+      bellH > 0
+        ? gBotOff > bellWaistOff
+          ? bellCrownHalf * 1.18 +
+            (bellLipHalf - bellCrownHalf * 1.18) * ((gBotOff - bellWaistOff) / (bellH * 0.36))
+          : bellCrownHalf * (1 + 0.18 * ((gBotOff - bellTopOff) / (bellH * 0.64)))
+        : 0;
+    const gLipHalf = Math.min(bellLipHalf * 0.84, outerAtGBot * 0.9);
+    const hasGoldBell =
+      hasBell &&
+      gBotOff > gTopOff + 0.6 &&
+      gBotOff > gWaistOff + 0.2 &&
+      gCrownHalf >= 0.2 &&
+      gLipHalf >= 0.35;
+
+    const plaqueGap = Math.max(0.28, innerW * 0.018);
+    const plaqueOuterOff = fluteOffX + fluteW * 0.5 + plaqueGap;
+    const plaqueInnerOff = innerW * 0.5 - bellLipHalf - plaqueGap;
+    const plaqueVPad = Math.max(0.22, innerH * 0.025);
+    const plaqueTopOff = fluteTopOff + plaqueVPad;
+    const plaqueBotOff = fluteBotOff - plaqueVPad;
+    const hasCheekPlaques =
+      hasFlutes &&
+      plaqueInnerOff - plaqueOuterOff >= 0.6 &&
+      plaqueBotOff - plaqueTopOff >= 0.6;
+
+    if (hasGoldBell || hasCheekPlaques) {
+      ctx.fillStyle = BELL_GALLERY_ARCHITECTURE_PIGMENTS.belfryGoldCrest;
+      ctx.beginPath();
+      if (hasGoldBell) {
+        const gTopY = y0 + gTopOff;
+        const gWaistY = y0 + gWaistOff;
+        const gBotY = y0 + gBotOff;
+        ctx.moveTo(cx - gCrownHalf, gTopY);
+        ctx.lineTo(cx + gCrownHalf, gTopY);
+        ctx.lineTo(cx + gWaistHalf, gWaistY);
+        ctx.lineTo(cx + gLipHalf, gBotY);
+        ctx.lineTo(cx - gLipHalf, gBotY);
+        ctx.lineTo(cx - gWaistHalf, gWaistY);
+        closeSubpathOrLineTo(ctx, cx - gCrownHalf, gTopY);
+      }
+      if (hasCheekPlaques) {
+        const pL0 = x0 + plaqueOuterOff;
+        const pL1 = x0 + plaqueInnerOff;
+        const pR0 = x1 - plaqueInnerOff;
+        const pR1 = x1 - plaqueOuterOff;
+        const pT = y0 + plaqueTopOff;
+        const pB = y0 + plaqueBotOff;
+        ctx.moveTo(pL0, pT);
+        ctx.lineTo(pL1, pT);
+        ctx.lineTo(pL1, pB);
+        ctx.lineTo(pL0, pB);
+        closeSubpathOrLineTo(ctx, pL0, pT);
+        ctx.moveTo(pR0, pT);
+        ctx.lineTo(pR1, pT);
+        ctx.lineTo(pR1, pB);
+        ctx.lineTo(pR0, pB);
+        closeSubpathOrLineTo(ctx, pR0, pT);
+      }
+      ctx.fill();
+    }
+
+    const clapperTopOff = hasBell ? bellTopOff + bellH * 0.24 : archR;
+    const clapperBotOff = Math.min(innerH - halfS - fluteW * 0.5, bellBotOff + Math.max(0.4, innerH * 0.08));
+    const clapperTop = y0 + clapperTopOff;
+    const clapperBot = y0 + clapperBotOff;
+    const hasClapper = hasBell && clapperBotOff > clapperTopOff + 0.5;
 
     if (hasFlutes || hasClapper) {
       ctx.strokeStyle = withAlpha(p.accentMid, 0.44);

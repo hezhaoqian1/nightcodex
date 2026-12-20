@@ -258,8 +258,7 @@ function isFocusableLike(value: unknown): value is FocusableLike {
 const SHRINE_NUM_RE =
   /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:\/\d+|(?:\.\d+)?(?:%|(?:[–~-]\d+(?:\.\d+)?)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))))/g;
 
-function populateShrineEffectText(targetEl: HTMLElement, text: unknown): void {
-  const safeText = typeof text === 'string' ? text : '';
+function appendShrineHighlightedText(targetEl: HTMLElement, safeText: string): void {
   SHRINE_NUM_RE.lastIndex = 0;
   let lastIdx = 0;
   let matched = false;
@@ -279,6 +278,30 @@ function populateShrineEffectText(targetEl: HTMLElement, text: unknown): void {
   if (lastIdx < safeText.length) {
     targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx)));
   }
+}
+
+function populateShrineEffectText(targetEl: HTMLElement, text: unknown): void {
+  const safeText = typeof text === 'string' ? text : '';
+  // R69-B9H (07-shrine scanability): Visually soften trailing parenthetical mechanical notes
+  // (e.g. clamp ranges >=10 chars) into `.nc-shrine-effect-note` via O(N) string scan (0 ReDoS)
+  // while keeping exact verbatim textContent and preserving `.nc-shrine-num` inside both segments.
+  if (safeText.endsWith('）')) {
+    const openIdx = safeText.lastIndexOf('（');
+    if (
+      openIdx > 0 &&
+      safeText.length - openIdx >= 10 &&
+      safeText.indexOf('）', openIdx) === safeText.length - 1
+    ) {
+      const leadText = safeText.slice(0, openIdx);
+      const noteText = safeText.slice(openIdx);
+      appendShrineHighlightedText(targetEl, leadText);
+      const noteSpan = createEl('span', 'nc-shrine-effect-note');
+      appendShrineHighlightedText(noteSpan, noteText);
+      targetEl.appendChild(noteSpan);
+      return;
+    }
+  }
+  appendShrineHighlightedText(targetEl, safeText);
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(

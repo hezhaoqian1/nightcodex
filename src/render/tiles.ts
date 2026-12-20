@@ -204,6 +204,10 @@ const SCRATCH_SURROUNDING_INLAY: MutableSurroundingRoomInlay = {
 };
 
 interface ResolvedPatrolLantern {
+  gx: number;
+  gy: number;
+  lightX: number;
+  lightY: number;
   lightRadius: number;
   phaseIndex: number;
   renderX: number;
@@ -244,6 +248,8 @@ const MAX_STELE_BRAZIER_POOL = 64;
 const SCRATCH_STELE_BRAZIER_POOL: ResolvedSteleBrazier[] = [];
 const SCRATCH_RENDER_STELE_BRAZIERS: ResolvedSteleBrazier[] = [];
 const SCRATCH_LIT_BRAZIER_LIGHTS: ResolvedSteleBrazier[] = [];
+/** Reusable flat `[gx, gy]` scratch for hoisted visible walkable non-burning (`unlit`/`spent`) 2F stele braziers consumed by Pass 2a-mist (cleared at entry, in finally, and in releaseTileFloorCache). */
+const SCRATCH_MIST_NONLIT_BRAZIER_COORDS: number[] = [];
 
 interface ResolvedCourtyardHearth {
   x: number;
@@ -583,6 +589,17 @@ const COURTYARD_MOTE_PLAYER_HALO_PEAK_ALPHA = 0.088;
  * while crisp inner ember cores peak at 0.048 * 3.2 = 0.1536.
  */
 const COURTYARD_MOTE_AMBIENT_HALO_PEAK_ALPHA = 0.048;
+/**
+ * Calibrated for 1F kindled stone hearths where Pass 2a-courtyard bronze fillet (`#381900` @ 0.96)
+ * stacks beneath Pass 2c rising amber motes (`#E2A44F`), keeping stacked luminance <= 0.0263
+ * (<= 0.032) and all 19 foreground tokens >= 4.5:1 across Normal + Machado P/D/T ([WORLD-AUD-55.3]).
+ */
+const COURTYARD_MOTE_KINDLED_HEARTH_HALO_PEAK_ALPHA = 0.078;
+/**
+ * Calibrated for 1F resting-ember stone hearths over bare 1F floorWash (`#192238`) so rising
+ * ember motes stay gentler than kindled hearths while clearing L <= 0.022 & >= 4.5:1 P/D/T.
+ */
+const COURTYARD_MOTE_EMBERS_HEARTH_HALO_PEAK_ALPHA = 0.048;
 /** Crisp micro-ember inner core scale (peak 0.368 focal, 0.2816 player, 0.1536 ambient). */
 const COURTYARD_MOTE_CORE_ALPHA_SCALE = 3.2;
 const PHASE_SEED_COURTYARD_MOTE_STR = 'courtyard_mote:f1:';
@@ -7664,6 +7681,7 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_PATROL_LANTERN_SEEN_COORDS.length = 0;
   SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
   SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
+  SCRATCH_MIST_NONLIT_BRAZIER_COORDS.length = 0;
   SCRATCH_STELE_BRAZIER_POOL.length = 0;
   SCRATCH_RENDER_COURTYARD_HEARTHS.length = 0;
   SCRATCH_ACTIVE_HEARTH_LIGHTS.length = 0;
@@ -13935,14 +13953,22 @@ function collectVisiblePatrolLanterns(
       const cullMargin = tileSize * (clampedRadius * 0.72 + 1);
       const tx = originX + normX * tileSize;
       const ty = originY + normY * tileSize;
+      const rightEdge = tx + tileSize + cullMargin;
+      const leftEdge = tx - cullMargin;
+      const bottomEdge = ty + tileSize + cullMargin;
+      const topEdge = ty - cullMargin;
       if (
         !Number.isFinite(tx) ||
         !Number.isFinite(ty) ||
         !Number.isFinite(cullMargin) ||
-        tx + tileSize + cullMargin <= 0 ||
-        tx - cullMargin >= viewportWidth ||
-        ty + tileSize + cullMargin <= 0 ||
-        ty - cullMargin >= viewportHeight
+        !Number.isFinite(rightEdge) ||
+        !Number.isFinite(leftEdge) ||
+        !Number.isFinite(bottomEdge) ||
+        !Number.isFinite(topEdge) ||
+        rightEdge <= 0 ||
+        leftEdge >= viewportWidth ||
+        bottomEdge <= 0 ||
+        topEdge >= viewportHeight
       ) {
         continue;
       }
@@ -14081,12 +14107,16 @@ function collectVisiblePatrolLanterns(
             ? baseY + (gy + PATROL_LANTERN_MARKER_OFFSET_Y - baseY) * hoverWeight
             : baseY;
       const renderScale = 1 + (PATROL_LANTERN_MARKER_SCALE - 1) * hoverWeight;
+      const lightX = hoverWeight > 0 ? renderX - 0.5 : normX;
+      const lightY = hoverWeight > 0 ? renderY - 0.5 : normY;
 
       let duplicateSlot: ResolvedPatrolLantern | undefined;
       for (let k = 0; k < SCRATCH_VISIBLE_PATROL_LANTERNS.length; k += 1) {
         const existing = SCRATCH_VISIBLE_PATROL_LANTERNS[k];
         if (
           existing !== undefined &&
+          existing.gx === gx &&
+          existing.gy === gy &&
           existing.renderX === renderX &&
           existing.renderY === renderY
         ) {
@@ -14112,6 +14142,10 @@ function collectVisiblePatrolLanterns(
       let slot = SCRATCH_PATROL_LANTERN_POOL[slotIdx];
       if (slot === undefined) {
         slot = {
+          gx: 0,
+          gy: 0,
+          lightX: 0,
+          lightY: 0,
           lightRadius: 3,
           phaseIndex: 0,
           renderX: 0,
@@ -14120,6 +14154,10 @@ function collectVisiblePatrolLanterns(
         };
         SCRATCH_PATROL_LANTERN_POOL.push(slot);
       }
+      slot.gx = gx;
+      slot.gy = gy;
+      slot.lightX = lightX;
+      slot.lightY = lightY;
       slot.lightRadius = clampedRadius;
       slot.phaseIndex = i;
       slot.renderX = renderX;
@@ -14436,6 +14474,22 @@ function findSteleBrazierByCoord(
   return undefined;
 }
 
+function removeMistNonLitBrazierCoord(gx: number, gy: number): void {
+  let write = 0;
+  for (let r = 0; r + 1 < SCRATCH_MIST_NONLIT_BRAZIER_COORDS.length; r += 2) {
+    const ex = SCRATCH_MIST_NONLIT_BRAZIER_COORDS[r];
+    const ey = SCRATCH_MIST_NONLIT_BRAZIER_COORDS[r + 1];
+    if (ex !== undefined && ey !== undefined && (ex !== gx || ey !== gy)) {
+      if (write !== r) {
+        SCRATCH_MIST_NONLIT_BRAZIER_COORDS[write] = ex;
+        SCRATCH_MIST_NONLIT_BRAZIER_COORDS[write + 1] = ey;
+      }
+      write += 2;
+    }
+  }
+  SCRATCH_MIST_NONLIT_BRAZIER_COORDS.length = write;
+}
+
 function collectRenderSteleBraziers(
   rawBraziers: readonly SteleBrazierRenderItem[] | undefined,
   gridCells: readonly (DungeonRenderCell | undefined)[] | null,
@@ -14456,6 +14510,7 @@ function collectRenderSteleBraziers(
 ): void {
   SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
   SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
+  SCRATCH_MIST_NONLIT_BRAZIER_COORDS.length = 0;
   const rawBraziersLen = readSafeBoundedArrayLength(rawBraziers, MAX_STELE_BRAZIER_POOL);
   const allCellsLen =
     preSnappedAllCellsLen !== undefined ? preSnappedAllCellsLen : readSafeCellListLength(allCells);
@@ -14524,6 +14579,7 @@ function collectRenderSteleBraziers(
       // Last-wins tombstone on hostile/invalid duplicate at same integer (gx, gy).
       removeSteleBrazierByCoord(SCRATCH_RENDER_STELE_BRAZIERS, gx, gy);
       removeSteleBrazierByCoord(SCRATCH_LIT_BRAZIER_LIGHTS, gx, gy);
+      removeMistNonLitBrazierCoord(gx, gy);
       continue;
     }
 
@@ -14534,6 +14590,7 @@ function collectRenderSteleBraziers(
     if (!Number.isFinite(bcx) || !Number.isFinite(bcy)) {
       removeSteleBrazierByCoord(SCRATCH_RENDER_STELE_BRAZIERS, gx, gy);
       removeSteleBrazierByCoord(SCRATCH_LIT_BRAZIER_LIGHTS, gx, gy);
+      removeMistNonLitBrazierCoord(gx, gy);
       continue;
     }
 
@@ -14562,10 +14619,25 @@ function collectRenderSteleBraziers(
       tx - lightCullMargin < viewportWidth &&
       ty + tileSize + lightCullMargin > 0 &&
       ty - lightCullMargin < viewportHeight;
+    const mistReachX = tileSize * 0.8;
+    const mistReachY = tileSize * 0.6;
+    const inMistRange =
+      effectiveState !== 'lit' &&
+      Number.isFinite(mistReachX) &&
+      Number.isFinite(mistReachY) &&
+      Number.isFinite(bcx + mistReachX) &&
+      Number.isFinite(bcx - mistReachX) &&
+      Number.isFinite(bcy + mistReachY) &&
+      Number.isFinite(bcy - mistReachY) &&
+      bcx + mistReachX > 0 &&
+      bcx - mistReachX < viewportWidth &&
+      bcy + mistReachY > 0 &&
+      bcy - mistReachY < viewportHeight;
 
-    if (!onScreenBeacon && !inLightRange) {
+    if (!onScreenBeacon && !inLightRange && !inMistRange) {
       removeSteleBrazierByCoord(SCRATCH_RENDER_STELE_BRAZIERS, gx, gy);
       removeSteleBrazierByCoord(SCRATCH_LIT_BRAZIER_LIGHTS, gx, gy);
+      removeMistNonLitBrazierCoord(gx, gy);
       continue;
     }
 
@@ -14633,11 +14705,19 @@ function collectRenderSteleBraziers(
     if (!cellWalkable || cellFog === null) {
       removeSteleBrazierByCoord(SCRATCH_RENDER_STELE_BRAZIERS, gx, gy);
       removeSteleBrazierByCoord(SCRATCH_LIT_BRAZIER_LIGHTS, gx, gy);
+      removeMistNonLitBrazierCoord(gx, gy);
       continue;
     }
 
     const needsBeacon = onScreenBeacon;
     const needsLight = inLightRange && cellFog === 'visible';
+    const needsMist = inMistRange && cellFog === 'visible';
+    if (needsMist) {
+      removeMistNonLitBrazierCoord(gx, gy);
+      SCRATCH_MIST_NONLIT_BRAZIER_COORDS.push(gx, gy);
+    } else {
+      removeMistNonLitBrazierCoord(gx, gy);
+    }
     if (!needsBeacon && !needsLight) {
       removeSteleBrazierByCoord(SCRATCH_RENDER_STELE_BRAZIERS, gx, gy);
       removeSteleBrazierByCoord(SCRATCH_LIT_BRAZIER_LIGHTS, gx, gy);
@@ -16783,7 +16863,23 @@ function isTileDispelledByLitBrazier(
   gy: number,
   steleBraziers: readonly SteleBrazierRenderItem[] | undefined,
   steleBraziersLen?: number,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): boolean {
+  if (preCollectedLitBraziers !== null) {
+    for (let i = 0; i < preCollectedLitBraziers.length; i += 1) {
+      const lit = preCollectedLitBraziers[i];
+      if (
+        lit !== undefined &&
+        lit.state === 'lit' &&
+        lit.fog === 'visible' &&
+        lit.x === gx &&
+        lit.y === gy
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
   const len =
     steleBraziersLen !== undefined
       ? Number.isInteger(steleBraziersLen) &&
@@ -17102,6 +17198,7 @@ function compactReachableSteleMistOffscreenStash(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): number {
   const offscreenStride = 8;
   const stashLen = SCRATCH_STELE_MIST_WISPS.length;
@@ -17189,7 +17286,15 @@ function compactReachableSteleMistOffscreenStash(
       ) {
         continue;
       }
-      if (isTileDispelledByLitBrazier(Math.round(cellX), Math.round(cellY), steleBraziers, steleBraziersLen)) {
+      if (
+        isTileDispelledByLitBrazier(
+          Math.round(cellX),
+          Math.round(cellY),
+          steleBraziers,
+          steleBraziersLen,
+          preCollectedLitBraziers,
+        )
+      ) {
         continue;
       }
       const vRx = rx > 0 ? rx : 0;
@@ -17286,6 +17391,7 @@ function tryStashSteleMistOffscreenCandidate(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): number {
   let confirmed = confirmedReachableOffscreen;
   if (confirmed >= MAX_STELE_MIST_EMITTERS) {
@@ -17311,6 +17417,7 @@ function tryStashSteleMistOffscreenCandidate(
       preSnappedNonGridStates,
       preSnappedLookupIndex,
       preSnappedLookupMeta,
+      preCollectedLitBraziers,
     );
   }
   if (
@@ -17347,6 +17454,7 @@ function tryCollectSteleMistApronCoord(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
   preSnappedLookupMeta: ReadonlyArray<number> | null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): number {
   if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
     return confirmedReachableOffscreen;
@@ -17356,7 +17464,7 @@ function tryCollectSteleMistApronCoord(
   if (!requireFocalMarker && (((gx + gy * 2) % 5) + 5) % 5 !== 0) {
     return confirmedReachableOffscreen;
   }
-  if (isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen)) {
+  if (isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen, preCollectedLitBraziers)) {
     return confirmedReachableOffscreen;
   }
   const rx = originX + cellX * tileSize;
@@ -17431,6 +17539,7 @@ function tryCollectSteleMistApronCoord(
     preSnappedNonGridStates,
     preSnappedLookupIndex,
     preSnappedLookupMeta,
+    preCollectedLitBraziers,
   );
 }
 
@@ -17458,6 +17567,7 @@ function tryCollectSteleMistApronCell(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): number {
   const hasPreSnappedGrid =
     preSnappedGridStates !== null &&
@@ -17562,6 +17672,7 @@ function tryCollectSteleMistApronCell(
     preSnappedNonGridStates,
     preSnappedLookupIndex,
     preSnappedLookupMeta,
+    preCollectedLitBraziers,
   );
 }
 
@@ -17606,6 +17717,7 @@ function scanSteleMistApronCells(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): number {
   let confirmed = confirmedReachableOffscreen;
   let cellLookupScanFailed = false;
@@ -17681,6 +17793,7 @@ function scanSteleMistApronCells(
               preSnappedNonGridStates,
               preSnappedLookupIndex,
               preSnappedLookupMeta,
+              preCollectedLitBraziers,
             );
             continue;
           }
@@ -17708,6 +17821,7 @@ function scanSteleMistApronCells(
             preSnappedNonGridStates,
             preSnappedLookupIndex,
             preSnappedLookupMeta,
+            preCollectedLitBraziers,
           );
         }
       }
@@ -17747,6 +17861,7 @@ function scanSteleMistApronCells(
               preSnappedNonGridStates,
               preSnappedLookupIndex,
               preSnappedLookupMeta,
+              preCollectedLitBraziers,
             );
           }
         } catch {
@@ -17799,6 +17914,7 @@ function scanSteleMistApronCells(
             preSnappedNonGridStates,
             preSnappedLookupIndex,
             preSnappedLookupMeta,
+            preCollectedLitBraziers,
           );
         }
       } finally {
@@ -17838,6 +17954,7 @@ function scanSteleMistApronCells(
               preSnappedNonGridStates,
               preSnappedLookupIndex,
               preSnappedLookupMeta,
+              preCollectedLitBraziers,
             );
           }
         } finally {
@@ -17878,6 +17995,7 @@ function tryEmitSteleMistMatchedCell(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): number {
   const rx = originX + cellX * tileSize;
   const ry = originY + cellY * tileSize;
@@ -17936,6 +18054,7 @@ function tryEmitSteleMistMatchedCell(
     preSnappedNonGridStates,
     preSnappedLookupIndex,
     preSnappedLookupMeta,
+    preCollectedLitBraziers,
   );
 }
 
@@ -17975,6 +18094,7 @@ function tryCollectSteleMistCoordCell(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): number {
   const hasPreSnappedGrid =
     useGridLookup &&
@@ -18036,6 +18156,7 @@ function tryCollectSteleMistCoordCell(
         preSnappedNonGridStates,
         preSnappedLookupIndex,
         preSnappedLookupMeta,
+        preCollectedLitBraziers,
       );
     }
     if (hasPreSnappedGrid) {
@@ -18098,6 +18219,7 @@ function tryCollectSteleMistCoordCell(
         preSnappedNonGridStates,
         preSnappedLookupIndex,
         preSnappedLookupMeta,
+        preCollectedLitBraziers,
       );
     }
     if (useCellLookup && safeLookupMap !== null) {
@@ -18178,6 +18300,7 @@ function tryCollectSteleMistCoordCell(
           preSnappedNonGridStates,
           preSnappedLookupIndex,
           preSnappedLookupMeta,
+          preCollectedLitBraziers,
         );
       }
     }
@@ -18672,15 +18795,22 @@ function drawSteleCloisterJadeVeilOverlayInternal(
     return;
   }
 
-  const vpW =
-    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
-      ? viewportWidth
-      : 0;
-  const vpH =
-    typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
-      ? viewportHeight
-      : 0;
-  const hasViewportBounds = vpW > 0 && vpH > 0;
+  if (
+    viewportWidth !== undefined &&
+    (typeof viewportWidth !== 'number' || !Number.isFinite(viewportWidth) || viewportWidth <= 0)
+  ) {
+    return;
+  }
+  if (
+    viewportHeight !== undefined &&
+    (typeof viewportHeight !== 'number' || !Number.isFinite(viewportHeight) || viewportHeight <= 0)
+  ) {
+    return;
+  }
+  const hasVpW = viewportWidth !== undefined;
+  const hasVpH = viewportHeight !== undefined;
+  const vpW = hasVpW ? viewportWidth : 0;
+  const vpH = hasVpH ? viewportHeight : 0;
   const hasPreSnappedGrid =
     preSnappedGridStates !== null &&
     Number.isSafeInteger(gridWidth) &&
@@ -18895,7 +19025,7 @@ function drawSteleCloisterJadeVeilOverlayInternal(
       }
       const rxEnd = rx + tileSize;
       const ryEnd = ry + tileSize;
-      if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+      if ((hasVpW && (rxEnd <= 0 || rx >= vpW)) || (hasVpH && (ryEnd <= 0 || ry >= vpH))) {
         continue;
       }
 
@@ -19098,6 +19228,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
+  preCollectedNonLitBrazierCoords: ReadonlyArray<number> | null = null,
 ): void {
   if (
     !hasBasicCanvasCtx(ctx) ||
@@ -19137,7 +19269,14 @@ function drawSteleCloisterMistDriftOverlayInternal(
   ) {
     return;
   }
-  const steleBraziersLen = readSafeBoundedArrayLength(steleBraziers, MAX_STELE_BRAZIER_POOL);
+  const usePreCollectedBraziers =
+    fromViewport &&
+    preCollectedLitBraziers !== null &&
+    preCollectedNonLitBrazierCoords !== null;
+  const activeLitBraziers = usePreCollectedBraziers ? preCollectedLitBraziers : null;
+  const steleBraziersLen = usePreCollectedBraziers
+    ? 0
+    : readSafeBoundedArrayLength(steleBraziers, MAX_STELE_BRAZIER_POOL);
 
   const maxDriftX = tileSize * 0.42;
   const maxDriftY = tileSize * 0.08;
@@ -19297,7 +19436,58 @@ function drawSteleCloisterMistDriftOverlayInternal(
     //    matching collectRenderSteleBraziers 1:1, then emits surviving coords in original forward order ([WORLD-AUD-47.4], [WORLD-AUD-48.3]).
     //    Strictly on-screen tiles fill SCRATCH_STELE_MIST_EMITTERS directly; off-screen apron spill-in candidates
     //    are stashed in SCRATCH_STELE_MIST_WISPS so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4], [WORLD-AUD-27.1]).
-    if (steleBraziers !== undefined && steleBraziers !== null && steleBraziersLen > 0) {
+    if (usePreCollectedBraziers) {
+      for (
+        let k = 0;
+        k + 1 < preCollectedNonLitBrazierCoords.length &&
+        SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+        k += 2
+      ) {
+        const bgx = preCollectedNonLitBrazierCoords[k];
+        const bgy = preCollectedNonLitBrazierCoords[k + 1];
+        if (bgx === undefined || bgy === undefined) {
+          continue;
+        }
+        confirmedReachableOffscreen = tryCollectSteleMistCoordCell(
+          bgx,
+          bgy,
+          STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+          STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+          effectiveCells,
+          effectiveLen,
+          originX,
+          originY,
+          tileSize,
+          hasViewportBounds,
+          vpW,
+          vpH,
+          reachX,
+          cullReachY,
+          reachY,
+          undefined,
+          0,
+          maxOffscreenStashLen,
+          confirmedReachableOffscreen,
+          useFullGridApron,
+          useGridLookup,
+          gridCells,
+          gridWidth,
+          gridHeight,
+          useCellLookup,
+          safeCellLookup,
+          safeLookupMap,
+          useAllCells,
+          allCells,
+          allCellsLen,
+          effectiveDedupXY,
+          preSnappedGridStates,
+          preSnappedNonGridStates,
+          preSnappedLookupIndex,
+          preSnappedLookupMeta,
+          activeLitBraziers,
+        );
+      }
+    } else if (steleBraziers !== undefined && steleBraziers !== null && steleBraziersLen > 0) {
       SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
       SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
       for (let i = steleBraziersLen - 1; i >= 0; i -= 1) {
@@ -19466,7 +19656,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
       }
       const gx = Math.round(cellX);
       const gy = Math.round(cellY);
-      if (isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen)) {
+      if (isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen, activeLitBraziers)) {
         continue;
       }
       const rx = originX + cellX * tileSize;
@@ -19583,6 +19773,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
           preSnappedNonGridStates,
           preSnappedLookupIndex,
           preSnappedLookupMeta,
+          activeLitBraziers,
         );
       }
     }
@@ -19633,6 +19824,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
         preSnappedNonGridStates,
         preSnappedLookupIndex,
         preSnappedLookupMeta,
+        activeLitBraziers,
       );
     }
 
@@ -19646,7 +19838,13 @@ function drawSteleCloisterMistDriftOverlayInternal(
     ) {
       const pgx = Math.round(playerX);
       const pgy = Math.round(playerY);
-      let alreadyIncluded = isTileDispelledByLitBrazier(pgx, pgy, steleBraziers, steleBraziersLen);
+      let alreadyIncluded = isTileDispelledByLitBrazier(
+        pgx,
+        pgy,
+        steleBraziers,
+        steleBraziersLen,
+        activeLitBraziers,
+      );
       for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
         if (
           SCRATCH_STELE_MIST_EMITTERS[k + 5] === pgx &&
@@ -19701,6 +19899,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
           preSnappedNonGridStates,
           preSnappedLookupIndex,
           preSnappedLookupMeta,
+          activeLitBraziers,
         );
       }
     }
@@ -19758,7 +19957,9 @@ function drawSteleCloisterMistDriftOverlayInternal(
         if ((((gx + gy * 2) % 5) + 5) % 5 !== 0) {
           continue;
         }
-        if (isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen)) {
+        if (
+          isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen, activeLitBraziers)
+        ) {
           continue;
         }
         const rx = originX + cellX * tileSize;
@@ -19863,6 +20064,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
                 preSnappedNonGridStates,
                 preSnappedLookupIndex,
                 preSnappedLookupMeta,
+                activeLitBraziers,
               );
             }
           }
@@ -20013,6 +20215,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
           preSnappedNonGridStates,
           preSnappedLookupIndex,
           preSnappedLookupMeta,
+          activeLitBraziers,
         );
       }
     }
@@ -20044,6 +20247,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
         preSnappedNonGridStates,
         preSnappedLookupIndex,
         preSnappedLookupMeta,
+        activeLitBraziers,
       );
       const stashLen = SCRATCH_STELE_MIST_WISPS.length;
       for (
@@ -20235,7 +20439,15 @@ function drawSteleCloisterMistDriftOverlayInternal(
             continue;
           }
         }
-        if (isTileDispelledByLitBrazier(Math.round(cellX), Math.round(cellY), steleBraziers, steleBraziersLen)) {
+        if (
+          isTileDispelledByLitBrazier(
+            Math.round(cellX),
+            Math.round(cellY),
+            steleBraziers,
+            steleBraziersLen,
+            activeLitBraziers,
+          )
+        ) {
           continue;
         }
         const rx = originX + cellX * tileSize;
@@ -20559,10 +20771,8 @@ function collectSealCourtVisiblePatrolLanterns(
           !Number.isFinite(leftEdge) ||
           !Number.isFinite(bottomEdge) ||
           !Number.isFinite(topEdge) ||
-          rightEdge <= 0 ||
-          leftEdge >= vpW ||
-          bottomEdge <= 0 ||
-          topEdge >= vpH
+          (vpW > 0 && (rightEdge <= 0 || leftEdge >= vpW)) ||
+          (vpH > 0 && (bottomEdge <= 0 || topEdge >= vpH))
         ) {
           continue;
         }
@@ -21279,10 +21489,8 @@ function collectSealCourtPatrolNeighbors(
         Number.isFinite(cy - tileSize) &&
         Number.isFinite(cy + tileSize) &&
         (!hasViewportBounds ||
-          (cx + reachX > 0 &&
-            cx - reachX < vpW &&
-            cy + reachY > 0 &&
-            cy - reachY < vpH));
+          ((vpW <= 0 || (cx + reachX > 0 && cx - reachX < vpW)) &&
+            (vpH <= 0 || (cy + reachY > 0 && cy - reachY < vpH))));
       if (!inBounds || hasSealCourtEmitterCoord(ngxCur, ngyCur)) {
         continue;
       }
@@ -21424,10 +21632,8 @@ function collectSealCourtLandmarkEmitters(
     }
     if (
       hasViewportBounds &&
-      (cx + reachX <= 0 ||
-        cx - reachX >= vpW ||
-        cy + reachY <= 0 ||
-        cy - reachY >= vpH)
+      ((vpW > 0 && (cx + reachX <= 0 || cx - reachX >= vpW)) ||
+        (vpH > 0 && (cy + reachY <= 0 || cy - reachY >= vpH)))
     ) {
       continue;
     }
@@ -21559,10 +21765,8 @@ function collectSealCourtPlayerEmitter(
         Number.isFinite(pcy - tileSize) &&
         Number.isFinite(pcy + tileSize) &&
         (!hasViewportBounds ||
-          (pcx + reachX > 0 &&
-            pcx - reachX < vpW &&
-            pcy + reachY > 0 &&
-            pcy - reachY < vpH));
+          ((vpW <= 0 || (pcx + reachX > 0 && pcx - reachX < vpW)) &&
+            (vpH <= 0 || (pcy + reachY > 0 && pcy - reachY < vpH))));
       if (onScreen) {
         const seedFrac =
           (hashGridSeed(
@@ -21712,10 +21916,8 @@ function collectSealCourtPlinthEmitters(
     }
     if (
       hasViewportBounds &&
-      (cx + reachX <= 0 ||
-        cx - reachX >= vpW ||
-        cy + reachY <= 0 ||
-        cy - reachY >= vpH)
+      ((vpW > 0 && (cx + reachX <= 0 || cx - reachX >= vpW)) ||
+        (vpH > 0 && (cy + reachY <= 0 || cy - reachY >= vpH)))
     ) {
       continue;
     }
@@ -21828,6 +22030,7 @@ function drawSealCourtAmbientOverlayInternal(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedPatrolLanterns: ReadonlyArray<ResolvedPatrolLantern> | null = null,
 ): void {
   if (
     !hasBasicCanvasCtx(ctx) ||
@@ -21903,16 +22106,22 @@ function drawSealCourtAmbientOverlayInternal(
     return;
   }
 
+  if (
+    viewportWidth !== undefined &&
+    (typeof viewportWidth !== 'number' || !Number.isFinite(viewportWidth) || viewportWidth <= 0)
+  ) {
+    return;
+  }
+  if (
+    viewportHeight !== undefined &&
+    (typeof viewportHeight !== 'number' || !Number.isFinite(viewportHeight) || viewportHeight <= 0)
+  ) {
+    return;
+  }
   const safeT = normalizeTime(t);
-  const vpW =
-    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
-      ? viewportWidth
-      : 0;
-  const vpH =
-    typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
-      ? viewportHeight
-      : 0;
-  const hasViewportBounds = vpW > 0 && vpH > 0;
+  const vpW = viewportWidth !== undefined ? viewportWidth : 0;
+  const vpH = viewportHeight !== undefined ? viewportHeight : 0;
+  const hasViewportBounds = vpW > 0 || vpH > 0;
   const maxFlatLen = MAX_SEAL_COURT_EMITTERS * SEAL_COURT_EMITTER_STRIDE;
   const patrolCapFlatLen = MAX_SEAL_COURT_PATROL_EMITTERS * SEAL_COURT_EMITTER_STRIDE;
   const hasValidPlayer =
@@ -21970,30 +22179,49 @@ function drawSealCourtAmbientOverlayInternal(
     //    off-buffer visible lanterns stay aligned with Pass 2c/Pass 3 during static-cache pan while
     //    hidden/behind-wall lanterns never leak Fog-of-War state ([WORLD-AUD-23.1], [WORLD-AUD-25.1]),
     //    and pre-collect all valid cardinal flanks in a single pass for Pass 1a / 1b / 4c ([R122-4]).
-    collectSealCourtVisiblePatrolLanterns(
-      effectiveCells,
-      effectiveLen,
-      patrolLanterns,
-      originX,
-      originY,
-      tileSize,
-      hasViewportBounds,
-      vpW,
-      vpH,
-      gridCells,
-      gridWidth,
-      gridHeight,
-      cellLookup,
-      allCells,
-      hoverPlayerGridX !== undefined ? hoverPlayerGridX : hasValidPlayer ? pgx : undefined,
-      hoverPlayerGridY !== undefined ? hoverPlayerGridY : hasValidPlayer ? pgy : undefined,
-      effectiveDedupXY,
-      preSnappedGridStates,
-      preSnappedNonGridStates,
-      preSnappedLookupIndex,
-      preSnappedLookupMeta,
-      trackExactVisible ? SCRATCH_COURTYARD_LANTERN_DEDUP_MAP : null,
-    );
+    //    When called from drawDungeonViewport with preCollectedPatrolLanterns, consume the hoisted
+    //    single-read snapshot directly with 0 re-reads of raw patrolLanterns ([WORLD-AUD-55.4]).
+    if (preCollectedPatrolLanterns !== null) {
+      for (let i = 0; i < preCollectedPatrolLanterns.length; i += 1) {
+        const lantern = preCollectedPatrolLanterns[i];
+        if (lantern === undefined) {
+          continue;
+        }
+        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(
+          lantern.gx,
+          lantern.gy,
+          lantern.lightRadius * 0.72,
+          lantern.lightX,
+          lantern.lightY,
+          0,
+        );
+      }
+    } else {
+      collectSealCourtVisiblePatrolLanterns(
+        effectiveCells,
+        effectiveLen,
+        patrolLanterns,
+        originX,
+        originY,
+        tileSize,
+        hasViewportBounds,
+        vpW,
+        vpH,
+        gridCells,
+        gridWidth,
+        gridHeight,
+        cellLookup,
+        allCells,
+        hoverPlayerGridX !== undefined ? hoverPlayerGridX : hasValidPlayer ? pgx : undefined,
+        hoverPlayerGridY !== undefined ? hoverPlayerGridY : hasValidPlayer ? pgy : undefined,
+        effectiveDedupXY,
+        preSnappedGridStates,
+        preSnappedNonGridStates,
+        preSnappedLookupIndex,
+        preSnappedLookupMeta,
+        trackExactVisible ? SCRATCH_COURTYARD_LANTERN_DEDUP_MAP : null,
+      );
+    }
     if (trackExactVisible) {
       SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
     }
@@ -22401,7 +22629,10 @@ function drawSealCourtAmbientOverlayInternal(
         ) {
           continue;
         }
-        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+        if (
+          hasViewportBounds &&
+          ((vpW > 0 && (rxEnd <= 0 || rx >= vpW)) || (vpH > 0 && (ryEnd <= 0 || ry >= vpH)))
+        ) {
           continue;
         }
         if (rxEnd <= envMinX || rx >= envMaxX || ryEnd <= envMinY || ry >= envMaxY) {
@@ -26043,8 +26274,8 @@ function drawCourtyardLanternMotesOverlayInternal(
           1000;
         const peakAlpha =
           hearth.state === 'kindled'
-            ? COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA
-            : COURTYARD_MOTE_PLAYER_HALO_PEAK_ALPHA;
+            ? COURTYARD_MOTE_KINDLED_HEARTH_HALO_PEAK_ALPHA
+            : COURTYARD_MOTE_EMBERS_HEARTH_HALO_PEAK_ALPHA;
         const targetBuf =
           SCRATCH_COURTYARD_MOTE_XY.length < preAmbientFlatLen
             ? SCRATCH_COURTYARD_MOTE_XY
@@ -29162,6 +29393,7 @@ function drawSealCourtCadenceOverlayInternal(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  preCollectedPatrolLanterns: ReadonlyArray<ResolvedPatrolLantern> | null = null,
 ): void {
   let hasRequiredCtx = false;
   try {
@@ -29194,7 +29426,10 @@ function drawSealCourtCadenceOverlayInternal(
     return;
   }
   const activeLanternLen = readSafeCellListLength(activeLanternCells);
-  const patrolLen = readSafeBoundedArrayLength(patrolLanterns, MAX_PATROL_LANTERN_POOL);
+  const patrolLen =
+    preCollectedPatrolLanterns !== null
+      ? 0
+      : readSafeBoundedArrayLength(patrolLanterns, MAX_PATROL_LANTERN_POOL);
 
   if (
     viewportWidth !== undefined &&
@@ -29623,7 +29858,21 @@ function drawSealCourtCadenceOverlayInternal(
 
     // 0c. Collect confirmed-visible walkable patrol lantern centers (+0% stack on beacons, 0 FoW leak)
     //     in exact reverse-tombstone parity with collectVisiblePatrolLanterns & collectSealCourtVisiblePatrolLanterns ([C208D-R1-1]).
-    if (patrolLanterns !== undefined && patrolLen > 0) {
+    //     When called from drawDungeonViewport with preCollectedPatrolLanterns, consume the hoisted
+    //     single-read snapshot directly with 0 re-reads of raw patrolLanterns ([WORLD-AUD-55.4]).
+    if (preCollectedPatrolLanterns !== null) {
+      for (let i = 0; i < preCollectedPatrolLanterns.length; i += 1) {
+        const lantern = preCollectedPatrolLanterns[i];
+        if (lantern === undefined) {
+          continue;
+        }
+        const lgx = lantern.gx;
+        const lgy = lantern.gy;
+        if (!isSealCadencePatrolCenter(lgx, lgy)) {
+          SCRATCH_SEAL_CADENCE_PATROL_CENTERS.push(lgx, lgy);
+        }
+      }
+    } else if (patrolLanterns !== undefined && patrolLen > 0) {
       SCRATCH_PATROL_LANTERN_SEEN_COORDS.length = 0;
       for (let i = patrolLen - 1; i >= 0; i -= 1) {
         let lx = Number.NaN;
@@ -34886,7 +35135,9 @@ export function drawDungeonViewport(
 
   // Dynamic Pass 2a-mist (stele cloister mist drift): 2F floor-hugging cold silver-jade mist ribbons
   // drawn strictly BEFORE Pass 2b animated room seals and Pass 2c Stele Mist-Brazier beacons so mist
-  // never sweeps over seals or warm brazier flames ([WORLD-AUD-16.1], [WORLD-AUD-27.1]).
+  // never sweeps over seals or warm brazier flames ([WORLD-AUD-16.1], [WORLD-AUD-27.1], [WORLD-AUD-54.1]).
+  // Consumes the hoisted single-read stele-brazier snapshot (SCRATCH_LIT_BRAZIER_LIGHTS &
+  // SCRATCH_MIST_NONLIT_BRAZIER_COORDS) with 0 re-reads of raw safeSteleBraziers.
   if (resolvedFloor === 2 && visibleWalkableCells.length > 0) {
     drawSteleCloisterMistDriftOverlayInternal(
       ctx,
@@ -34900,7 +35151,7 @@ export function drawDungeonViewport(
       hasValidPlayer ? playerY : undefined,
       width,
       height,
-      safeSteleBraziers,
+      undefined,
       activeGridCells,
       gridWidth,
       gridHeight,
@@ -34911,8 +35162,34 @@ export function drawDungeonViewport(
       activeNonGridStates,
       activeNonGridIndex,
       activeNonGridMeta,
+      SCRATCH_LIT_BRAZIER_LIGHTS,
+      SCRATCH_MIST_NONLIT_BRAZIER_COORDS,
     );
   }
+
+  // Hoist bounded 3F patrol-lantern collection once per frame (<= 64, pre-snapped state aware) so
+  // Pass 2a-seal-cadence, Pass 2a-seal, Pass 2c beacons, and Pass 3 light pools all share ONE
+  // single-read SCRATCH_VISIBLE_PATROL_LANTERNS snapshot with 0 extra getter reads ([WORLD-AUD-55.4]).
+  collectVisiblePatrolLanterns(
+    safePatrolLanterns,
+    activeGridCells,
+    gridWidth,
+    gridHeight,
+    cells,
+    originX,
+    originY,
+    tileSize,
+    width,
+    height,
+    activeCellLookup,
+    hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
+    hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
+    activeGridStates,
+    activeNonGridStates,
+    activeNonGridIndex,
+    activeNonGridMeta,
+    cellsLen,
+  );
 
   // Dynamic Pass 2a-seal-cadence (镇碑镶嵌与青铜律动): 3F 3x3 special-room framing aprons/rails
   // & warm-bronze seal-grid cadence plinths clipped strictly to visible walkable tiles, painted BEFORE
@@ -34931,7 +35208,7 @@ export function drawDungeonViewport(
       width,
       height,
       activeLanternCells,
-      safePatrolLanterns,
+      undefined,
       activeGridCells,
       gridWidth,
       gridHeight,
@@ -34942,6 +35219,7 @@ export function drawDungeonViewport(
       activeNonGridStates,
       activeNonGridIndex,
       activeNonGridMeta,
+      SCRATCH_VISIBLE_PATROL_LANTERNS,
     );
   }
 
@@ -34961,7 +35239,7 @@ export function drawDungeonViewport(
       showResolvedPlayerLight ? rawPlayerTileY : undefined,
       width,
       height,
-      safePatrolLanterns,
+      undefined,
       activeGridCells,
       gridWidth,
       gridHeight,
@@ -34974,6 +35252,7 @@ export function drawDungeonViewport(
       activeNonGridStates,
       activeNonGridIndex,
       activeNonGridMeta,
+      SCRATCH_VISIBLE_PATROL_LANTERNS,
     );
   }
 
@@ -35283,27 +35562,8 @@ export function drawDungeonViewport(
     }
   }
 
-  // Dynamic Pass 2c: 3F floating antique-bronze patrol lantern beacons clipped strictly to visible walkable tiles.
-  collectVisiblePatrolLanterns(
-    safePatrolLanterns,
-    activeGridCells,
-    gridWidth,
-    gridHeight,
-    cells,
-    originX,
-    originY,
-    tileSize,
-    width,
-    height,
-    activeCellLookup,
-    hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
-    hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
-    activeGridStates,
-    activeNonGridStates,
-    activeNonGridIndex,
-    activeNonGridMeta,
-    cellsLen,
-  );
+  // Dynamic Pass 2c: 3F floating antique-bronze patrol lantern beacons clipped strictly to visible walkable tiles
+  // (using the single-read SCRATCH_VISIBLE_PATROL_LANTERNS snapshot hoisted above Pass 2a-seal-cadence).
   if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 && visibleWalkableCells.length > 0) {
     // Beacon visual radius (bob + outer aura + bronze frame + compact bail ring) stays strictly
     // < 0.6 * tileSize across tileSize >= 10px; compute tight screen union bbox of on-screen
@@ -35669,6 +35929,7 @@ export function drawDungeonViewport(
     SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
     SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
     SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
+    SCRATCH_MIST_NONLIT_BRAZIER_COORDS.length = 0;
     SCRATCH_RENDER_COURTYARD_HEARTHS.length = 0;
     SCRATCH_ACTIVE_HEARTH_LIGHTS.length = 0;
     SCRATCH_BEACON_CLIP_CELLS.length = 0;

@@ -134,37 +134,49 @@ export function resolveBossHudLayout(viewportWidth: number = VIEWPORT.width): Bo
 function hasCanvasDrawCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx == null || typeof ctx !== 'object') return false;
   const c = ctx as Record<string, unknown>;
-  return (
-    typeof c['save'] === 'function' &&
-    typeof c['restore'] === 'function' &&
-    typeof c['beginPath'] === 'function' &&
-    typeof c['moveTo'] === 'function' &&
-    typeof c['lineTo'] === 'function' &&
-    typeof c['closePath'] === 'function' &&
-    typeof c['fill'] === 'function' &&
-    typeof c['stroke'] === 'function' &&
-    typeof c['fillRect'] === 'function' &&
-    typeof c['strokeRect'] === 'function'
-  );
+  try {
+    return (
+      typeof c['save'] === 'function' &&
+      typeof c['restore'] === 'function' &&
+      typeof c['beginPath'] === 'function' &&
+      typeof c['moveTo'] === 'function' &&
+      typeof c['lineTo'] === 'function' &&
+      typeof c['closePath'] === 'function' &&
+      typeof c['fill'] === 'function' &&
+      typeof c['stroke'] === 'function' &&
+      typeof c['fillRect'] === 'function' &&
+      typeof c['strokeRect'] === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasCanvasMetricsCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx == null || typeof ctx !== 'object') return false;
   const c = ctx as Record<string, unknown>;
-  return (
-    typeof c['save'] === 'function' &&
-    typeof c['restore'] === 'function' &&
-    typeof c['measureText'] === 'function'
-  );
+  try {
+    return (
+      typeof c['save'] === 'function' &&
+      typeof c['restore'] === 'function' &&
+      typeof c['measureText'] === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasEmblemCtx(ctx: CanvasRenderingContext2D): boolean {
-  return (
-    typeof ctx.translate === 'function' &&
-    typeof ctx.scale === 'function' &&
-    typeof ctx.rotate === 'function' &&
-    typeof ctx.arc === 'function'
-  );
+  try {
+    return (
+      typeof ctx.translate === 'function' &&
+      typeof ctx.scale === 'function' &&
+      typeof ctx.rotate === 'function' &&
+      typeof ctx.arc === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 const COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = { metal: 'fire', wood: 'metal', water: 'earth', fire: 'water', earth: 'wood' };
@@ -280,14 +292,18 @@ export const getElementCounterLabel = (el: ElementId): string =>
   (isOwnElement(el) ? COUNTER_LABEL[el] : '惧水');
 export const formatChargeTargetSummary = (row: BattleRow | 'all'): string => (row === 'all' ? '全阵' : row === 'back' ? '后排' : '前排');
 
+const MAX_INTERRUPT_KINDS_SCAN = 16;
+
 export function formatInterruptInstruction(
   kinds: readonly BossInterruptKind[],
   currentElement: ElementId,
   minWeakness?: number,
   hasLivingAdds = true,
 ): string {
-  const safeKinds: readonly BossInterruptKind[] = Array.isArray(kinds) ? kinds : [];
-  if (safeKinds.length === 0) return '打断：按机制反制';
+  const safeKinds = isSafeBossArray(kinds) ? kinds : null;
+  if (safeKinds === null) return '打断：按机制反制';
+  const scanLimit = safeBoundedLength(safeKinds, MAX_INTERRUPT_KINDS_SCAN);
+  if (scanLimit === 0) return '打断：按机制反制';
   const weak = minWeakness !== undefined && Number.isFinite(minWeakness) ? Math.min(5, Math.max(1, Math.floor(minWeakness))) : 2;
   const labels: Readonly<Record<BossInterruptKind, string>> = {
     shield_break: '击破护盾', counter_element: `${safeElementLabel(getCounterElement(currentElement), '水')}行命中`,
@@ -297,17 +313,20 @@ export function formatInterruptInstruction(
     typeof k === 'string' && Object.prototype.hasOwnProperty.call(labels, k);
   let hasNonAddInterrupt = false;
   if (hasLivingAdds === false) {
-    for (let i = 0; i < safeKinds.length; i += 1) {
-      const k = safeKinds[i];
-      if (k !== 'clear_adds' && hasOwnLabel(k)) {
+    for (let i = 0; i < scanLimit; i += 1) {
+      if (!safeBossHasIndex(safeKinds, i)) continue;
+      const k = readBossPropStrict(safeKinds, String(i));
+      if (k !== BOSS_PROP_THREW && k !== 'clear_adds' && hasOwnLabel(k)) {
         hasNonAddInterrupt = true;
         break;
       }
     }
   }
   const clauses: string[] = [];
-  for (let i = 0; i < safeKinds.length; i += 1) {
-    const k = safeKinds[i];
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!safeBossHasIndex(safeKinds, i)) continue;
+    const k = readBossPropStrict(safeKinds, String(i));
+    if (k === BOSS_PROP_THREW) continue;
     if (k === 'clear_adds' && hasLivingAdds === false && hasNonAddInterrupt) continue;
     const t = hasOwnLabel(k) ? labels[k] : undefined;
     if (t !== undefined && !clauses.includes(t)) clauses.push(t);
@@ -419,8 +438,14 @@ const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number)
   const t = clamp((age - outStart) / Math.max(1, dur - outStart), 0, 1);
   return clamp(1 - (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 * 0.5), 0, 1);
 };
-const hasBasicCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
-  hasCanvasDrawCtx(ctx) && typeof ctx.fillText === 'function';
+const hasBasicCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D => {
+  if (!hasCanvasDrawCtx(ctx)) return false;
+  try {
+    return typeof ctx.fillText === 'function';
+  } catch {
+    return false;
+  }
+};
 const hasOverlayCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
   hasBasicCanvasContext(ctx) && hasEmblemCtx(ctx);
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
@@ -3805,20 +3830,22 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
       measurePx(ctx, FONT_SANS_12_B, `激怒×${enrage}`, 12);
     }
     const rawPrewarmStatuses = view.statuses;
-    const prewarmStatusLimit = Array.isArray(rawPrewarmStatuses)
+    const prewarmStatusLimit = isSafeBossArray(rawPrewarmStatuses)
       ? safeBoundedLength(rawPrewarmStatuses, MAX_BOSS_STATUSES)
       : 0;
-    if (prewarmStatusLimit > 0 && Array.isArray(rawPrewarmStatuses)) {
+    if (prewarmStatusLimit > 0 && isSafeBossArray(rawPrewarmStatuses)) {
       for (let i = 0; i < prewarmStatusLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawPrewarmStatuses, i)) continue;
-        const st = rawPrewarmStatuses[i];
-        if (!st || typeof st !== 'object') continue;
-        const rawStacks = st.stacks;
-        if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
+        if (!safeBossHasIndex(rawPrewarmStatuses, i)) continue;
+        const st = readBossPropStrict(rawPrewarmStatuses, String(i));
+        if (st === BOSS_PROP_THREW || !isSafeBossRecord(st)) continue;
+        const rawStacks = readBossPropStrict(st, 'stacks');
+        if (rawStacks === BOSS_PROP_THREW || typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
         const stacks = Math.floor(rawStacks);
         if (stacks <= 0) continue;
-        const id = trimStr(st.id);
-        const label = resolveStatusPillLabelFromRaw(st.label, id);
+        const rawId = readBossPropStrict(st, 'id');
+        const rawLabel = readBossPropStrict(st, 'label');
+        const id = trimStr(rawId === BOSS_PROP_THREW ? undefined : rawId);
+        const label = resolveStatusPillLabelFromRaw(rawLabel === BOSS_PROP_THREW ? undefined : rawLabel, id);
         if (label.length > 0) {
           measurePx(ctx, FONT_SANS_12_B, `${label}×${stacks}`, 12);
         }
@@ -3836,14 +3863,14 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
   if (!isResolved) measurePx(ctx, FONT_MONO_12, `敌意 ${host}`, 12);
 
   const rawPrewarmThresholds = view.phaseThresholdsBp;
-  const prewarmThresholdLimit = Array.isArray(rawPrewarmThresholds)
+  const prewarmThresholdLimit = isSafeBossArray(rawPrewarmThresholds)
     ? safeBoundedLength(rawPrewarmThresholds, MAX_BOSS_PHASE_THRESHOLDS)
     : 0;
-  if (prewarmThresholdLimit > 0 && Array.isArray(rawPrewarmThresholds)) {
+  if (prewarmThresholdLimit > 0 && isSafeBossArray(rawPrewarmThresholds)) {
     for (let i = 0; i < prewarmThresholdLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(rawPrewarmThresholds, i)) continue;
-      const bp = rawPrewarmThresholds[i];
-      if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
+      if (!safeBossHasIndex(rawPrewarmThresholds, i)) continue;
+      const bp = readBossPropStrict(rawPrewarmThresholds, String(i));
+      if (bp === BOSS_PROP_THREW || typeof bp !== 'number' || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
       const pct = Math.round(bp / 100);
       const pctText = pct >= 0 && pct <= 100 ? PCT_LABELS[pct]! : `${pct}%`;
       measurePx(ctx, FONT_MONO_12, pctText, 12);

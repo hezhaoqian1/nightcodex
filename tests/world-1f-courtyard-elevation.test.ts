@@ -1242,7 +1242,7 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
     // 1a. COURTYARD_ARCHITECTURE_PIGMENTS frozen export + Floor 1 PALETTE & minimap 100% locked
     expect(Object.isFrozen(COURTYARD_ARCHITECTURE_PIGMENTS)).toBe(true);
     expect(COURTYARD_ARCHITECTURE_PIGMENTS).toEqual({
-      brazierBorder: '#3D2207',
+      brazierBorder: '#2A1704',
       mossBorder: '#132A26',
       causewayUnderbed: '#151D30',
       eaveTimber: '#54371B',
@@ -1526,7 +1526,7 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
       ['floorWash (#192238)', hexToRgb(p1.floorWash)],
       ['floorWash + wallCap@0.14', blendRgb(hexToRgb(p1.wallCap), hexToRgb(p1.floorWash), 0.14)],
       ['floorWash + amberMuted@0.07', blendRgb(hexToRgb(p1.lanternCoreMuted), hexToRgb(p1.floorWash), 0.07)],
-      ['brazierBorder (#3D2207)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.brazierBorder)],
+      ['brazierBorder (#2A1704)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.brazierBorder)],
       ['mossBorder (#132A26)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.mossBorder)],
       ['causewayUnderbed (#151D30)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.causewayUnderbed)],
     ];

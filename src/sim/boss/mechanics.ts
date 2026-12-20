@@ -254,8 +254,65 @@ function normalizeUltimateTargetRow(value: unknown): BossChargeState['targetRow'
   return value === 'all' || value === 'front' ? value : 'back';
 }
 
+function isValidStatusId(value: unknown): value is string {
+  return isValidNonEmptyId(value);
+}
+
+function snapshotCanonicalStatusesMap(
+  unit: CreatureInstance,
+): Map<string, { stacks: number; duration: number }> {
+  const byId = new Map<string, { stacks: number; duration: number }>();
+  const rawStatuses = safeGetProp(unit, 'statuses');
+  const rawLen = safeReadArrayLength(rawStatuses);
+  if (rawLen <= 0) {
+    return byId;
+  }
+  const scanLen = rawLen > MAX_SAFE_STATUSES_SCAN ? MAX_SAFE_STATUSES_SCAN : rawLen;
+  for (let idx = 0; idx < scanLen; idx += 1) {
+    const st = safeReadArraySlot(rawStatuses as readonly unknown[], idx);
+    if (!isNonArrayObject(st)) {
+      continue;
+    }
+    const stId = safeGetProp(st, 'id');
+    if (!isValidStatusId(stId)) {
+      continue;
+    }
+    const cap = stId === STATUS_PENDING_ECHO ? MAX_SAFE_BOSS_STAT : MAX_VALID_STATUS_STACKS;
+    const snappedStacks = clampNonNegInt(safeGetProp(st, 'stacks'), cap);
+    if (snappedStacks <= 0) {
+      continue;
+    }
+    const snappedDuration = clampNonNegInt(safeGetProp(st, 'duration'), MAX_VALID_STATUS_STACKS);
+    const existing = byId.get(stId);
+    if (existing !== undefined) {
+      existing.stacks = Math.min(cap, existing.stacks + snappedStacks);
+      if (snappedDuration > existing.duration) {
+        existing.duration = snappedDuration;
+      }
+    } else {
+      byId.set(stId, { stacks: snappedStacks, duration: snappedDuration });
+    }
+  }
+  return byId;
+}
+
+function materializeSortedStatuses(
+  byId: ReadonlyMap<string, { readonly stacks: number; readonly duration: number }>,
+): CreatureInstance['statuses'][number][] {
+  const entries: CreatureInstance['statuses'][number][] = [];
+  for (const [id, entry] of byId.entries()) {
+    entries.push({
+      id,
+      stacks: entry.stacks,
+      duration: entry.duration,
+    });
+  }
+  entries.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return entries;
+}
+
 function safeGetStatusStacks(unit: CreatureInstance, statusId: string): number {
-  if (!isUnitObject(unit)) {
+  if (!isUnitObject(unit) || !isValidStatusId(statusId)) {
     return 0;
   }
   if (statusId === STATUS_WEAKNESS) {
@@ -283,7 +340,7 @@ function safeSetStatusStacks(
   statusId: string,
   nextStacks: number,
 ): CreatureInstance {
-  if (!isUnitObject(unit)) {
+  if (!isUnitObject(unit) || !isValidStatusId(statusId)) {
     return unit;
   }
   if (statusId === STATUS_WEAKNESS) {
@@ -301,35 +358,15 @@ function safeSetStatusStacks(
   const maxStacks =
     statusId === STATUS_PENDING_ECHO ? MAX_SAFE_BOSS_STAT : MAX_VALID_STATUS_STACKS;
   const clamped = clampNonNegInt(nextStacks, maxStacks);
-  const rawStatuses = safeGetProp(unit, 'statuses');
-  const rawLen = safeReadArrayLength(rawStatuses);
-  const filtered: CreatureInstance['statuses'][number][] = [];
-  if (rawLen > 0) {
-    const scanLen = rawLen > MAX_SAFE_STATUSES_SCAN ? MAX_SAFE_STATUSES_SCAN : rawLen;
-    for (let idx = 0; idx < scanLen; idx += 1) {
-      const st = safeReadArraySlot(rawStatuses as readonly unknown[], idx);
-      if (!isNonArrayObject(st)) {
-        continue;
-      }
-      const stId = safeGetProp(st, 'id');
-      const stStacks = safeGetProp(st, 'stacks');
-      if (
-        typeof stId === 'string' &&
-        stId !== statusId &&
-        typeof stStacks === 'number' &&
-        Number.isFinite(stStacks) &&
-        Math.floor(stStacks) > 0
-      ) {
-        filtered.push(st as unknown as CreatureInstance['statuses'][number]);
-      }
-    }
-  }
+  const byId = snapshotCanonicalStatusesMap(unit);
   if (clamped > 0) {
-    filtered.push({ id: statusId, stacks: clamped, duration: 0 });
+    byId.set(statusId, { stacks: clamped, duration: 0 });
+  } else {
+    byId.delete(statusId);
   }
+  const nextStatuses = materializeSortedStatuses(byId);
   try {
-    filtered.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return { ...unit, statuses: filtered };
+    return { ...unit, statuses: nextStatuses };
   } catch {
     return unit;
   }
@@ -340,17 +377,35 @@ function safeAddStatusStacks(
   statusId: string,
   delta: number,
 ): { readonly updatedUnit: CreatureInstance; readonly addedStacks: number; readonly totalStacks: number } {
-  if (!isUnitObject(unit)) {
+  if (!isUnitObject(unit) || !isValidStatusId(statusId)) {
     return { updatedUnit: unit, addedStacks: 0, totalStacks: 0 };
   }
+  if (statusId === STATUS_WEAKNESS) {
+    const safeDelta = clampNonNegInt(delta, MAX_VALID_WEAKNESS_STACKS);
+    const current = clampNonNegInt(safeGetProp(unit, 'weakness'), MAX_VALID_WEAKNESS_STACKS);
+    if (safeDelta <= 0) {
+      return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
+    }
+    const nextTotal = Math.min(MAX_VALID_WEAKNESS_STACKS, current + safeDelta);
+    const added = nextTotal - current;
+    if (added <= 0) {
+      return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
+    }
+    try {
+      return {
+        updatedUnit: { ...unit, weakness: nextTotal },
+        addedStacks: added,
+        totalStacks: nextTotal,
+      };
+    } catch {
+      return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
+    }
+  }
   const maxStacks =
-    statusId === STATUS_WEAKNESS
-      ? MAX_VALID_WEAKNESS_STACKS
-      : statusId === STATUS_PENDING_ECHO
-        ? MAX_SAFE_BOSS_STAT
-        : MAX_VALID_STATUS_STACKS;
+    statusId === STATUS_PENDING_ECHO ? MAX_SAFE_BOSS_STAT : MAX_VALID_STATUS_STACKS;
   const safeDelta = clampNonNegInt(delta, maxStacks);
-  const current = safeGetStatusStacks(unit, statusId);
+  const byId = snapshotCanonicalStatusesMap(unit);
+  const current = byId.get(statusId)?.stacks ?? 0;
   if (safeDelta <= 0) {
     return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
   }
@@ -359,11 +414,17 @@ function safeAddStatusStacks(
   if (added <= 0) {
     return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
   }
-  const updatedUnit = safeSetStatusStacks(unit, statusId, nextTotal);
-  if (updatedUnit === unit) {
+  byId.set(statusId, { stacks: nextTotal, duration: 0 });
+  const nextStatuses = materializeSortedStatuses(byId);
+  try {
+    return {
+      updatedUnit: { ...unit, statuses: nextStatuses },
+      addedStacks: added,
+      totalStacks: nextTotal,
+    };
+  } catch {
     return { updatedUnit: unit, addedStacks: 0, totalStacks: current };
   }
-  return { updatedUnit, addedStacks: added, totalStacks: nextTotal };
 }
 
 function clearBossChargeForDeadBoss(bossState: BossBattleState): BossBattleState {

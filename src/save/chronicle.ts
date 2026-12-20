@@ -2211,6 +2211,9 @@ function rotl32(value: number, bits: number): number {
 }
 
 export function computeBackupChecksum(prefix: string, payloadBase64Url: string): string {
+  if (typeof prefix !== 'string' || typeof payloadBase64Url !== 'string') {
+    return '';
+  }
   const input = `${prefix}:${payloadBase64Url}`;
   const len = input.length;
 

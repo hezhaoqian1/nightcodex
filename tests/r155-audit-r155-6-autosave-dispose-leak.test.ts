@@ -649,7 +649,7 @@ describe('R155-6: autosave controller post-dispose latch, state release & timer 
       expect(ctrl.getSnapshot().dirty).toBe(false);
     }
 
-    // 4. Unexpected throw (e.g. revoked Proxy currentState) during dispose still runs finally cleanup
+    // 4. Revoked Proxy currentState during dispose fails closed without throwing and still runs finally cleanup (R155-6 + R158-1)
     {
       const h = createHarness({ persistReturn: true });
       const s1 = makeExploreMovePair(0);
@@ -659,7 +659,7 @@ describe('R155-6: autosave controller post-dispose latch, state release & timer 
       const { proxy, revoke } = Proxy.revocable(makeState({ tick: 77 }), {});
       revoke();
 
-      expect(() => h.controller.handleLifecycleEvent('dispose', proxy)).toThrow(TypeError);
+      expect(() => h.controller.handleLifecycleEvent('dispose', proxy)).not.toThrow();
       expect(h.clock.activeTimerCount()).toBe(0);
       expect(h.controller.getSnapshot()).toEqual({
         dirty: false,
@@ -672,7 +672,7 @@ describe('R155-6: autosave controller post-dispose latch, state release & timer 
         lastFlushTrigger: null,
       });
 
-      // Controller is permanently latched disposed even after the throw
+      // Controller is permanently latched disposed even when currentState was a revoked Proxy
       expect(h.controller.notifyMovementStopped(s1.next)).toBe(false);
       expect(h.controller.handleStep(s1.prev, s1.next, s1.input).decision.reason).toBe('disposed');
       expect(h.clock.activeTimerCount()).toBe(0);
