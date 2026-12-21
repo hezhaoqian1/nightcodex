@@ -524,27 +524,8 @@ describe('[R63.1] Exact-integer precedence across 5F Bell Nodal, 3F Seal Cadence
     expect(sconceStrokes[0]?.cx).toBeCloseTo(5.5 * TILE_SIZE, 3);
     expect(sconceStrokes[0]?.cy).toBeCloseTo(6.5 * TILE_SIZE, 3);
 
-    // (iii) Co-rounded fractional sconce tombstone still works & exact sconce tombstone still works
-    const sconceFracTombRec = createRecorder();
-    drawBellGalleryNodalResonanceOverlay(
-      sconceFracTombRec.ctx,
-      [makeCell(5, 6, { marker: 'none' })],
-      0,
-      0,
-      TILE_SIZE,
-      FLOOR_THEMES[5],
-      0.5,
-      undefined,
-      undefined,
-      VIEWPORT.width,
-      VIEWPORT.height,
-      [
-        makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'visible' }),
-        makeCell(4.9, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
-      ],
-    );
-    // Only test ambient-non-anchor or verify via non-anchor coord (1, 0) -> (1, 1) where isBellNodalAmbientAnchor(1,1) can be avoided by marking 'altar'
-    // Verify with marker 'altar' (non-focal, non-ambient in Bell Nodal!)
+    // (iii) [R67-1] Exact-coord fractional sconce tombstone [5.2 visible, 5.2 hidden] emits 0,
+    // while distinct fractional sibling [5.2 visible, 4.9 hidden] preserves (5.2, 5)
     const sconceTombControlRec = createRecorder();
     drawBellGalleryNodalResonanceOverlay(
       sconceTombControlRec.ctx,
@@ -560,10 +541,30 @@ describe('[R63.1] Exact-integer precedence across 5F Bell Nodal, 3F Seal Cadence
       VIEWPORT.height,
       [
         makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'visible' }),
-        makeCell(4.9, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
+        makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
       ],
     );
     expect(sconceTombControlRec.ops.length).toBe(0);
+
+    const sconceSiblingRec = createRecorder();
+    drawBellGalleryNodalResonanceOverlay(
+      sconceSiblingRec.ctx,
+      [makeCell(5, 6, { marker: 'altar' })],
+      0,
+      0,
+      TILE_SIZE,
+      FLOOR_THEMES[5],
+      0.5,
+      undefined,
+      undefined,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      [
+        makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'visible' }),
+        makeCell(4.9, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
+      ],
+    );
+    expect(sconceSiblingRec.ops.length).toBeGreaterThan(0);
 
     // (iv) Player: preceding fractional visible shifts center -> exact (4, 4) MUST win
     const playerShiftRec = createRecorder();

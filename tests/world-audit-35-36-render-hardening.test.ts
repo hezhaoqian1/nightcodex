@@ -1254,9 +1254,46 @@ describe('[WORLD-AUD-36.1][P1] 5F Nodal Pulse non-grid dedup, fractional screen 
     }
     expect(quietCoord).not.toBeNull();
     const [qx, qy] = quietCoord as [number, number];
+    // [R62.1 / R67-1] Wall sconces on non-grid views: exact fractional duplicate
+    // [visible sconce@(qx+0.1,qy-1), visible boss sconce@(qx+0.1,qy-1)] is suppressed last-wins (0 ops),
+    // while distinct fractional siblings [visible@(qx+0.1,qy-1), boss@(qx-0.1,qy-1)] preserve (qx+0.1,qy-1)!
     const sconceRec = createRecorder();
     drawDungeonViewport(
       sconceRec.ctx,
+      {
+        floor: 5,
+        width: 12,
+        height: 12,
+        playerX: 1,
+        playerY: 1,
+        cells: [
+          makeCell(qx, qy, { marker: 'none' }),
+          makeCell(qx + 0.1, qy - 1, { walkable: false, fog: 'visible', hasLantern: true }),
+          makeCell(qx + 0.1, qy - 1, {
+            walkable: false,
+            fog: 'visible',
+            hasLantern: true,
+            marker: 'boss',
+          }),
+        ],
+      },
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.6,
+      { skipPlayerToken: true },
+    );
+    expect(
+      sconceRec.ops.filter(
+        (o) =>
+          (o.op === 'fill' && o.style === BELL_NODAL_AMETHYST_POOL) ||
+          (o.op === 'stroke' && o.style === BELL_NODAL_CHIME_FILIGREE),
+      ),
+      'Non-grid exact fractional duplicate [visible wall sconce, boss wall sconce] must emit 0 nodal ops',
+    ).toHaveLength(0);
+
+    const sconceSiblingRec = createRecorder();
+    drawDungeonViewport(
+      sconceSiblingRec.ctx,
       {
         floor: 5,
         width: 12,
@@ -1280,13 +1317,13 @@ describe('[WORLD-AUD-36.1][P1] 5F Nodal Pulse non-grid dedup, fractional screen 
       { skipPlayerToken: true },
     );
     expect(
-      sconceRec.ops.filter(
+      sconceSiblingRec.ops.filter(
         (o) =>
           (o.op === 'fill' && o.style === BELL_NODAL_AMETHYST_POOL) ||
           (o.op === 'stroke' && o.style === BELL_NODAL_CHIME_FILIGREE),
-      ),
-      'Non-grid duplicate [visible wall sconce, boss wall sconce] must emit 0 nodal ops',
-    ).toHaveLength(0);
+      ).length,
+      'Non-grid distinct fractional sconce siblings [visible@(qx+0.1), boss@(qx-0.1)] must preserve (qx+0.1)',
+    ).toBeGreaterThan(0);
   });
 
   it('4b. Fix B: 5F Nodal Pulse preserves exact fractional screen coordinates (no -19.2px shift)', () => {
