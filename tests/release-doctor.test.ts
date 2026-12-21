@@ -1600,4 +1600,50 @@ describe('live repository & CLI smoke', () => {
       }
     }
   });
+
+  it('Commit 25c (P2-8): doctor human & Markdown formatters render n/a instead of fabricating 0 / 0.00 ms for non-finite durations and counts', () => {
+    const nonFiniteRep: ReleaseDoctorReport = {
+      ok: true,
+      repoRoot: REPO_ROOT,
+      nodeVersion: '26.13.1',
+      platform: 'win32',
+      requireCleanGit: false,
+      checkSmoke: false,
+      smokePort: null,
+      chromePath: null,
+      wallDurationMs: Number.NaN,
+      passedCount: Number.NaN,
+      warnedCount: Number.POSITIVE_INFINITY,
+      failedCount: Number.NEGATIVE_INFINITY,
+      skippedCount: Number.NaN,
+      checks: [
+        {
+          id: 'node-runtime',
+          label: 'Node.js runtime',
+          status: 'passed',
+          ok: true,
+          durationMs: Number.POSITIVE_INFINITY,
+          summary: 'Node v26.13.1 ok',
+          details: [],
+          remediation: [],
+        },
+      ],
+      failureReasons: [],
+      warnings: [],
+    };
+    const human = formatDoctorHumanReport(nonFiniteRep);
+    const md = formatDoctorMarkdownReport(nonFiniteRep);
+    expect(human).toContain('PASS (n/a)');
+    expect(human).not.toContain('0.00 ms');
+    expect(human).not.toContain('n/a ms');
+    expect(human).toContain('passed=n/a, warned=n/a, failed=n/a, skipped=n/a');
+    expect(human).toMatch(/\[PASS\] node-runtime\s+n\/a\s+Node v26\.13\.1 ok/);
+
+    expect(md).toContain('`PASS` (n/a)');
+    expect(md).not.toContain('0.00 ms');
+    expect(md).not.toContain('0.0 ms');
+    expect(md).not.toContain('n/a ms');
+    expect(md).toContain('passed=`n/a`, warned=`n/a`, failed=`n/a`, skipped=`n/a`');
+    expect(md).toContain('| `node-runtime` | `PASS` | n/a | Node v26.13.1 ok |');
+  });
 });

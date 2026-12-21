@@ -1276,20 +1276,24 @@ export function comparePreviewPlaythroughParity(
     );
   }
   const diffs: string[] = [];
-  const check = <T>(label: string, a: T, b: T): void => {
+  const parityKeys = [
+    'finalStateHash',
+    'browserDomDigest',
+    'outcome',
+    'floorReached',
+    'finalFloor',
+    'stepsTaken',
+    'battlesWon',
+    'pactsSucceeded',
+    'relicsCollected',
+  ] as const;
+  for (const key of parityKeys) {
+    const a: unknown = safeReadProp(baseline, key, `baseline.${key}`);
+    const b: unknown = safeReadProp(candidate, key, `candidate.${key}`);
     if (a !== b) {
-      diffs.push(`${label}: ${formatUntrustedValue(a)} !== ${formatUntrustedValue(b)}`);
+      diffs.push(`${key}: ${formatUntrustedValue(a)} !== ${formatUntrustedValue(b)}`);
     }
-  };
-  check('finalStateHash', baseline.finalStateHash, candidate.finalStateHash);
-  check('browserDomDigest', baseline.browserDomDigest, candidate.browserDomDigest);
-  check('outcome', baseline.outcome, candidate.outcome);
-  check('floorReached', baseline.floorReached, candidate.floorReached);
-  check('finalFloor', baseline.finalFloor, candidate.finalFloor);
-  check('stepsTaken', baseline.stepsTaken, candidate.stepsTaken);
-  check('battlesWon', baseline.battlesWon, candidate.battlesWon);
-  check('pactsSucceeded', baseline.pactsSucceeded, candidate.pactsSucceeded);
-  check('relicsCollected', baseline.relicsCollected, candidate.relicsCollected);
+  }
   return {
     passed: diffs.length === 0,
     diffs,
@@ -1494,33 +1498,68 @@ export function createPreviewReadyLineDetector(port: number): {
   };
 }
 
-async function startViteCliServer(options: {
-  readonly kind: 'preview' | 'dev';
-  readonly repoRoot: string;
-  readonly distDir?: string;
-  readonly port: number;
-  readonly timeoutMs?: number;
-  readonly portWaitTimeoutMs?: number;
-  readonly signal?: AbortSignal;
-}): Promise<ViteServerHandle> {
-  const rawOptions: unknown = options;
+async function startViteCliServer(
+  rawOptions: unknown,
+  kind: 'preview' | 'dev',
+): Promise<ViteServerHandle> {
+  const label = kind === 'preview' ? 'Vite preview' : 'Vite dev';
+  const optsLabel = `${label} server options`;
   if (!isPlainObject(rawOptions)) {
     throw new Error(
-      `Invalid Vite server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+      `Invalid ${optsLabel} "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const label = options.kind === 'preview' ? 'Vite preview' : 'Vite dev';
-  const timeoutMs = options.timeoutMs ?? 20000;
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  const rawTimeoutOpt: unknown = safeReadProp(rawOptions, 'timeoutMs', `${optsLabel}.timeoutMs`);
+  const timeoutMs = rawTimeoutOpt === undefined ? 20000 : rawTimeoutOpt;
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error(
       `Invalid timeoutMs "${formatUntrustedValue(timeoutMs)}" (expected positive finite number).`,
     );
   }
-  const validatedSignal = assertOptionalAbortSignal(options.signal);
-  const resolvedRepoRoot = resolveSafePreviewRepoRoot(options.repoRoot);
+  const rawPort: unknown = safeReadProp(rawOptions, 'port', `${optsLabel}.port`);
+  if (
+    typeof rawPort !== 'number' ||
+    !Number.isSafeInteger(rawPort) ||
+    rawPort < 1024 ||
+    rawPort > 65535
+  ) {
+    throw new Error(
+      `Invalid port "${formatUntrustedValue(rawPort)}" (expected integer in [1024, 65535]).`,
+    );
+  }
+  const port = rawPort;
+  const rawPortWaitTimeoutOpt: unknown = safeReadProp(
+    rawOptions,
+    'portWaitTimeoutMs',
+    `${optsLabel}.portWaitTimeoutMs`,
+  );
+  let portWaitTimeoutMs = 0;
+  if (rawPortWaitTimeoutOpt !== undefined) {
+    if (
+      typeof rawPortWaitTimeoutOpt !== 'number' ||
+      !Number.isFinite(rawPortWaitTimeoutOpt) ||
+      rawPortWaitTimeoutOpt < 0
+    ) {
+      throw new Error(
+        `Invalid portWaitTimeoutMs "${formatUntrustedValue(rawPortWaitTimeoutOpt)}" (expected non-negative finite number).`,
+      );
+    }
+    portWaitTimeoutMs = rawPortWaitTimeoutOpt;
+  }
+  const validatedSignal = assertOptionalAbortSignal(
+    safeReadProp(rawOptions, 'signal', `${optsLabel}.signal`),
+  );
+  const resolvedRepoRoot = resolveSafePreviewRepoRoot(
+    safeReadProp(rawOptions, 'repoRoot', `${optsLabel}.repoRoot`),
+  );
   const resolvedDistDir =
-    options.kind === 'preview'
-      ? assertSafePreviewPath(options.distDir, 'distDir', 'directory path', resolvedRepoRoot)
+    kind === 'preview'
+      ? assertSafePreviewPath(
+          safeReadProp(rawOptions, 'distDir', `${optsLabel}.distDir`),
+          'distDir',
+          'directory path',
+          resolvedRepoRoot,
+        )
       : undefined;
   if (resolvedDistDir !== undefined) {
     const distAncestorCheck = findForbiddenSymlinkAncestor(resolvedDistDir);
@@ -1555,7 +1594,7 @@ async function startViteCliServer(options: {
     throw new Error(`${label} startup aborted before spawn.`);
   }
 
-  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, validatedSignal);
+  await waitForPortFree(port, portWaitTimeoutMs, validatedSignal);
 
   if (validatedSignal?.aborted) {
     throw new Error(`${label} startup aborted after port availability check.`);
@@ -1564,14 +1603,14 @@ async function startViteCliServer(options: {
   const defaultDistDir = path.resolve(resolvedRepoRoot, 'dist');
   const args = [
     viteBin,
-    ...(options.kind === 'preview' ? ['preview'] : []),
+    ...(kind === 'preview' ? ['preview'] : []),
     '--host',
     '127.0.0.1',
     '--port',
-    String(options.port),
+    String(port),
     '--strictPort',
     '--bypass-lock',
-    ...(options.kind === 'preview' &&
+    ...(kind === 'preview' &&
     resolvedDistDir !== undefined &&
     !pathsEqual(resolvedDistDir, defaultDistDir)
       ? ['--outDir', resolvedDistDir]
@@ -1579,7 +1618,7 @@ async function startViteCliServer(options: {
   ];
 
   const logs: string[] = [];
-  const readyDetector = createPreviewReadyLineDetector(options.port);
+  const readyDetector = createPreviewReadyLineDetector(port);
   let readyLineSeen = false;
 
   // Bridge external signal through a native AbortController BEFORE spawning so a throwing
@@ -1652,7 +1691,7 @@ async function startViteCliServer(options: {
     exitCode = code;
   });
 
-  const url = `http://127.0.0.1:${options.port}`;
+  const url = `http://127.0.0.1:${port}`;
   let stopPromise: Promise<void> | null = null;
   const stop = (): Promise<void> => {
     if (stopPromise === null) {
@@ -1665,14 +1704,14 @@ async function startViteCliServer(options: {
     const deadline = performance.now() + timeoutMs;
     while (performance.now() < deadline) {
       if (validatedSignal?.aborted || localAbort.signal.aborted) {
-        throw new Error(`${label} startup aborted on port ${options.port}.`);
+        throw new Error(`${label} startup aborted on port ${port}.`);
       }
       if (spawnState.error !== null) {
-        throw new Error(`Failed to spawn ${label} on port ${options.port}: ${spawnState.error.message}`);
+        throw new Error(`Failed to spawn ${label} on port ${port}: ${spawnState.error.message}`);
       }
       if (exitedEarly || child.exitCode !== null || child.signalCode !== null) {
         throw new Error(
-          `${label} exited early with code ${String(exitCode ?? child.exitCode)} on port ${options.port}.\n${logs.join('')}`,
+          `${label} exited early with code ${String(exitCode ?? child.exitCode)} on port ${port}.\n${logs.join('')}`,
         );
       }
       if (readyLineSeen) {
@@ -1694,14 +1733,14 @@ async function startViteCliServer(options: {
           ) {
             return {
               url,
-              port: options.port,
+              port,
               pid: child.pid,
               stop,
             };
           }
         } catch {
           if (validatedSignal?.aborted || localAbort.signal.aborted) {
-            throw new Error(`${label} startup aborted on port ${options.port}.`);
+            throw new Error(`${label} startup aborted on port ${port}.`);
           }
           // Server socket still binding after printing banner.
         }
@@ -1730,13 +1769,7 @@ export async function startVitePreviewServer(options: {
   readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ViteServerHandle> {
-  const rawOptions: unknown = options;
-  if (!isPlainObject(rawOptions)) {
-    throw new Error(
-      `Invalid Vite preview server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
-    );
-  }
-  return startViteCliServer({ ...options, kind: 'preview' });
+  return startViteCliServer(options, 'preview');
 }
 
 export async function startViteDevServer(options: {
@@ -1746,13 +1779,7 @@ export async function startViteDevServer(options: {
   readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ViteServerHandle> {
-  const rawOptions: unknown = options;
-  if (!isPlainObject(rawOptions)) {
-    throw new Error(
-      `Invalid Vite dev server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
-    );
-  }
-  return startViteCliServer({ ...options, kind: 'dev' });
+  return startViteCliServer(options, 'dev');
 }
 
 export async function startSubpathStaticServer(options: {
@@ -2135,21 +2162,72 @@ export function computePlaythroughDigestPassed(input: {
   readonly cssChunkCount: number;
   readonly emittedChunkCount: number;
 }): boolean {
-  const isTerminal = input.outcome === 'victory' || input.outcome === 'gameover';
+  const rawInput: unknown = input;
+  if (!isPlainObject(rawInput)) {
+    throw new Error(
+      `Invalid playthrough digest input "${formatUntrustedValue(rawInput)}" (expected plain object).`,
+    );
+  }
+  const readFiniteCount = (key: string): number => {
+    const val: unknown = safeReadProp(rawInput, key, `playthrough digest input.${key}`);
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      throw new Error(
+        `Invalid playthrough digest input.${key} "${formatUntrustedValue(val)}" (expected finite number).`,
+      );
+    }
+    return val;
+  };
+  const errorCount = readFiniteCount('errorCount');
+  const desyncErrorCount = readFiniteCount('desyncErrorCount');
+  const outcome: unknown = safeReadProp(rawInput, 'outcome', 'playthrough digest input.outcome');
+  if (typeof outcome !== 'string') {
+    throw new Error(
+      `Invalid playthrough digest input.outcome "${formatUntrustedValue(outcome)}" (expected string).`,
+    );
+  }
+  const canvasNonBlank: unknown = safeReadProp(
+    rawInput,
+    'canvasNonBlank',
+    'playthrough digest input.canvasNonBlank',
+  );
+  if (typeof canvasNonBlank !== 'boolean') {
+    throw new Error(
+      `Invalid playthrough digest input.canvasNonBlank "${formatUntrustedValue(canvasNonBlank)}" (expected boolean).`,
+    );
+  }
+  const httpErrorCount = readFiniteCount('httpErrorCount');
+  const loadingFailureCount = readFiniteCount('loadingFailureCount');
+  const expectedAssetPrefix: unknown = safeReadProp(
+    rawInput,
+    'expectedAssetPrefix',
+    'playthrough digest input.expectedAssetPrefix',
+  );
+  if (expectedAssetPrefix !== null && typeof expectedAssetPrefix !== 'string') {
+    throw new Error(
+      `Invalid playthrough digest input.expectedAssetPrefix "${formatUntrustedValue(expectedAssetPrefix)}" (expected string or null).`,
+    );
+  }
+  const wrongPrefixAssetCount = readFiniteCount('wrongPrefixAssetCount');
+  const non200AssetCount = readFiniteCount('non200AssetCount');
+  const jsChunkCount = readFiniteCount('jsChunkCount');
+  const cssChunkCount = readFiniteCount('cssChunkCount');
+  const emittedChunkCount = readFiniteCount('emittedChunkCount');
+
+  const isTerminal = outcome === 'victory' || outcome === 'gameover';
   const assetChecksOk =
-    input.expectedAssetPrefix === null ||
-    (input.wrongPrefixAssetCount === 0 &&
-      input.non200AssetCount === 0 &&
-      input.jsChunkCount > 0 &&
-      input.cssChunkCount > 0 &&
-      input.emittedChunkCount > 0);
+    expectedAssetPrefix === null ||
+    (wrongPrefixAssetCount === 0 &&
+      non200AssetCount === 0 &&
+      jsChunkCount > 0 &&
+      cssChunkCount > 0 &&
+      emittedChunkCount > 0);
   return (
-    input.errorCount === 0 &&
-    input.desyncErrorCount === 0 &&
+    errorCount === 0 &&
+    desyncErrorCount === 0 &&
     isTerminal &&
-    input.canvasNonBlank &&
-    input.httpErrorCount === 0 &&
-    input.loadingFailureCount === 0 &&
+    canvasNonBlank &&
+    httpErrorCount === 0 &&
+    loadingFailureCount === 0 &&
     assetChecksOk
   );
 }
@@ -2157,52 +2235,241 @@ export function computePlaythroughDigestPassed(input: {
 export function evaluatePlaythroughStageFailures(
   input: PlaythroughStageFailureInput,
 ): readonly string[] {
-  const { stageLabel, expectedAssetPrefix, digest } = input;
-  const reasons: string[] = [];
-
-  if (digest.httpErrors.length > 0) {
-    reasons.push(
-      `${stageLabel} had ${digest.httpErrors.length} HTTP >= 400 response(s): ${digest.httpErrors.map((e) => `${e.status} ${e.url}`).join(', ')}`,
+  const rawInput: unknown = input;
+  if (!isPlainObject(rawInput)) {
+    throw new Error(
+      `Invalid playthrough stage failure input "${formatUntrustedValue(rawInput)}" (expected plain object).`,
     );
   }
-  if (digest.loadingFailures.length > 0) {
+  const stageLabel: unknown = safeReadProp(
+    rawInput,
+    'stageLabel',
+    'playthrough stage failure input.stageLabel',
+  );
+  if (typeof stageLabel !== 'string') {
+    throw new Error(
+      `Invalid playthrough stage failure input.stageLabel "${formatUntrustedValue(stageLabel)}" (expected string).`,
+    );
+  }
+  const expectedAssetPrefix: unknown = safeReadProp(
+    rawInput,
+    'expectedAssetPrefix',
+    'playthrough stage failure input.expectedAssetPrefix',
+  );
+  if (expectedAssetPrefix !== null && typeof expectedAssetPrefix !== 'string') {
+    throw new Error(
+      `Invalid playthrough stage failure input.expectedAssetPrefix "${formatUntrustedValue(expectedAssetPrefix)}" (expected string or null).`,
+    );
+  }
+  const canvasNonBlank: unknown = safeReadProp(
+    rawInput,
+    'canvasNonBlank',
+    'playthrough stage failure input.canvasNonBlank',
+  );
+  if (typeof canvasNonBlank !== 'boolean') {
+    throw new Error(
+      `Invalid playthrough stage failure input.canvasNonBlank "${formatUntrustedValue(canvasNonBlank)}" (expected boolean).`,
+    );
+  }
+  const readDenseStrings = (rawArr: unknown, label: string): readonly string[] => {
+    const entries = safeReadDenseArray(rawArr, label);
+    const out: string[] = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const item: unknown = entries[i];
+      if (typeof item !== 'string') {
+        throw new Error(`Invalid ${label}[${i}] "${formatUntrustedValue(item)}" (expected string).`);
+      }
+      out.push(item);
+    }
+    return out;
+  };
+  const wrongPrefixAssetUrls = readDenseStrings(
+    safeReadProp(
+      rawInput,
+      'wrongPrefixAssetUrls',
+      'playthrough stage failure input.wrongPrefixAssetUrls',
+    ),
+    'playthrough stage failure input.wrongPrefixAssetUrls',
+  );
+  const non200AssetUrls = readDenseStrings(
+    safeReadProp(rawInput, 'non200AssetUrls', 'playthrough stage failure input.non200AssetUrls'),
+    'playthrough stage failure input.non200AssetUrls',
+  );
+  const readFiniteField = (obj: Readonly<Record<string, unknown>>, key: string, label: string): number => {
+    const val: unknown = safeReadProp(obj, key, label);
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      throw new Error(`Invalid ${label} "${formatUntrustedValue(val)}" (expected finite number).`);
+    }
+    return val;
+  };
+  const jsChunkCount = readFiniteField(
+    rawInput,
+    'jsChunkCount',
+    'playthrough stage failure input.jsChunkCount',
+  );
+  const cssChunkCount = readFiniteField(
+    rawInput,
+    'cssChunkCount',
+    'playthrough stage failure input.cssChunkCount',
+  );
+  const rawDigest: unknown = safeReadProp(
+    rawInput,
+    'digest',
+    'playthrough stage failure input.digest',
+  );
+  if (!isPlainObject(rawDigest)) {
+    throw new Error(
+      `Invalid playthrough stage failure input.digest "${formatUntrustedValue(rawDigest)}" (expected plain object).`,
+    );
+  }
+  const rawHttpErrors = safeReadDenseArray(
+    safeReadProp(rawDigest, 'httpErrors', 'playthrough stage failure input.digest.httpErrors'),
+    'playthrough stage failure input.digest.httpErrors',
+  );
+  const httpErrors: Array<{ readonly status: number; readonly url: string }> = [];
+  for (let i = 0; i < rawHttpErrors.length; i += 1) {
+    const item: unknown = rawHttpErrors[i];
+    if (!isPlainObject(item)) {
+      throw new Error(
+        `Invalid playthrough stage failure input.digest.httpErrors[${i}] "${formatUntrustedValue(item)}" (expected plain object).`,
+      );
+    }
+    const status = readFiniteField(
+      item,
+      'status',
+      `playthrough stage failure input.digest.httpErrors[${i}].status`,
+    );
+    const url: unknown = safeReadProp(
+      item,
+      'url',
+      `playthrough stage failure input.digest.httpErrors[${i}].url`,
+    );
+    if (typeof url !== 'string') {
+      throw new Error(
+        `Invalid playthrough stage failure input.digest.httpErrors[${i}].url "${formatUntrustedValue(url)}" (expected string).`,
+      );
+    }
+    httpErrors.push({ status, url });
+  }
+  const rawLoadingFailures = safeReadDenseArray(
+    safeReadProp(
+      rawDigest,
+      'loadingFailures',
+      'playthrough stage failure input.digest.loadingFailures',
+    ),
+    'playthrough stage failure input.digest.loadingFailures',
+  );
+  const loadingFailures: Array<{ readonly url: string; readonly errorText: string }> = [];
+  for (let i = 0; i < rawLoadingFailures.length; i += 1) {
+    const item: unknown = rawLoadingFailures[i];
+    if (!isPlainObject(item)) {
+      throw new Error(
+        `Invalid playthrough stage failure input.digest.loadingFailures[${i}] "${formatUntrustedValue(item)}" (expected plain object).`,
+      );
+    }
+    const url: unknown = safeReadProp(
+      item,
+      'url',
+      `playthrough stage failure input.digest.loadingFailures[${i}].url`,
+    );
+    const errorText: unknown = safeReadProp(
+      item,
+      'errorText',
+      `playthrough stage failure input.digest.loadingFailures[${i}].errorText`,
+    );
+    if (typeof url !== 'string') {
+      throw new Error(
+        `Invalid playthrough stage failure input.digest.loadingFailures[${i}].url "${formatUntrustedValue(url)}" (expected string).`,
+      );
+    }
+    if (typeof errorText !== 'string') {
+      throw new Error(
+        `Invalid playthrough stage failure input.digest.loadingFailures[${i}].errorText "${formatUntrustedValue(errorText)}" (expected string).`,
+      );
+    }
+    loadingFailures.push({ url, errorText });
+  }
+  const emittedChunkCount = readFiniteField(
+    rawDigest,
+    'emittedChunkCount',
+    'playthrough stage failure input.digest.emittedChunkCount',
+  );
+  const errorCount = readFiniteField(
+    rawDigest,
+    'errorCount',
+    'playthrough stage failure input.digest.errorCount',
+  );
+  const desyncErrorCount = readFiniteField(
+    rawDigest,
+    'desyncErrorCount',
+    'playthrough stage failure input.digest.desyncErrorCount',
+  );
+  const outcome: unknown = safeReadProp(
+    rawDigest,
+    'outcome',
+    'playthrough stage failure input.digest.outcome',
+  );
+  if (typeof outcome !== 'string') {
+    throw new Error(
+      `Invalid playthrough stage failure input.digest.outcome "${formatUntrustedValue(outcome)}" (expected string).`,
+    );
+  }
+  const passed: unknown = safeReadProp(
+    rawDigest,
+    'passed',
+    'playthrough stage failure input.digest.passed',
+  );
+  if (typeof passed !== 'boolean') {
+    throw new Error(
+      `Invalid playthrough stage failure input.digest.passed "${formatUntrustedValue(passed)}" (expected boolean).`,
+    );
+  }
+
+  const reasons: string[] = [];
+
+  if (httpErrors.length > 0) {
     reasons.push(
-      `${stageLabel} had ${digest.loadingFailures.length} loading failure(s): ${digest.loadingFailures.map((f) => `${f.url} (${f.errorText})`).join(', ')}`,
+      `${stageLabel} had ${httpErrors.length} HTTP >= 400 response(s): ${httpErrors.map((e) => `${e.status} ${e.url}`).join(', ')}`,
+    );
+  }
+  if (loadingFailures.length > 0) {
+    reasons.push(
+      `${stageLabel} had ${loadingFailures.length} loading failure(s): ${loadingFailures.map((f) => `${f.url} (${f.errorText})`).join(', ')}`,
     );
   }
   if (expectedAssetPrefix !== null) {
-    if (input.wrongPrefixAssetUrls.length > 0) {
+    if (wrongPrefixAssetUrls.length > 0) {
       reasons.push(
-        `${stageLabel} leaked asset request(s) outside "${expectedAssetPrefix}": ${input.wrongPrefixAssetUrls.join(', ')}`,
+        `${stageLabel} leaked asset request(s) outside "${expectedAssetPrefix}": ${wrongPrefixAssetUrls.join(', ')}`,
       );
     }
-    if (input.non200AssetUrls.length > 0) {
+    if (non200AssetUrls.length > 0) {
       reasons.push(
-        `${stageLabel} had non-200 asset response(s): ${input.non200AssetUrls.join(', ')}`,
+        `${stageLabel} had non-200 asset response(s): ${non200AssetUrls.join(', ')}`,
       );
     }
-    if (input.jsChunkCount === 0 || input.cssChunkCount === 0) {
+    if (jsChunkCount === 0 || cssChunkCount === 0) {
       reasons.push(
-        `${stageLabel} expected >=1 JS & >=1 CSS under "${expectedAssetPrefix}", got js=${input.jsChunkCount}, css=${input.cssChunkCount}.`,
+        `${stageLabel} expected >=1 JS & >=1 CSS under "${expectedAssetPrefix}", got js=${jsChunkCount}, css=${cssChunkCount}.`,
       );
     }
-    if (digest.emittedChunkCount === 0) {
+    if (emittedChunkCount === 0) {
       reasons.push(`${stageLabel} loaded 0 emitted chunks under "${expectedAssetPrefix}".`);
     }
   }
-  if (!input.canvasNonBlank) {
+  if (!canvasNonBlank) {
     reasons.push(`${stageLabel} canvas appeared blank.`);
   }
-  if (digest.errorCount > 0) {
-    reasons.push(`${stageLabel} had ${digest.errorCount} browser error(s).`);
+  if (errorCount > 0) {
+    reasons.push(`${stageLabel} had ${errorCount} browser error(s).`);
   }
-  if (digest.desyncErrorCount > 0) {
-    reasons.push(`${stageLabel} had ${digest.desyncErrorCount} DOM desync error(s).`);
+  if (desyncErrorCount > 0) {
+    reasons.push(`${stageLabel} had ${desyncErrorCount} DOM desync error(s).`);
   }
-  if (digest.outcome !== 'victory' && digest.outcome !== 'gameover') {
-    reasons.push(`${stageLabel} ended with non-terminal outcome "${digest.outcome}".`);
+  if (outcome !== 'victory' && outcome !== 'gameover') {
+    reasons.push(`${stageLabel} ended with non-terminal outcome "${outcome}".`);
   }
-  if (reasons.length === 0 && !digest.passed) {
+  if (reasons.length === 0 && !passed) {
     reasons.push(`${stageLabel} reported passed=false.`);
   }
 

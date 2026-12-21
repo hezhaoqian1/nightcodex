@@ -3751,12 +3751,12 @@ export function formatAnalyzeMarkdownReport(
       if (norm === 0) {
         return '0.00 kB';
       }
-      if (norm > 0 && norm < 0.01) {
+      if (Math.abs(norm) < 0.01) {
         return `${String(norm)} kB`;
       }
       const fitsTwo = Number(norm.toFixed(2)) === norm;
       if (isLimit) {
-        return `${fitsTwo ? norm.toFixed(2) : String(norm)} kB`;
+        return `${fitsTwo ? formatFiniteFixedNoNegZero(norm, 2) : String(norm)} kB`;
       }
       const otherFitsTwo = Number.isFinite(otherVal) && Number(otherVal.toFixed(2)) === otherVal;
       const roundedTwo = Number(norm.toFixed(2));
@@ -3767,9 +3767,16 @@ export function formatAnalyzeMarkdownReport(
             ((ok && roundedTwo > otherVal) ||
               (!ok && (roundedTwo <= otherVal || norm - otherVal < 0.01)))))
       ) {
-        return `${norm.toFixed(3)} kB`;
+        const roundedThree = Number(norm.toFixed(3));
+        if (
+          Number.isFinite(otherVal) &&
+          ((!ok && roundedThree <= otherVal) || (ok && roundedThree > otherVal))
+        ) {
+          return `${String(norm)} kB`;
+        }
+        return `${formatFiniteFixedNoNegZero(norm, 3)} kB`;
       }
-      return `${norm.toFixed(2)} kB`;
+      return `${formatFiniteFixedNoNegZero(norm, 2)} kB`;
     };
     lines.push('');
     lines.push('## Gates');

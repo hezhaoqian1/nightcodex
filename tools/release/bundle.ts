@@ -386,6 +386,11 @@ function sanitizeMarkdownInline(value: string): string {
   return value.replace(MD_TABLE_CONTROL_BIDI_RE, ' ').replace(/`/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function sanitizeMarkdownInlineOrNa(value: string): string {
+  const cleaned = sanitizeMarkdownInline(value);
+  return cleaned.length > 0 ? cleaned : 'n/a';
+}
+
 function stripMarkdownTableControls(value: string): string {
   return value.replace(MD_TABLE_CONTROL_BIDI_RE, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -1418,10 +1423,10 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     }
     return value;
   };
-  const pkgName = sanitizeMarkdownInline(
+  const pkgName = sanitizeMarkdownInlineOrNa(
     assertNonEmptyStrField(safeReadProp(rawInput, 'packageName', 'release notes input.packageName'), 'packageName'),
   );
-  const pkgVer = sanitizeMarkdownInline(
+  const pkgVer = sanitizeMarkdownInlineOrNa(
     assertNonEmptyStrField(safeReadProp(rawInput, 'packageVersion', 'release notes input.packageVersion'), 'packageVersion'),
   );
   const rawMode: unknown = safeReadProp(rawInput, 'mode', 'release notes input.mode');
@@ -1429,25 +1434,25 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     throw new Error(`Invalid mode "${formatUntrustedValue(rawMode)}" (expected "fast" or "full").`);
   }
   const mode = rawMode;
-  const archiveFile = sanitizeMarkdownInline(
+  const archiveFile = sanitizeMarkdownInlineOrNa(
     assertNonEmptyStrField(
       safeReadProp(rawInput, 'archiveFilename', 'release notes input.archiveFilename'),
       'archiveFilename',
     ),
   );
-  const sha256File = sanitizeMarkdownInline(
+  const sha256File = sanitizeMarkdownInlineOrNa(
     assertNonEmptyStrField(
       safeReadProp(rawInput, 'sha256Filename', 'release notes input.sha256Filename'),
       'sha256Filename',
     ),
   );
-  const aggSha = sanitizeMarkdownInline(
+  const aggSha = sanitizeMarkdownInlineOrNa(
     assertNonEmptyStrField(
       safeReadProp(rawInput, 'aggregateSha256', 'release notes input.aggregateSha256'),
       'aggregateSha256',
     ),
   );
-  const archSha = sanitizeMarkdownInline(
+  const archSha = sanitizeMarkdownInlineOrNa(
     assertNonEmptyStrField(
       safeReadProp(rawInput, 'archiveSha256', 'release notes input.archiveSha256'),
       'archiveSha256',
@@ -1929,13 +1934,13 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     lines.push('');
     const baseLabel =
       diff.basePackageName !== null && diff.basePackageVersion !== null
-        ? `${sanitizeMarkdownInline(diff.basePackageName)}@${sanitizeMarkdownInline(diff.basePackageVersion)}`
+        ? `${sanitizeMarkdownInlineOrNa(diff.basePackageName)}@${sanitizeMarkdownInlineOrNa(diff.basePackageVersion)}`
         : 'baseline';
     const baseShaLabel =
       diff.baseAggregateSha256 !== null
-        ? sanitizeMarkdownInline(diff.baseAggregateSha256).slice(0, 12)
+        ? sanitizeMarkdownInlineOrNa(diff.baseAggregateSha256).slice(0, 12)
         : 'unknown';
-    const headShaLabel = sanitizeMarkdownInline(diff.headAggregateSha256).slice(0, 12);
+    const headShaLabel = sanitizeMarkdownInlineOrNa(diff.headAggregateSha256).slice(0, 12);
     lines.push(
       `- **Baseline -> Head**: \`${baseLabel}\` (\`${baseShaLabel}\`) -> \`${pkgName}@${pkgVer}\` (\`${headShaLabel}\`)`,
     );
@@ -2090,7 +2095,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       lines.push(`- **Screenshots**: \`${smoke.screenshots.length}/3\` canonical PNGs verified`);
       for (const shot of smoke.screenshots) {
         lines.push(
-          `  - \`${sanitizeMarkdownInline(shot.kind)}\`: \`${sanitizeMarkdownInline(shot.relativePath)}\` (\`${shot.width}x${shot.height}\`, \`${shot.bytes} B\`, sha256=\`${sanitizeMarkdownInline(shot.sha256).slice(0, 16)}\`)`,
+          `  - \`${sanitizeMarkdownInlineOrNa(shot.kind)}\`: \`${sanitizeMarkdownInlineOrNa(shot.relativePath)}\` (\`${shot.width}x${shot.height}\`, \`${shot.bytes} B\`, sha256=\`${sanitizeMarkdownInlineOrNa(shot.sha256).slice(0, 16)}\`)`,
         );
       }
     } else {
@@ -2112,7 +2117,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     );
     for (const shot of sortedShots) {
       lines.push(
-        `- \`${sanitizeMarkdownInline(shot.relativePath)}\` — Canonical \`${sanitizeMarkdownInline(shot.kind)}\` screenshot (\`${shot.width}x${shot.height}\`)`,
+        `- \`${sanitizeMarkdownInlineOrNa(shot.relativePath)}\` — Canonical \`${sanitizeMarkdownInlineOrNa(shot.kind)}\` screenshot (\`${shot.width}x${shot.height}\`)`,
       );
     }
   }
@@ -2146,10 +2151,16 @@ function formatSha256SumsManifest(artifacts: readonly BundledArtifactRecord[]): 
   return `${lines.join('\n')}\n`;
 }
 
+interface PreHashedBundleFile {
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
 function verifySha256SumsManifestWithDigest(
   bundleDir: string,
   options?: VerifySha256SumsOptions,
   resolveMaxBytesForPath?: (relativePath: string) => number,
+  preHashedFiles?: ReadonlyMap<string, PreHashedBundleFile>,
 ): InternalSha256SumsVerifyResult {
   const emptyBytes = new Map<string, number>();
   const rawOptions: unknown = options;
@@ -2528,27 +2539,43 @@ function verifySha256SumsManifestWithDigest(
       resolveMaxBytesForPath !== undefined
         ? Math.min(maxFileBytes, resolveMaxBytesForPath(entry.relativePath))
         : maxFileBytes;
-    const fileHash = hashRegularFileSafe({
-      filePath: absTarget,
-      label: `Bundled artifact "${entry.relativePath}"`,
-      expectedParentCanonicalDir: canonicalBundleDir,
-      minBytes: 0,
-      maxBytes: effectiveMaxBytes,
-      extraTrustedRoot: canonicalBundleDir,
-      extraTrustedRootIsCanonical: true,
-    });
-    if (!fileHash.ok) {
-      pushVerifyDiag(fileHash.error);
-      continue;
+    const preHashed = preHashedFiles?.get(entry.relativePath);
+    let actualSha256: string;
+    let actualBytes: number;
+    if (preHashed !== undefined) {
+      if (preHashed.bytes > effectiveMaxBytes) {
+        pushVerifyDiag(
+          `Bundled artifact "${entry.relativePath}" size (${preHashed.bytes} B) is outside allowed bounds (0..${effectiveMaxBytes} B).`,
+        );
+        continue;
+      }
+      actualSha256 = preHashed.sha256;
+      actualBytes = preHashed.bytes;
+    } else {
+      const fileHash = hashRegularFileSafe({
+        filePath: absTarget,
+        label: `Bundled artifact "${entry.relativePath}"`,
+        expectedParentCanonicalDir: canonicalBundleDir,
+        minBytes: 0,
+        maxBytes: effectiveMaxBytes,
+        extraTrustedRoot: canonicalBundleDir,
+        extraTrustedRootIsCanonical: true,
+      });
+      if (!fileHash.ok) {
+        pushVerifyDiag(fileHash.error);
+        continue;
+      }
+      actualSha256 = fileHash.sha256;
+      actualBytes = fileHash.bytes;
     }
-    actualBytesByPath.set(entry.relativePath, fileHash.bytes);
-    if (fileHash.sha256 !== entry.sha256) {
+    actualBytesByPath.set(entry.relativePath, actualBytes);
+    if (actualSha256 !== entry.sha256) {
       pushVerifyDiag(
-        `SHA-256 mismatch for "${entry.relativePath}": expected ${entry.sha256}, actual ${fileHash.sha256}.`,
+        `SHA-256 mismatch for "${entry.relativePath}": expected ${entry.sha256}, actual ${actualSha256}.`,
       );
       continue;
     }
-    verifiedBytesByPath.set(entry.relativePath, fileHash.bytes);
+    verifiedBytesByPath.set(entry.relativePath, actualBytes);
     verifiedFileCount += 1;
   }
 
@@ -2818,32 +2845,88 @@ export function verifyReleaseBundleWithManifest(
     }
   };
 
-  // Step 2: Strict SHA256SUMS manifest verification (LF-only, ASCII-sorted, streaming 64 KiB hash, no symlinks/extras).
-  // Enforce per-artifact-kind tight caps so lowering maxReceiptBytes/maxArchiveUncompressedBytes rejects oversized
-  // receipts, archives, RELEASE_NOTES.md, or unexpected files BEFORE hashing up to 128 MiB, while allowing valid screenshots.
+  // Step 2 & 3: Offline relocated receipt/archive/provenance verification + strict SHA256SUMS manifest verification.
+  // Enforce per-artifact-kind tight caps (case-insensitive extensions matching isCleanFilenameWithExt) so lowering
+  // maxReceiptBytes/maxArchiveUncompressedBytes rejects oversized files BEFORE hashing up to 128 MiB.
+  // Run verifyReleaseReceiptWithManifest once via O_NOFOLLOW + fstatSync + dev/ino and reuse its exact single-read
+  // digests for receipt.json, <archive>.tar.gz, and <archive>.tar.gz.sha256 inside SHA256SUMS verification (eliminating
+  // 3x/2x redundant reads and closing the Step 2 <-> Step 3 <-> Step 4 TOCTOU window).
   const archiveByteCap =
     validatedMaxArchiveUncompressedBytes !== undefined
       ? Math.min(maxFileBytes, validatedMaxArchiveUncompressedBytes)
       : maxFileBytes;
+  const effectiveMaxReceiptBytes = Math.min(maxFileBytes, maxReceiptBytes);
   const resolveBundleEntryMaxBytes = (relativePath: string): number => {
     if (relativePath === NORMALIZED_RECEIPT_FILENAME || relativePath === RELEASE_NOTES_FILENAME) {
-      return Math.min(maxFileBytes, maxReceiptBytes);
+      return effectiveMaxReceiptBytes;
     }
-    if (relativePath.endsWith('.sha256') && !relativePath.includes('/')) {
+    const lowerRel = relativePath.toLowerCase();
+    if (lowerRel.endsWith('.sha256') && !relativePath.includes('/')) {
       return Math.min(maxFileBytes, MAX_SHA256_SIDECAR_BYTES, maxReceiptBytes);
     }
-    if (relativePath.endsWith('.tar.gz') && !relativePath.includes('/')) {
+    if (lowerRel.endsWith('.tar.gz') && !relativePath.includes('/')) {
       return archiveByteCap;
     }
     if (
       relativePath.startsWith(`${SCREENS_DIR_NAME}/`) &&
-      relativePath.endsWith('.png') &&
+      lowerRel.endsWith('.png') &&
       !relativePath.slice(SCREENS_DIR_NAME.length + 1).includes('/')
     ) {
       return Math.min(maxFileBytes, MAX_SCREENSHOT_FILE_BYTES);
     }
     return Math.min(maxFileBytes, Math.max(maxReceiptBytes, archiveByteCap));
   };
+
+  const receiptRes = verifyReleaseReceiptWithManifest({
+    receiptPath: expectedReceiptPath,
+    bundleDir: canonicalBundleDir,
+    requireFull,
+    requireSmoke,
+    requireScreenshots,
+    maxReceiptBytes: effectiveMaxReceiptBytes,
+    maxArchiveFileBytes: maxFileBytes,
+    ...(validatedMaxArchiveUncompressedBytes !== undefined
+      ? { maxArchiveUncompressedBytes: validatedMaxArchiveUncompressedBytes }
+      : {}),
+  });
+  const receiptVerification = receiptRes.report;
+
+  const preHashedFiles = new Map<string, PreHashedBundleFile>();
+  if (
+    receiptRes.receiptSha256 !== null &&
+    receiptRes.receiptBytes !== null &&
+    pathsEqual(path.dirname(receiptVerification.receiptPath), canonicalBundleDir) &&
+    path.basename(receiptVerification.receiptPath) === NORMALIZED_RECEIPT_FILENAME
+  ) {
+    preHashedFiles.set(NORMALIZED_RECEIPT_FILENAME, {
+      sha256: receiptRes.receiptSha256,
+      bytes: receiptRes.receiptBytes,
+    });
+  }
+  if (
+    receiptVerification.archivePath !== null &&
+    pathsEqual(path.dirname(receiptVerification.archivePath), canonicalBundleDir) &&
+    receiptVerification.archiveVerify !== null &&
+    receiptVerification.archiveVerify.archiveBytes > 0 &&
+    SHA256_HEX_RE.test(receiptVerification.archiveVerify.archiveSha256)
+  ) {
+    preHashedFiles.set(path.basename(receiptVerification.archivePath), {
+      sha256: receiptVerification.archiveVerify.archiveSha256,
+      bytes: receiptVerification.archiveVerify.archiveBytes,
+    });
+  }
+  if (
+    receiptVerification.sha256FilePath !== null &&
+    pathsEqual(path.dirname(receiptVerification.sha256FilePath), canonicalBundleDir) &&
+    receiptRes.sha256SidecarSha256 !== null &&
+    receiptRes.sha256SidecarBytes !== null
+  ) {
+    preHashedFiles.set(path.basename(receiptVerification.sha256FilePath), {
+      sha256: receiptRes.sha256SidecarSha256,
+      bytes: receiptRes.sha256SidecarBytes,
+    });
+  }
+
   const manifestWithDigest = verifySha256SumsManifestWithDigest(
     canonicalBundleDir,
     {
@@ -2852,6 +2935,7 @@ export function verifyReleaseBundleWithManifest(
       maxFileBytes,
     },
     resolveBundleEntryMaxBytes,
+    preHashedFiles,
   );
   const manifestVerification = manifestWithDigest.result;
   for (const err of manifestVerification.errors) {
@@ -2861,19 +2945,6 @@ export function verifyReleaseBundleWithManifest(
     pushError('SHA256SUMS manifest verification reported ok=false.');
   }
 
-  // Step 3: Offline relocated receipt, archive, provenance, policy gates, and PNG verification.
-  const receiptRes = verifyReleaseReceiptWithManifest({
-    receiptPath: expectedReceiptPath,
-    bundleDir: canonicalBundleDir,
-    requireFull,
-    requireSmoke,
-    requireScreenshots,
-    maxReceiptBytes,
-    ...(validatedMaxArchiveUncompressedBytes !== undefined
-      ? { maxArchiveUncompressedBytes: validatedMaxArchiveUncompressedBytes }
-      : {}),
-  });
-  const receiptVerification = receiptRes.report;
   for (const err of receiptVerification.errors) {
     pushError(err);
   }
@@ -3096,20 +3167,13 @@ export function verifyReleaseBundleWithManifest(
 
       const manifestReceiptEntry = manifestEntryByPath.get(NORMALIZED_RECEIPT_FILENAME);
       if (receiptVerification.ok && manifestReceiptEntry !== undefined) {
-        const postReceiptHash = hashRegularFileSafe({
-          filePath: receiptVerification.receiptPath,
-          label: `Bundled "${NORMALIZED_RECEIPT_FILENAME}"`,
-          expectedParentCanonicalDir: canonicalBundleDir,
-          minBytes: 1,
-          maxBytes: maxReceiptBytes,
-          extraTrustedRoot: canonicalBundleDir,
-          extraTrustedRootIsCanonical: true,
-        });
-        if (!postReceiptHash.ok) {
-          pushError(postReceiptHash.error);
-        } else if (postReceiptHash.sha256 !== manifestReceiptEntry.sha256) {
+        if (receiptRes.receiptSha256 === null) {
           pushError(
-            `Bundled "${NORMALIZED_RECEIPT_FILENAME}" changed on disk between SHA256SUMS verification and receipt verification.`,
+            `Bundled "${NORMALIZED_RECEIPT_FILENAME}" digest was unavailable from receipt verification.`,
+          );
+        } else if (receiptRes.receiptSha256 !== manifestReceiptEntry.sha256) {
+          pushError(
+            `Bundled "${NORMALIZED_RECEIPT_FILENAME}" digest (${receiptRes.receiptSha256}) does not match SHA256SUMS entry (${manifestReceiptEntry.sha256}).`,
           );
         }
       }

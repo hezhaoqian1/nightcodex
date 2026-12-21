@@ -5,14 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import zlib from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildArtifactManifest,
   verifyBuildOutput,
+  verifyBuildOutputFromSnapshot,
   type BuildManifest,
 } from '../tools/release/build';
 import { bundleReleaseArtifacts } from '../tools/release/bundle';
-import { runReleaseCut } from '../tools/release/cut';
+import { runReleaseCut, type ReleaseCutRunners } from '../tools/release/cut';
+import { verifyAndLoadDistDirForInspect } from '../tools/release/diff';
 import {
   formatInspectHumanReport,
   formatInspectMarkdownReport,
@@ -1190,6 +1193,437 @@ describe('formatInspectUsage, formatInspectHumanReport & formatInspectMarkdownRe
           throw err;
         }
       }).toThrow(/Invalid release inspect report\.errors/i);
+    }
+  });
+
+  it('Commit 25c (P1-3, P1-5): fails receipt-policies when --require-screenshots fails on-disk PNG verification, and reads receipt-file & dist-dir strictly 1x', async () => {
+    const synth = createSyntheticReleaseRepoAndDist();
+
+    // P1-5(b): dist-dir inspect walks dist/assets and reads index.html strictly 1x (no double walk / TOCTOU)
+    const realOpenSync = fs.openSync.bind(fs);
+    const realReaddirSync = fs.readdirSync.bind(fs);
+    let indexHtmlOpens = 0;
+    let assetsDirReads = 0;
+    const assetsDirAbs = path.join(synth.distDir, 'assets');
+    const openSpyDist = vi.spyOn(fs, 'openSync').mockImplementation((filePath, ...rest) => {
+      if (typeof filePath === 'string' && path.basename(filePath) === 'index.html') {
+        indexHtmlOpens += 1;
+      }
+      return realOpenSync(filePath, ...rest);
+    });
+    const readdirSpyDist = vi.spyOn(fs, 'readdirSync').mockImplementation((...args) => {
+      const target = typeof args[0] === 'string' ? path.resolve(args[0]) : '';
+      if (target.toLowerCase() === assetsDirAbs.toLowerCase()) {
+        assetsDirReads += 1;
+      }
+      return Reflect.apply(realReaddirSync, fs, args);
+    });
+    let distRep: ReleaseInspectReport;
+    try {
+      distRep = inspectReleaseArtifact({
+        targetPath: synth.distDir,
+        repoRoot: synth.fakeRepo,
+      });
+    } finally {
+      openSpyDist.mockRestore();
+      readdirSpyDist.mockRestore();
+    }
+    expect(distRep.ok, distRep.errors.join('\n')).toBe(true);
+    expect(indexHtmlOpens).toBe(1);
+    expect(assetsDirReads).toBe(1);
+
+    // P1-5(a): receipt-file inspect opens and parses receipt.json strictly 1x via WeakMap binding
+    const releaseDir = path.join(synth.fakeRepo, '.vite', 'release');
+    const packed = packReleaseArchive({
+      repoRoot: synth.fakeRepo,
+      distDir: synth.distDir,
+      outDir: releaseDir,
+    });
+    expect(packed.ok).toBe(true);
+    const receiptPath = path.join(releaseDir, 'receipt.json');
+    const ihdrTypeAndData = Buffer.from([
+      0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x05, 0x00,
+      0x00, 0x00, 0x02, 0xd0,
+      0x08, 0x06, 0x00, 0x00, 0x00,
+    ]);
+    const ihdrCrc = Buffer.alloc(4);
+    ihdrCrc.writeUInt32BE(zlib.crc32(ihdrTypeAndData) >>> 0, 0);
+    const validPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]),
+      ihdrTypeAndData,
+      ihdrCrc,
+      Buffer.alloc(12_000, 0x11),
+    ]);
+    const screensDir = path.join(releaseDir, 'screens');
+    fs.mkdirSync(screensDir, { recursive: true });
+    const shotKinds = ['explore', 'battle', 'final'] as const;
+    const shotFiles = shotKinds.map((kind, idx) => {
+      const buf = Buffer.from(validPng);
+      buf[buf.byteLength - 1] = idx + 1;
+      const filename = `prod-${kind}-20261221T000000Z.png`;
+      const filePath = path.join(screensDir, filename);
+      fs.writeFileSync(filePath, buf);
+      return { kind, filename, filePath, bytes: buf.byteLength };
+    });
+    const cutRes = await runReleaseCut(
+      {
+        mode: 'full',
+        outDir: synth.distDir,
+        releaseDir,
+        reportOut: receiptPath,
+        smoke: true,
+        smokeScreenshotsDir: screensDir,
+        verifyReceipt: false,
+        runners: {
+          runPreflight: async () => ({
+            ok: true,
+            mode: 'full',
+            repoRoot: synth.fakeRepo,
+            outDir: synth.distDir,
+            wallDurationMs: 10,
+            steps: [],
+            buildSummary: {
+              ok: true,
+              reproducible: true,
+              budgetsOk: true,
+              aggregateSha256: synth.manifest.aggregateSha256,
+              manifestSha256: crypto
+                .createHash('sha256')
+                .update(fs.readFileSync(path.join(synth.distDir, 'build-manifest.json')))
+                .digest('hex'),
+            },
+            failureReasons: [],
+          }),
+          runSmoke: async () => ({
+            ok: true,
+            port: 16899,
+            seed: 42,
+            floors: 5,
+            subpathPrefix: '/nightcodex/v0.1.0/',
+            screenshotsDir: screensDir,
+            devParitySkipped: false,
+            wallDurationMs: 10,
+            environment: {
+              platform: process.platform,
+              nodeVersion: process.version,
+              chromePath: 'chrome',
+              chromeVersion: '130',
+              effectiveHz: 60,
+            },
+            archive: {
+              archivePath: packed.archivePath,
+              sha256FilePath: packed.sha256FilePath,
+              archiveSha256: packed.archiveSha256,
+              aggregateSha256: packed.aggregateSha256,
+              fileCount: packed.fileCount,
+            },
+            rootPreview: {
+              url: 'http://127.0.0.1:16899/',
+              ok: true,
+              canvasNonBlank: true,
+              playthrough: {
+                passed: true,
+                outcome: 'victory',
+                floorReached: 5,
+                finalFloor: 5,
+                stepsTaken: 10,
+                battlesWon: 1,
+                pactsSucceeded: 0,
+                relicsCollected: 0,
+                finalStateHash: 'h1',
+                browserDomDigest: 'd1',
+                errorCount: 0,
+                desyncErrorCount: 0,
+                emittedChunkCount: 11,
+                httpErrors: [],
+                loadingFailures: [],
+                perfBudgetPassed: true,
+                perfBudgetNotes: [],
+                framePacing: { effectiveHz: 60, maxFrameMs: 16 },
+                longTasks: { gameplayCount: 0 },
+              },
+              pageHideSave: { passed: true },
+              resizeCheckpoints: [],
+              screenshots: {
+                passed: true,
+                outputDir: screensDir,
+                files: shotFiles,
+                failureReasons: [],
+              },
+            },
+            subpath: {
+              url: 'http://127.0.0.1:16899/nightcodex/v0.1.0/',
+              ok: true,
+              rootIndex404Verified: true,
+              rootAsset404Verified: true,
+              canvasNonBlank: true,
+              playthrough: {
+                passed: true,
+                outcome: 'victory',
+                floorReached: 5,
+                finalFloor: 5,
+                stepsTaken: 10,
+                battlesWon: 1,
+                pactsSucceeded: 0,
+                relicsCollected: 0,
+                finalStateHash: 'h1',
+                browserDomDigest: 'd1',
+                errorCount: 0,
+                desyncErrorCount: 0,
+                emittedChunkCount: 11,
+                httpErrors: [],
+                loadingFailures: [],
+                perfBudgetPassed: true,
+                perfBudgetNotes: [],
+                framePacing: { effectiveHz: 60, maxFrameMs: 16 },
+                longTasks: { gameplayCount: 0 },
+              },
+              parityVsRootPreview: { passed: true, diffs: [] },
+            },
+            devParity: {
+              url: 'http://127.0.0.1:16898/',
+              ok: true,
+              playthrough: {
+                passed: true,
+                outcome: 'victory',
+                floorReached: 5,
+                finalFloor: 5,
+                stepsTaken: 10,
+                battlesWon: 1,
+                pactsSucceeded: 0,
+                relicsCollected: 0,
+                finalStateHash: 'h1',
+                browserDomDigest: 'd1',
+                errorCount: 0,
+                desyncErrorCount: 0,
+                emittedChunkCount: 11,
+                httpErrors: [],
+                loadingFailures: [],
+                perfBudgetPassed: true,
+                perfBudgetNotes: [],
+                framePacing: { effectiveHz: 60, maxFrameMs: 16 },
+                longTasks: { gameplayCount: 0 },
+              },
+              parityVsRootPreview: { passed: true, diffs: [] },
+              parityVsSubpath: { passed: true, diffs: [] },
+              destroyLifecycle: {
+                passed: true,
+                mounted: true,
+                canvasNonBlankBeforeDestroy: true,
+                stageShellPresentAfterDestroy: false,
+                canvasCountAfterDestroy: 0,
+                testRootChildCountAfterDestroy: 0,
+                errors: [],
+              },
+            },
+            failureReasons: [],
+          } as unknown as Awaited<ReturnType<NonNullable<ReleaseCutRunners['runSmoke']>>>),
+        },
+      },
+      synth.fakeRepo,
+    );
+    expect(cutRes.ok, cutRes.failureReasons.join('\n')).toBe(true);
+
+    let receiptOpens = 0;
+    const openSpyReceipt = vi.spyOn(fs, 'openSync').mockImplementation((filePath, ...rest) => {
+      if (typeof filePath === 'string' && path.basename(filePath) === 'receipt.json') {
+        receiptOpens += 1;
+      }
+      return realOpenSync(filePath, ...rest);
+    });
+    let receiptRep: ReleaseInspectReport;
+    try {
+      receiptRep = inspectReleaseArtifact({
+        targetPath: receiptPath,
+        repoRoot: synth.fakeRepo,
+        requireScreenshots: true,
+      });
+    } finally {
+      openSpyReceipt.mockRestore();
+    }
+    expect(receiptRep.ok, receiptRep.errors.join('\n')).toBe(true);
+    expect(receiptOpens).toBe(1);
+
+    // P1-3: Missing/corrupt on-disk PNG with receipt JSON declaring screenshots.passed=true MUST fail receipt-policies gate
+    fs.rmSync(shotFiles[0]!.filePath);
+    const missingPngInsp = inspectReleaseArtifact({
+      targetPath: receiptPath,
+      repoRoot: synth.fakeRepo,
+      requireScreenshots: true,
+    });
+    expect(missingPngInsp.ok).toBe(false);
+    const polGate = missingPngInsp.gates.checks.find((c) => c.id === 'receipt-policies');
+    expect(polGate).toBeDefined();
+    expect(polGate?.ok).toBe(false);
+    expect(polGate?.message).toMatch(/screenshot/i);
+    expect(missingPngInsp.gates.failures.some((f) => /Receipt policy gate failed/i.test(f))).toBe(true);
+  });
+
+  it('Commit 25c R2-F2 & R2-F3: avoids false self-case-mismatch diagnostics on cap/read failure, hardens verifyAndLoadDistDirForInspect options/paths, and skips eager gzipSync(9) when build-manifest.json is invalid/missing', () => {
+    const synth = createSyntheticReleaseRepoAndDist();
+
+    // R2-F2a: low maxArchiveBytes MUST NOT emit false "filename case mismatch ... (found 'index.html')"
+    const lowCapRep = inspectReleaseArtifact({
+      targetPath: synth.distDir,
+      repoRoot: synth.fakeRepo,
+      maxArchiveBytes: 500,
+    });
+    expect(lowCapRep.ok).toBe(false);
+    expect(lowCapRep.errors.some((e) => /exceeds safety cap/i.test(e))).toBe(true);
+    expect(
+      lowCapRep.errors.some((e) => /filename case mismatch/i.test(e)),
+      lowCapRep.errors.join('\n'),
+    ).toBe(false);
+
+    // R2-F2b: verifyBuildOutputFromSnapshot with exact-case file present in exactDiskFiles but missing from verifiedRegularFileSizes MUST NOT emit false case mismatch
+    const snapRes = verifyBuildOutputFromSnapshot({
+      resolvedOutDir: synth.distDir,
+      realOutDir: fs.realpathSync.native(synth.distDir),
+      exactDiskFiles: new Set(['index.html', 'assets/index-aaaaaaaa.js', 'assets/index-aaaaaaaa.css']),
+      verifiedRegularFileSizes: new Map([['assets/index-aaaaaaaa.css', 100]]),
+      indexHtmlContent:
+        '<!doctype html><html><head><script type="module" src="./assets/index-aaaaaaaa.js"></script><link rel="stylesheet" href="./assets/index-aaaaaaaa.css"></head><body></body></html>',
+      viteManifestRaw: JSON.stringify({
+        'index.html': {
+          file: 'assets/index-aaaaaaaa.js',
+          isEntry: true,
+          css: ['assets/index-aaaaaaaa.css'],
+        },
+      }),
+      licenseText: 'Phaser MIT License',
+    });
+    expect(snapRes.ok).toBe(false);
+    expect(
+      snapRes.errors.some((e) => /filename case mismatch/i.test(e)),
+      snapRes.errors.join('\n'),
+    ).toBe(false);
+    expect(snapRes.errors.some((e) => /could not be read/i.test(e))).toBe(true);
+
+    // R2-F3a: verifyAndLoadDistDirForInspect rejects null/throwing options & invalid paths with domain Error (zero raw TypeError)
+    const throwingOpts = Object.defineProperty({}, 'maxManifestBytes', {
+      enumerable: true,
+      get() {
+        throw new TypeError('r2f3-opts-boom');
+      },
+    });
+    for (const call of [
+      () =>
+        verifyAndLoadDistDirForInspect(
+          synth.distDir,
+          null as unknown as Parameters<typeof verifyAndLoadDistDirForInspect>[1],
+        ),
+      () =>
+        verifyAndLoadDistDirForInspect(
+          synth.distDir,
+          throwingOpts as unknown as Parameters<typeof verifyAndLoadDistDirForInspect>[1],
+        ),
+      () => verifyAndLoadDistDirForInspect(''),
+      () => verifyAndLoadDistDirForInspect('bad\x00dir'),
+    ]) {
+      expect(() => {
+        try {
+          call();
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid/i);
+    }
+
+    // R2-F3b: When build-manifest.json is corrupt/missing, verifyAndLoadDistDirForInspect MUST NOT run eager gzipSync(9) over assets/*
+    const corruptDist = makeTempDir('nc-inspect-r2f3-corrupt-');
+    fs.cpSync(synth.distDir, corruptDist, { recursive: true });
+    fs.writeFileSync(path.join(corruptDist, 'build-manifest.json'), '{not-valid-json', 'utf8');
+    const gzipSpy = vi.spyOn(zlib, 'gzipSync');
+    try {
+      const corruptRes = verifyAndLoadDistDirForInspect(corruptDist);
+      expect(corruptRes.manifest).toBeNull();
+      expect(corruptRes.manifestErrors.length).toBeGreaterThan(0);
+      expect(gzipSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      gzipSpy.mockRestore();
+    }
+
+    // Post-C25c Audit F1 (P1): verifyAndLoadDistDirForInspect MUST NOT return buildVerification.ok === true
+    // when a required text file (e.g. index.html containing forbidden <base href="/">) trips cumulative maxArchiveBytes
+    const capBypassDist = makeTempDir('nc-inspect-postc25c-f1-');
+    fs.cpSync(synth.distDir, capBypassDist, { recursive: true });
+    // Overwrite index.html with forbidden <base href="/"> & no script, and keep build-manifest.json structurally valid
+    const badIndexHtml = '<!doctype html><html><head><base href="/"></head><body>bad</body></html>';
+    fs.writeFileSync(path.join(capBypassDist, 'index.html'), badIndexHtml, 'utf8');
+    // Compute size of .vite/* + assets/* so maxArchiveBytes runs out strictly before index.html (which sorts after .vite/ and assets/)
+    let preIndexBytes = 0;
+    const sumBeforeIndex = (dir: string): void => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          sumBeforeIndex(abs);
+        } else if (ent.isFile()) {
+          const rel = path.relative(capBypassDist, abs).replace(/\\/g, '/');
+          if (rel !== 'build-manifest.json' && rel !== 'index.html') {
+            preIndexBytes += fs.statSync(abs).size;
+          }
+        }
+      }
+    };
+    sumBeforeIndex(capBypassDist);
+    const f1Res = verifyAndLoadDistDirForInspect(capBypassDist, {
+      maxArchiveBytes: preIndexBytes + 1,
+    });
+    expect(f1Res.buildVerification.ok).toBe(false);
+    expect(f1Res.buildVerification.errors.length).toBeGreaterThan(0);
+    expect(f1Res.manifestErrors.length).toBeGreaterThan(0);
+
+    // Post-C25c Audit F2 (P2) + R2: verifyBuildOutputFromSnapshot rejects null, primitives, throwing getters,
+    // and revoked/throwing-getPrototypeOf Set/Map Proxies with domain Error (zero raw TypeError)
+    const throwingSnap = Object.defineProperty({}, 'resolvedOutDir', {
+      enumerable: true,
+      get() {
+        throw new TypeError('snap-boom');
+      },
+    });
+    const revSet = Proxy.revocable(new Set(['a']), {});
+    revSet.revoke();
+    const revMap = Proxy.revocable(new Map([['a', 1]]), {});
+    revMap.revoke();
+    const protoThrowProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new TypeError('proto-boom');
+        },
+      },
+    );
+    const validSnapBase = {
+      resolvedOutDir: synth.distDir,
+      realOutDir: fs.realpathSync.native(synth.distDir),
+      exactDiskFiles: null,
+      indexHtmlContent: null,
+      viteManifestRaw: null,
+      licenseText: null,
+    };
+    for (const badSnap of [
+      null,
+      42,
+      throwingSnap,
+      { ...validSnapBase, exactDiskFiles: revSet.proxy },
+      { ...validSnapBase, exactDiskFiles: protoThrowProxy },
+      { ...validSnapBase, verifiedRegularFileSizes: revMap.proxy },
+      { ...validSnapBase, verifiedRegularFileSizes: protoThrowProxy },
+    ]) {
+      expect(() => {
+        try {
+          verifyBuildOutputFromSnapshot(
+            badSnap as unknown as Parameters<typeof verifyBuildOutputFromSnapshot>[0],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid build output snapshot/i);
     }
   });
 });

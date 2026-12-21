@@ -2938,6 +2938,7 @@ function validateReferencedFile(
   label: string,
   exactDiskFiles: ReadonlySet<string> | null,
   errors: string[],
+  verifiedRegularFileSizes?: ReadonlyMap<string, number>,
 ): void {
   if (relRef.trim().length === 0) {
     errors.push(`${label}: reference path must be non-empty.`);
@@ -2960,6 +2961,34 @@ function validateReferencedFile(
   const absPath = path.resolve(resolvedOutDir, relRef);
   if (!isStrictSubpath(resolvedOutDir, absPath)) {
     errors.push(`${label}: reference "${relRef}" escapes output directory.`);
+    return;
+  }
+
+  if (verifiedRegularFileSizes !== undefined) {
+    const normalizedRef = normalizeLeadingDotSlash(relRef);
+    const knownSize = verifiedRegularFileSizes.get(normalizedRef);
+    if (knownSize !== undefined) {
+      if (knownSize <= 0) {
+        errors.push(`${label}: referenced file is empty ("${relRef}").`);
+      }
+      return;
+    }
+    if (exactDiskFiles !== null) {
+      if (exactDiskFiles.has(normalizedRef)) {
+        errors.push(`${label}: referenced file could not be read ("${relRef}").`);
+        return;
+      }
+      const lowerRef = normalizedRef.toLowerCase();
+      for (const candidate of exactDiskFiles) {
+        if (candidate !== normalizedRef && candidate.toLowerCase() === lowerRef) {
+          errors.push(
+            `${label}: referenced file "${relRef}" has a filename case mismatch against on-disk files.`,
+          );
+          return;
+        }
+      }
+    }
+    errors.push(`${label}: referenced file does not exist ("${relRef}").`);
     return;
   }
 
@@ -3150,104 +3179,168 @@ function readRequiredRegularTextFile(
   }
 }
 
-export function verifyBuildOutput(outDir: string): BuildVerificationResult {
+export interface BuildOutputSnapshotInput {
+  readonly resolvedOutDir: string;
+  readonly realOutDir: string;
+  readonly exactDiskFiles: ReadonlySet<string> | null;
+  readonly verifiedRegularFileSizes?: ReadonlyMap<string, number>;
+  readonly indexHtmlContent: string | null;
+  readonly viteManifestRaw: string | null;
+  readonly licenseText: string | null;
+  readonly preErrors?: readonly string[];
+}
+
+export function verifyBuildOutputFromSnapshot(
+  snapshot: BuildOutputSnapshotInput,
+): BuildVerificationResult {
+  const rawSnapshot: unknown = snapshot;
+  if (!isPlainObject(rawSnapshot)) {
+    throw new Error(
+      `Invalid build output snapshot "${formatUntrustedValue(rawSnapshot)}" (expected plain object).`,
+    );
+  }
+  const rawResolvedOutDir = safeReadProp(
+    rawSnapshot,
+    'resolvedOutDir',
+    'build output snapshot.resolvedOutDir',
+  );
+  if (typeof rawResolvedOutDir !== 'string' || rawResolvedOutDir.trim().length === 0) {
+    throw new Error(
+      `Invalid build output snapshot.resolvedOutDir "${formatUntrustedValue(rawResolvedOutDir)}" (expected non-empty string).`,
+    );
+  }
+  const resolvedOutDir = rawResolvedOutDir;
+
+  const rawRealOutDir = safeReadProp(
+    rawSnapshot,
+    'realOutDir',
+    'build output snapshot.realOutDir',
+  );
+  if (typeof rawRealOutDir !== 'string' || rawRealOutDir.trim().length === 0) {
+    throw new Error(
+      `Invalid build output snapshot.realOutDir "${formatUntrustedValue(rawRealOutDir)}" (expected non-empty string).`,
+    );
+  }
+  const realOutDir = rawRealOutDir;
+
+  const rawExactDiskFiles = safeReadProp(
+    rawSnapshot,
+    'exactDiskFiles',
+    'build output snapshot.exactDiskFiles',
+  );
+  let exactFileLookup: ReadonlySet<string> | null = null;
+  if (rawExactDiskFiles !== null) {
+    if (!utilTypes.isSet(rawExactDiskFiles)) {
+      throw new Error(
+        `Invalid build output snapshot.exactDiskFiles "${formatUntrustedValue(rawExactDiskFiles)}" (expected Set<string> or null).`,
+      );
+    }
+    const copiedSet = new Set<string>();
+    try {
+      let count = 0;
+      for (const item of Set.prototype.values.call(rawExactDiskFiles) as IterableIterator<unknown>) {
+        count += 1;
+        if (count > MAX_SAFE_RELEASE_ARRAY_LENGTH) {
+          throw new Error(
+            `Invalid build output snapshot.exactDiskFiles: size exceeds safety limit ${MAX_SAFE_RELEASE_ARRAY_LENGTH}.`,
+          );
+        }
+        if (typeof item !== 'string') {
+          throw new Error(
+            `Invalid build output snapshot.exactDiskFiles entry "${formatUntrustedValue(item)}" (expected string).`,
+          );
+        }
+        copiedSet.add(item);
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message.startsWith('Invalid build output snapshot.exactDiskFiles')) {
+        throw err;
+      }
+      throw new Error(
+        `Invalid build output snapshot.exactDiskFiles: failed iterating set (${formatUnknownError(err)}).`,
+      );
+    }
+    exactFileLookup = copiedSet;
+  }
+
+  const rawVerifiedSizes = safeReadProp(
+    rawSnapshot,
+    'verifiedRegularFileSizes',
+    'build output snapshot.verifiedRegularFileSizes',
+  );
+  let verifiedRegularFileSizes: ReadonlyMap<string, number> | undefined;
+  if (rawVerifiedSizes !== undefined) {
+    if (!utilTypes.isMap(rawVerifiedSizes)) {
+      throw new Error(
+        `Invalid build output snapshot.verifiedRegularFileSizes "${formatUntrustedValue(rawVerifiedSizes)}" (expected Map<string, number>).`,
+      );
+    }
+    const copiedMap = new Map<string, number>();
+    try {
+      let count = 0;
+      for (const pair of Map.prototype.entries.call(rawVerifiedSizes) as IterableIterator<[unknown, unknown]>) {
+        count += 1;
+        if (count > MAX_SAFE_RELEASE_ARRAY_LENGTH) {
+          throw new Error(
+            `Invalid build output snapshot.verifiedRegularFileSizes: size exceeds safety limit ${MAX_SAFE_RELEASE_ARRAY_LENGTH}.`,
+          );
+        }
+        const [k, v] = pair;
+        if (typeof k !== 'string' || typeof v !== 'number' || !Number.isFinite(v)) {
+          throw new Error(
+            `Invalid build output snapshot.verifiedRegularFileSizes entry (${formatUntrustedValue(k)} => ${formatUntrustedValue(v)}).`,
+          );
+        }
+        copiedMap.set(k, v);
+      }
+    } catch (err: unknown) {
+      if (
+        err instanceof Error &&
+        err.message.startsWith('Invalid build output snapshot.verifiedRegularFileSizes')
+      ) {
+        throw err;
+      }
+      throw new Error(
+        `Invalid build output snapshot.verifiedRegularFileSizes: failed iterating map (${formatUnknownError(err)}).`,
+      );
+    }
+    verifiedRegularFileSizes = copiedMap;
+  }
+
+  const readNullableText = (key: string): string | null => {
+    const val = safeReadProp(rawSnapshot, key, `build output snapshot.${key}`);
+    if (val !== null && typeof val !== 'string') {
+      throw new Error(
+        `Invalid build output snapshot.${key} "${formatUntrustedValue(val)}" (expected string or null).`,
+      );
+    }
+    return val;
+  };
+  const indexHtmlContent = readNullableText('indexHtmlContent');
+  const viteManifestRaw = readNullableText('viteManifestRaw');
+  const licenseText = readNullableText('licenseText');
+
+  const rawPreErrors = safeReadProp(
+    rawSnapshot,
+    'preErrors',
+    'build output snapshot.preErrors',
+  );
   const errors: string[] = [];
+  if (rawPreErrors !== undefined) {
+    const preErrorEntries = safeReadDenseArray(rawPreErrors, 'build output snapshot.preErrors');
+    for (let i = 0; i < preErrorEntries.length; i += 1) {
+      const item: unknown = preErrorEntries[i];
+      if (typeof item !== 'string') {
+        throw new Error(
+          `Invalid build output snapshot.preErrors[${i}] "${formatUntrustedValue(item)}" (expected string).`,
+        );
+      }
+      errors.push(item);
+    }
+  }
   const scripts: string[] = [];
   const stylesheets: string[] = [];
   const modulePreloads: string[] = [];
-
-  if (typeof outDir !== 'string' || outDir.trim().length === 0 || CONTROL_CHARS_RE.test(outDir)) {
-    return {
-      ok: false,
-      errors: [
-        `Invalid outDir "${formatUntrustedValue(outDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
-      ],
-      scripts,
-      stylesheets,
-    };
-  }
-  const rawWinErr = validateWindowsPathSegments(outDir, outDir, 'outDir');
-  if (rawWinErr !== null) {
-    return {
-      ok: false,
-      errors: [rawWinErr],
-      scripts,
-      stylesheets,
-    };
-  }
-  const resolvedOutDir = path.resolve(outDir);
-  const resolvedWinErr = validateWindowsPathSegments(resolvedOutDir, outDir, 'outDir');
-  if (resolvedWinErr !== null) {
-    return {
-      ok: false,
-      errors: [resolvedWinErr],
-      scripts,
-      stylesheets,
-    };
-  }
-  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedOutDir);
-  if (ancestorCheck.kind === 'symlink') {
-    return {
-      ok: false,
-      errors: [
-        `Build output directory "${resolvedOutDir}" traverses forbidden symlink ancestor "${ancestorCheck.ancestor}".`,
-      ],
-      scripts,
-      stylesheets,
-    };
-  }
-  if (ancestorCheck.kind === 'error') {
-    return {
-      ok: false,
-      errors: [
-        `Failed to inspect build output ancestor "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
-      ],
-      scripts,
-      stylesheets,
-    };
-  }
-  let rootStat: fs.Stats;
-  try {
-    rootStat = fs.lstatSync(resolvedOutDir);
-  } catch {
-    return {
-      ok: false,
-      errors: [`Build output directory does not exist: "${resolvedOutDir}".`],
-      scripts,
-      stylesheets,
-    };
-  }
-
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    return {
-      ok: false,
-      errors: [`Build output path is not a regular directory: "${resolvedOutDir}".`],
-      scripts,
-      stylesheets,
-    };
-  }
-
-  const realOutDir = safeRealpath(resolvedOutDir);
-
-  // 1 & 2. Recursive scan: reject symlinks and zero-byte files everywhere, record exact-case file set.
-  const exactDiskFiles = new Set<string>();
-  const scanComplete = scanOutputTreeForIntegrity(
-    resolvedOutDir,
-    resolvedOutDir,
-    exactDiskFiles,
-    errors,
-  );
-  const exactFileLookup: ReadonlySet<string> | null = scanComplete ? exactDiskFiles : null;
-
-  // 3. Inspect index.html with stateful HTML start-tag tokenizer.
-  const indexHtmlPath = path.join(resolvedOutDir, 'index.html');
-  const indexHtmlContent = readRequiredRegularTextFile(
-    indexHtmlPath,
-    'index.html',
-    realOutDir,
-    exactFileLookup,
-    errors,
-  );
 
   if (indexHtmlContent !== null) {
     const htmlScan = scanHtmlStartTags(indexHtmlContent);
@@ -3326,6 +3419,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             'index.html <script>',
             exactFileLookup,
             errors,
+            verifiedRegularFileSizes,
           );
         }
       } else if (tag.tagName === 'link') {
@@ -3374,6 +3468,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
               'index.html <link imagesrcset>',
               exactFileLookup,
               errors,
+              verifiedRegularFileSizes,
             );
           }
         }
@@ -3442,6 +3537,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             'index.html <link>',
             exactFileLookup,
             errors,
+            verifiedRegularFileSizes,
           );
         }
       }
@@ -3456,15 +3552,6 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
   }
 
   // 4. Inspect .vite/manifest.json.
-  const viteManifestPath = path.join(resolvedOutDir, '.vite', 'manifest.json');
-  const viteManifestRaw = readRequiredRegularTextFile(
-    viteManifestPath,
-    '.vite/manifest.json',
-    realOutDir,
-    exactFileLookup,
-    errors,
-  );
-
   if (viteManifestRaw !== null) {
     let parsedManifest: unknown;
     let manifestParsed = false;
@@ -3642,6 +3729,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
               `.vite/manifest.json[${chunkKey}].file`,
               exactFileLookup,
               errors,
+              verifiedRegularFileSizes,
             );
           }
 
@@ -3670,6 +3758,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
                 `.vite/manifest.json[${chunkKey}].${arrayField}`,
                 exactFileLookup,
                 errors,
+                verifiedRegularFileSizes,
               );
             }
           }
@@ -3705,14 +3794,6 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
   }
 
   // 5. Inspect .vite/license.md.
-  const licensePath = path.join(resolvedOutDir, '.vite', 'license.md');
-  const licenseText = readRequiredRegularTextFile(
-    licensePath,
-    '.vite/license.md',
-    realOutDir,
-    exactFileLookup,
-    errors,
-  );
   if (licenseText !== null) {
     if (licenseText.trim().length === 0) {
       errors.push('.vite/license.md must contain non-whitespace license text.');
@@ -3727,6 +3808,114 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
     scripts,
     stylesheets,
   };
+}
+
+export function verifyBuildOutput(outDir: string): BuildVerificationResult {
+  const errors: string[] = [];
+  const scripts: string[] = [];
+  const stylesheets: string[] = [];
+
+  if (typeof outDir !== 'string' || outDir.trim().length === 0 || CONTROL_CHARS_RE.test(outDir)) {
+    return {
+      ok: false,
+      errors: [
+        `Invalid outDir "${formatUntrustedValue(outDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+      ],
+      scripts,
+      stylesheets,
+    };
+  }
+  const rawWinErr = validateWindowsPathSegments(outDir, outDir, 'outDir');
+  if (rawWinErr !== null) {
+    return { ok: false, errors: [rawWinErr], scripts, stylesheets };
+  }
+  const resolvedOutDir = path.resolve(outDir);
+  const resolvedWinErr = validateWindowsPathSegments(resolvedOutDir, outDir, 'outDir');
+  if (resolvedWinErr !== null) {
+    return { ok: false, errors: [resolvedWinErr], scripts, stylesheets };
+  }
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedOutDir);
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      errors: [
+        `Build output directory "${resolvedOutDir}" traverses forbidden symlink ancestor "${ancestorCheck.ancestor}".`,
+      ],
+      scripts,
+      stylesheets,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      errors: [
+        `Failed to inspect build output ancestor "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+      ],
+      scripts,
+      stylesheets,
+    };
+  }
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.lstatSync(resolvedOutDir);
+  } catch {
+    return {
+      ok: false,
+      errors: [`Build output directory does not exist: "${resolvedOutDir}".`],
+      scripts,
+      stylesheets,
+    };
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return {
+      ok: false,
+      errors: [`Build output path is not a regular directory: "${resolvedOutDir}".`],
+      scripts,
+      stylesheets,
+    };
+  }
+
+  const realOutDir = safeRealpath(resolvedOutDir);
+  const exactDiskFiles = new Set<string>();
+  const scanComplete = scanOutputTreeForIntegrity(
+    resolvedOutDir,
+    resolvedOutDir,
+    exactDiskFiles,
+    errors,
+  );
+  const exactFileLookup: ReadonlySet<string> | null = scanComplete ? exactDiskFiles : null;
+
+  const indexHtmlContent = readRequiredRegularTextFile(
+    path.join(resolvedOutDir, 'index.html'),
+    'index.html',
+    realOutDir,
+    exactFileLookup,
+    errors,
+  );
+  const viteManifestRaw = readRequiredRegularTextFile(
+    path.join(resolvedOutDir, '.vite', 'manifest.json'),
+    '.vite/manifest.json',
+    realOutDir,
+    exactFileLookup,
+    errors,
+  );
+  const licenseText = readRequiredRegularTextFile(
+    path.join(resolvedOutDir, '.vite', 'license.md'),
+    '.vite/license.md',
+    realOutDir,
+    exactFileLookup,
+    errors,
+  );
+
+  return verifyBuildOutputFromSnapshot({
+    resolvedOutDir,
+    realOutDir,
+    exactDiskFiles: exactFileLookup,
+    indexHtmlContent,
+    viteManifestRaw,
+    licenseText,
+    preErrors: errors,
+  });
 }
 
 interface CollectedArtifactFile {

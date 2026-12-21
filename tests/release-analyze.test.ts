@@ -1371,4 +1371,29 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
     const mdOver4B = formatAnalyzeMarkdownReport(over4B);
     expect(mdOver4B).toContain('| 0.004 kB | 0.001 kB |');
   });
+
+  it('Commit 25c (P2-6): formatAnalyzeMarkdownReport Gates table never emits -0.00/-0.000 kB or rounded-equal FAIL contradictions', () => {
+    const baseRep = analyzeRolldownSnapshot(makeSyntheticSnapshot());
+    const syntheticGatesRep = {
+      ...baseRep,
+      ok: false,
+      gates: {
+        ok: false,
+        checks: [
+          { id: 'max-module-kb' as const, ok: true, actual: -0.001, limit: 100, unit: 'kB' as const, message: 'tiny neg 2' },
+          { id: 'max-module-kb' as const, ok: true, actual: -0.0001, limit: 100, unit: 'kB' as const, message: 'tiny neg 3' },
+          { id: 'max-module-kb' as const, ok: false, actual: 100.0004, limit: 100, unit: 'kB' as const, message: 'sub-0.0005 fail' },
+          { id: 'max-module-kb' as const, ok: true, actual: 99.9996, limit: 99.9999, unit: 'kB' as const, message: 'sub-0.0005 pass' },
+        ],
+        failures: ['sub-0.0005 fail'],
+      },
+    };
+    const md = formatAnalyzeMarkdownReport(syntheticGatesRep);
+    expect(md).not.toContain('-0.00 kB');
+    expect(md).not.toContain('-0.000 kB');
+    expect(md).toContain('| -0.001 kB | 100.00 kB |');
+    expect(md).toContain('| -0.0001 kB | 100.00 kB |');
+    expect(md).toContain('| 100.0004 kB | 100.00 kB |');
+    expect(md).toContain('| 99.9996 kB | 99.9999 kB |');
+  });
 });

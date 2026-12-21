@@ -5199,4 +5199,168 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       }),
     ).rejects.toThrow(/Invalid portWaitTimeoutMs/i);
   });
+
+  it('Commit 25c (P1-2): hardens comparePreviewPlaythroughParity, startVitePreviewServer/DevServer, computePlaythroughDigestPassed, and evaluatePlaythroughStageFailures against null, throwing getters, and multi-read port TOCTOU', async () => {
+    const validParity: ParityFields = {
+      finalStateHash: 'h1',
+      browserDomDigest: 'd1',
+      outcome: 'victory',
+      floorReached: 5,
+      finalFloor: 5,
+      stepsTaken: 42,
+      battlesWon: 3,
+      pactsSucceeded: 1,
+      relicsCollected: 2,
+    };
+    const throwingParity = Object.defineProperty({ ...validParity }, 'finalStateHash', {
+      enumerable: true,
+      get() {
+        throw new TypeError('parity-getter-boom');
+      },
+    });
+    expect(() => {
+      try {
+        comparePreviewPlaythroughParity(throwingParity, validParity);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid baseline\.finalStateHash/i);
+
+    let portReadsPreview = 0;
+    const aborted = new AbortController();
+    aborted.abort();
+    const singleReadPreviewOpts = {
+      repoRoot: REPO_ROOT,
+      distDir: os.tmpdir(),
+      signal: aborted.signal,
+      get port(): number {
+        portReadsPreview += 1;
+        if (portReadsPreview > 1) {
+          throw new TypeError('preview-port-reread');
+        }
+        return 16891;
+      },
+    };
+    await expect(startVitePreviewServer(singleReadPreviewOpts)).rejects.toThrow(/aborted/i);
+    expect(portReadsPreview).toBe(1);
+
+    let portReadsDev = 0;
+    const singleReadDevOpts = {
+      repoRoot: REPO_ROOT,
+      signal: aborted.signal,
+      get port(): number {
+        portReadsDev += 1;
+        if (portReadsDev > 1) {
+          throw new TypeError('dev-port-reread');
+        }
+        return 16892;
+      },
+    };
+    await expect(startViteDevServer(singleReadDevOpts)).rejects.toThrow(/aborted/i);
+    expect(portReadsDev).toBe(1);
+
+    // Invalid port & throwing getter in startVitePreviewServer / startViteDevServer -> domain Error, zero raw TypeError
+    const throwingServerOpts = Object.defineProperty({}, 'port', {
+      enumerable: true,
+      get() {
+        throw new TypeError('server-port-boom');
+      },
+    });
+    for (const fn of [startVitePreviewServer, startViteDevServer]) {
+      let caught: unknown = null;
+      try {
+        await fn(throwingServerOpts as unknown as Parameters<typeof startVitePreviewServer>[0]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toMatch(/Invalid Vite (preview|dev) server options/i);
+    }
+
+    await expect(
+      startViteDevServer({
+        repoRoot: REPO_ROOT,
+        port: 99999,
+        signal: aborted.signal,
+      }),
+    ).rejects.toThrow(/Invalid port/i);
+
+    await expect(
+      startViteDevServer({
+        repoRoot: REPO_ROOT,
+        port: 16893,
+        portWaitTimeoutMs: -1,
+        signal: aborted.signal,
+      }),
+    ).rejects.toThrow(/Invalid portWaitTimeoutMs/i);
+
+    // computePlaythroughDigestPassed rejects null & throwing getters with domain Error
+    const throwingDigestInput = Object.defineProperty({}, 'outcome', {
+      enumerable: true,
+      get() {
+        throw new TypeError('digest-outcome-boom');
+      },
+    });
+    for (const badDigest of [null, throwingDigestInput]) {
+      expect(() => {
+        try {
+          computePlaythroughDigestPassed(
+            badDigest as unknown as Parameters<typeof computePlaythroughDigestPassed>[0],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid playthrough digest/i);
+    }
+
+    // evaluatePlaythroughStageFailures rejects null, null digest, throwing getters, and sparse httpErrors with domain Error
+    const throwingStageInput = Object.defineProperty({}, 'stageLabel', {
+      enumerable: true,
+      get() {
+        throw new TypeError('stage-label-boom');
+      },
+    });
+    const sparseHttpErrors: unknown[] = new Array(2);
+    sparseHttpErrors[1] = { status: 500, url: 'http://127.0.0.1/a.js' };
+    for (const badStage of [
+      null,
+      throwingStageInput,
+      { stageLabel: 'root', expectedAssetPrefix: null, canvasNonBlank: true, wrongPrefixAssetUrls: [], non200AssetUrls: [], jsChunkCount: 1, cssChunkCount: 1, digest: null },
+      {
+        stageLabel: 'root',
+        expectedAssetPrefix: null,
+        canvasNonBlank: true,
+        wrongPrefixAssetUrls: [],
+        non200AssetUrls: [],
+        jsChunkCount: 1,
+        cssChunkCount: 1,
+        digest: {
+          httpErrors: sparseHttpErrors,
+          loadingFailures: [],
+          emittedChunkCount: 1,
+          errorCount: 0,
+          desyncErrorCount: 0,
+          outcome: 'victory',
+          passed: true,
+        },
+      },
+    ]) {
+      expect(() => {
+        try {
+          evaluatePlaythroughStageFailures(
+            badStage as unknown as Parameters<typeof evaluatePlaythroughStageFailures>[0],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid playthrough stage failure/i);
+    }
+  });
 });

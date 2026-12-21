@@ -18,11 +18,9 @@ import {
   isPlainObject,
   isSafeArray,
   parseMaxBudgetPct,
-  readRegularFileSafeBounded,
   snapshotAndValidateReleaseBudgetConfig,
   validateCliArgv,
   validateWindowsPathSegments,
-  verifyBuildOutput,
   type BuildBudgetEvaluation,
   type BuildManifest,
   type BuildVerificationResult,
@@ -39,9 +37,9 @@ import {
 import {
   MAX_ARCHIVE_FILE_BYTES,
   MAX_MANIFEST_FILE_BYTES,
-  loadManifestFromReleaseInput,
   toDecimalKb,
   validateBuildManifest,
+  verifyAndLoadDistDirForInspect,
   type TotalBudgetHeadroom,
 } from './diff';
 import {
@@ -52,7 +50,9 @@ import {
 import {
   DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
   MAX_RECEIPT_FILE_BYTES,
+  readAndBindJsonReleaseFile,
   verifyReleaseReceiptWithManifest,
+  type PreReadJsonReleaseFileToken,
   type ReleaseReceiptVerifyReport,
 } from './verify-receipt';
 
@@ -60,7 +60,6 @@ const THIS_FILE = fileURLToPath(import.meta.url);
 export const REPO_ROOT = BUILD_REPO_ROOT;
 
 const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const MD_CONTROL_AND_BIDI_RE =
@@ -1048,6 +1047,7 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
   let artifactKind: InspectArtifactKind | null = null;
   let dirHasSha256Sums = false;
   let preParsedManifestJson: unknown = undefined;
+  let preReadReceiptToken: PreReadJsonReleaseFileToken | undefined = undefined;
 
   if (targetStat.isDirectory()) {
     let entries: string[];
@@ -1107,68 +1107,48 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
       artifactKind = 'tar-gz';
     } else {
       const readLimit = Math.max(maxManifestBytes, maxReceiptBytes);
-      const fileRead = readRegularFileSafeBounded({
+      const boundRead = readAndBindJsonReleaseFile({
         filePath: resolvedTarget,
         maxBytes: readLimit,
-        minBytes: 1,
         label: `inspect target "${resolvedTarget}"`,
         expectedStat: targetStat,
       });
-      if (!fileRead.ok) {
-        errors.push(fileRead.error);
+      if (!boundRead.ok) {
+        errors.push(boundRead.error);
       } else {
-        let text: string;
-        try {
-          text = STRICT_UTF8_DECODER.decode(fileRead.buffer);
-        } catch (err: unknown) {
-          errors.push(`Target file "${resolvedTarget}" is not valid UTF-8: ${formatUnknownError(err)}`);
-          text = '';
-        }
-        if (errors.length === 0 && text.startsWith('\uFEFF')) {
-          errors.push(`Target file "${resolvedTarget}" contains forbidden UTF-8 BOM.`);
-        }
-        if (errors.length === 0) {
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(text);
-          } catch (err: unknown) {
-            errors.push(`Target file "${resolvedTarget}" is not valid JSON: ${formatUnknownError(err)}`);
-            parsed = null;
-          }
-          if (errors.length === 0) {
-            if (!isPlainObject(parsed)) {
-              errors.push(`Target JSON file "${resolvedTarget}" must be a plain JSON object.`);
+        const parsed = boundRead.parsed;
+        if (!isPlainObject(parsed)) {
+          errors.push(`Target JSON file "${resolvedTarget}" must be a plain JSON object.`);
+        } else {
+          const isReceipt =
+            hasOwn(parsed, 'steps') || hasOwn(parsed, 'preflight') || hasOwn(parsed, 'pack');
+          const isManifest = hasOwn(parsed, 'files') && hasOwn(parsed, 'totals');
+          if (isReceipt && isManifest) {
+            errors.push(
+              `Target JSON file "${resolvedTarget}" is ambiguous (matches both build-manifest and receipt schemas).`,
+            );
+          } else if (isReceipt) {
+            if (boundRead.bytes > maxReceiptBytes) {
+              errors.push(
+                `Receipt file "${resolvedTarget}" (${boundRead.bytes} B) exceeds maxReceiptBytes (${maxReceiptBytes} B).`,
+              );
             } else {
-              const isReceipt =
-                hasOwn(parsed, 'steps') || hasOwn(parsed, 'preflight') || hasOwn(parsed, 'pack');
-              const isManifest = hasOwn(parsed, 'files') && hasOwn(parsed, 'totals');
-              if (isReceipt && isManifest) {
-                errors.push(
-                  `Target JSON file "${resolvedTarget}" is ambiguous (matches both build-manifest and receipt schemas).`,
-                );
-              } else if (isReceipt) {
-                if (fileRead.buffer.byteLength > maxReceiptBytes) {
-                  errors.push(
-                    `Receipt file "${resolvedTarget}" (${fileRead.buffer.byteLength} B) exceeds maxReceiptBytes (${maxReceiptBytes} B).`,
-                  );
-                } else {
-                  artifactKind = 'receipt-file';
-                }
-              } else if (isManifest) {
-                if (fileRead.buffer.byteLength > maxManifestBytes) {
-                  errors.push(
-                    `Manifest file "${resolvedTarget}" (${fileRead.buffer.byteLength} B) exceeds maxManifestBytes (${maxManifestBytes} B).`,
-                  );
-                } else {
-                  artifactKind = 'manifest-file';
-                  preParsedManifestJson = parsed;
-                }
-              } else {
-                errors.push(
-                  `Target JSON file "${resolvedTarget}" is neither a recognized build-manifest.json nor a ReleaseCutReport receipt.json.`,
-                );
-              }
+              artifactKind = 'receipt-file';
+              preReadReceiptToken = boundRead.token;
             }
+          } else if (isManifest) {
+            if (boundRead.bytes > maxManifestBytes) {
+              errors.push(
+                `Manifest file "${resolvedTarget}" (${boundRead.bytes} B) exceeds maxManifestBytes (${maxManifestBytes} B).`,
+              );
+            } else {
+              artifactKind = 'manifest-file';
+              preParsedManifestJson = parsed;
+            }
+          } else {
+            errors.push(
+              `Target JSON file "${resolvedTarget}" is neither a recognized build-manifest.json nor a ReleaseCutReport receipt.json.`,
+            );
           }
         }
       }
@@ -1251,28 +1231,26 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
   };
 
   if (artifactKind === 'dist-dir') {
-    const buildVer: BuildVerificationResult = verifyBuildOutput(resolvedTarget);
-    if (!buildVer.ok) {
-      for (const e of buildVer.errors) {
-        errors.push(e);
-      }
-    }
     try {
-      const loaded = loadManifestFromReleaseInput(resolvedTarget, {
+      const distRes = verifyAndLoadDistDirForInspect(resolvedTarget, {
         maxManifestBytes,
         maxArchiveBytes,
         maxReceiptBytes,
       });
-      if (loaded.inputKind !== 'dist-dir') {
-        errors.push(
-          `Directory "${resolvedTarget}" changed classification concurrently during inspection (expected "dist-dir", got "${loaded.inputKind}").`,
-        );
-        verifiedOk = false;
-      } else {
-        manifest = loaded.manifest;
-        const manifestScripts = loaded.manifest.entry.scripts.map(normalizeLeadingDotSlash);
+      const buildVer: BuildVerificationResult = distRes.buildVerification;
+      if (!buildVer.ok) {
+        for (const e of buildVer.errors) {
+          errors.push(e);
+        }
+      }
+      for (const e of distRes.manifestErrors) {
+        errors.push(e);
+      }
+      if (distRes.manifest !== null && distRes.manifestErrors.length === 0) {
+        manifest = distRes.manifest;
+        const manifestScripts = distRes.manifest.entry.scripts.map(normalizeLeadingDotSlash);
         const verifiedScripts = buildVer.scripts.map(normalizeLeadingDotSlash);
-        const manifestStyles = loaded.manifest.entry.stylesheets.map(normalizeLeadingDotSlash);
+        const manifestStyles = distRes.manifest.entry.stylesheets.map(normalizeLeadingDotSlash);
         const verifiedStyles = buildVer.stylesheets.map(normalizeLeadingDotSlash);
         const arrayEq = (a: readonly string[], b: readonly string[]): boolean =>
           a.length === b.length && a.every((v, idx) => v === b[idx]);
@@ -1291,11 +1269,13 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
         }
         provenance = {
           ...emptyProvenance,
-          packageName: loaded.manifest.packageName,
-          packageVersion: loaded.manifest.packageVersion,
-          aggregateSha256: loaded.manifest.aggregateSha256,
+          packageName: distRes.manifest.packageName,
+          packageVersion: distRes.manifest.packageVersion,
+          aggregateSha256: distRes.manifest.aggregateSha256,
         };
         verifiedOk = buildVer.ok && entryParityOk;
+      } else {
+        verifiedOk = false;
       }
     } catch (err: unknown) {
       errors.push(formatUnknownError(err));
@@ -1349,6 +1329,7 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
       requireScreenshots,
       maxReceiptBytes,
       maxArchiveUncompressedBytes: maxArchiveBytes,
+      ...(preReadReceiptToken !== undefined ? { preReadReceipt: preReadReceiptToken } : {}),
     });
     const rep: ReleaseReceiptVerifyReport = res.report;
     receiptRepForPolicyGate = rep;
@@ -1525,11 +1506,30 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
   ) {
     const policyCheck =
       receiptRepForPolicyGate?.checks.find((c) => c.id === 'policy-gates') ?? null;
-    const policyOk = policyCheck !== null && policyCheck.status === 'passed';
-    const policyMsg =
-      policyCheck !== null
-        ? policyCheck.summary
-        : 'Receipt policy gates could not be verified because receipt verification failed.';
+    const policyBaseOk = policyCheck !== null && policyCheck.status === 'passed';
+    const screenshotsDiskOk =
+      !requireScreenshots ||
+      (receiptRepForPolicyGate !== null &&
+        receiptRepForPolicyGate.screenshots.checked &&
+        receiptRepForPolicyGate.screenshots.ok);
+    const policyOk = policyBaseOk && screenshotsDiskOk;
+    let policyMsg: string;
+    if (!policyBaseOk) {
+      policyMsg =
+        policyCheck !== null
+          ? policyCheck.summary
+          : 'Receipt policy gates could not be verified because receipt verification failed.';
+    } else if (!screenshotsDiskOk) {
+      const shotCheck =
+        receiptRepForPolicyGate?.checks.find((c) => c.id === 'screenshots') ?? null;
+      const shotDetail =
+        receiptRepForPolicyGate?.screenshots.errors[0] ??
+        shotCheck?.summary ??
+        'on-disk canonical PNG verification failed';
+      policyMsg = `Policy gate --require-screenshots failed: ${shotDetail}`;
+    } else {
+      policyMsg = policyCheck.summary;
+    }
     gatesChecks.push({
       id: 'receipt-policies',
       ok: policyOk,

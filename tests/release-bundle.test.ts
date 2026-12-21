@@ -2166,7 +2166,8 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       expect(linkAncestorRes.ok).toBe(false);
       expect(linkAncestorRes.errors.some((e) => /ancestor/i.test(e))).toBe(true);
 
-      // 10. TOCTOU swap of receipt.json between Step 2 (SHA256SUMS) and Step 3 (verifyReleaseReceipt)
+      // 10. Single-read TOCTOU immunity: receipt.json is opened strictly ONCE (no Step 2<->3 re-read window),
+      // and replacing receipt.json on disk with an alternate valid receipt before that read still fails SHA256SUMS digest parity.
       const toctouBundle = makeCleanBundle('toctou-verify');
       const toctouReceiptPath = path.join(toctouBundle, NORMALIZED_RECEIPT_FILENAME);
       const altFullReceipt = buildValidReceiptObject({
@@ -2187,7 +2188,7 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
           path.resolve(p).toLowerCase() === path.resolve(toctouReceiptPath).toLowerCase()
         ) {
           receiptOpens += 1;
-          if (receiptOpens === 2) {
+          if (receiptOpens === 1) {
             fs.writeFileSync(
               toctouReceiptPath,
               `${JSON.stringify(altFullReceipt, null, 2)}\n`,
@@ -2199,8 +2200,12 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       }) as typeof fs.openSync);
       try {
         const toctouRes = verifyReleaseBundle({ bundleDir: toctouBundle });
+        expect(receiptOpens).toBe(1);
         expect(toctouRes.ok).toBe(false);
-        expect(toctouRes.errors.some((e) => /changed on disk/i.test(e))).toBe(true);
+        expect(
+          toctouRes.errors.some((e) => /SHA-256 mismatch for "receipt\.json"|does not match SHA256SUMS|size changed|replaced on disk/i.test(e)),
+          toctouRes.errors.join('\n'),
+        ).toBe(true);
       } finally {
         openSpy.mockRestore();
       }
@@ -4409,6 +4414,205 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       }).toThrow(/Invalid bundle options/i);
     } finally {
       fs.rmSync(tmpNested, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 25c (P1-1, P1-4, P2-7): enforces case-insensitive bundle entry byte caps, reads receipt/archive/sidecar 1x in verifyReleaseBundle, and prevents empty `` code spans in RELEASE_NOTES.md', () => {
+    const tmp = makeTempDir('nc-bundle-c25c-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const receiptPath = writeReceipt(
+        path.join(srcDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false }),
+      );
+      const outDir = path.join(tmp, 'handoff');
+      const bun = bundleReleaseArtifacts({ receiptPath, outDir });
+      expect(bun.ok, bun.errors.join('\n')).toBe(true);
+
+      // P1-4: verifyReleaseBundle reads receipt.json, .tar.gz, and .sha256 strictly 1x each (zero 3x/2x re-reads)
+      const archiveBase = path.basename(bun.archivePath);
+      const shaBase = path.basename(bun.sha256FilePath);
+      const openCounts = new Map<string, number>();
+      const realOpenSync = fs.openSync.bind(fs);
+      const countSpy = vi.spyOn(fs, 'openSync').mockImplementation((filePath, ...rest) => {
+        if (typeof filePath === 'string') {
+          const base = path.basename(filePath);
+          openCounts.set(base, (openCounts.get(base) ?? 0) + 1);
+        }
+        return realOpenSync(filePath, ...rest);
+      });
+      let verifyRes: ReleaseBundleVerifyReport;
+      try {
+        verifyRes = verifyReleaseBundle({ bundleDir: outDir });
+      } finally {
+        countSpy.mockRestore();
+      }
+      expect(verifyRes.ok, verifyRes.errors.join('\n')).toBe(true);
+      expect(openCounts.get(NORMALIZED_RECEIPT_FILENAME)).toBe(1);
+      expect(openCounts.get(archiveBase)).toBe(1);
+      expect(openCounts.get(shaBase)).toBe(1);
+
+      // P1-1: Uppercase .SHA256, .TAR.GZ, and screens/*.PNG must match the same entry caps as lowercase extensions
+      const appendToSums = (bundleRoot: string, relPath: string, data: Buffer): void => {
+        const abs = path.join(bundleRoot, ...relPath.split('/'));
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, data);
+        const sha = crypto.createHash('sha256').update(data).digest('hex');
+        const sumsFile = path.join(bundleRoot, SHA256SUMS_FILENAME);
+        const lines = fs.readFileSync(sumsFile, 'utf8').trimEnd().split('\n');
+        lines.push(`${sha}  ${relPath}`);
+        lines.sort((a, b) => (a.slice(66) < b.slice(66) ? -1 : a.slice(66) > b.slice(66) ? 1 : 0));
+        fs.writeFileSync(sumsFile, `${lines.join('\n')}\n`, 'utf8');
+      };
+
+      const upperShaDir = path.join(tmp, 'upper-sha');
+      fs.cpSync(outDir, upperShaDir, { recursive: true });
+      appendToSums(upperShaDir, 'EVIL.SHA256', Buffer.alloc(10 * 1024, 0x61));
+      const upperShaRes = verifyReleaseBundle({
+        bundleDir: upperShaDir,
+        maxReceiptBytes: 100 * 1024,
+        maxArchiveUncompressedBytes: 100 * 1024,
+      });
+      expect(upperShaRes.ok).toBe(false);
+      expect(
+        upperShaRes.errors.some((e) => /EVIL\.SHA256/i.test(e) && /4096|bounds|exceeds/i.test(e)),
+        upperShaRes.errors.join('\n'),
+      ).toBe(true);
+
+      const upperTarDir = path.join(tmp, 'upper-tar');
+      fs.cpSync(outDir, upperTarDir, { recursive: true });
+      appendToSums(upperTarDir, 'EVIL.TAR.GZ', Buffer.alloc(10 * 1024, 0x62));
+      const upperTarRes = verifyReleaseBundle({
+        bundleDir: upperTarDir,
+        maxReceiptBytes: 100 * 1024,
+        maxArchiveUncompressedBytes: 2048,
+      });
+      expect(upperTarRes.ok).toBe(false);
+      expect(
+        upperTarRes.errors.some((e) => /EVIL\.TAR\.GZ/i.test(e) && /2048|bounds|exceeds/i.test(e)),
+        upperTarRes.errors.join('\n'),
+      ).toBe(true);
+
+      const upperPngDir = path.join(tmp, 'upper-png');
+      fs.cpSync(outDir, upperPngDir, { recursive: true });
+      appendToSums(upperPngDir, 'screens/SHOT.PNG', Buffer.alloc(10 * 1024, 0x63));
+      const upperPngRes = verifyReleaseBundle({
+        bundleDir: upperPngDir,
+        maxReceiptBytes: 2048,
+        maxArchiveUncompressedBytes: 2048,
+      });
+      expect(upperPngRes.ok).toBe(false);
+      // Must NOT fail the 2048 B generic cap because screens/SHOT.PNG gets the screenshot cap (32 MiB)
+      expect(
+        upperPngRes.errors.some((e) => /screens\/SHOT\.PNG/i.test(e) && /2048/i.test(e)),
+        upperPngRes.errors.join('\n'),
+      ).toBe(false);
+
+      // P2-7: Backtick/BiDi-only inline fields in renderReleaseNotesMarkdown MUST never emit empty `` code spans
+      const sanitizedNotes = renderReleaseNotesMarkdown({
+        packageName: '```',
+        packageVersion: '\u202e',
+        mode: 'full',
+        archiveFilename: '```',
+        sha256Filename: '\u200f',
+        archiveBytes: 100,
+        archiveFileCount: 5,
+        archiveSha256: '```',
+        aggregateSha256: '\u202a',
+        budgetsOk: true,
+        diff: {
+          basePackageName: '```',
+          basePackageVersion: '\u202e',
+          baseAggregateSha256: '```',
+          headAggregateSha256: '\u202e',
+          jsRawBaseKb: 10,
+          jsRawHeadKb: 10,
+          jsRawDeltaKb: 0,
+          jsGzipBaseKb: 5,
+          jsGzipHeadKb: 5,
+          jsGzipDeltaKb: 0,
+          addedChunks: 0,
+          removedChunks: 0,
+          regressedChunks: 0,
+          improvedChunks: 0,
+          unchangedChunks: 1,
+        },
+        smoke: {
+          ok: true,
+          rootPreviewOk: true,
+          subpathOk: true,
+          devParityStatus: 'PASS',
+          screenshots: [
+            {
+              kind: 'explore',
+              relativePath: '```',
+              bytes: 1000,
+              width: 1280,
+              height: 720,
+              sha256: '\u202e',
+            },
+          ],
+        },
+      });
+      expect(sanitizedNotes).not.toMatch(/(?<!`)``(?!`)/);
+      expect(sanitizedNotes).toContain('- **Archive**: `n/a`');
+      expect(sanitizedNotes).toContain('- **Checksum Sidecar**: `n/a`');
+      expect(sanitizedNotes).toContain('- **BuildSHA**: `n/a`');
+      expect(sanitizedNotes).toContain('- **ArchiveSHA**: `n/a`');
+      expect(sanitizedNotes).toContain('sha256=`n/a`');
+
+      // Post-C25c Audit F4 (P2): maxFileBytes < compressed archiveBytes (but > receipt.json bytes) rejects via lstat with
+      // 0 archive openSync & 0 inflateRawSync, while maxFileBytes === compressed archiveBytes (< uncompressed tar) STILL PASSES!
+      let incompressibleTag = '';
+      for (let i = 0; i < 200; i += 1) {
+        incompressibleTag += sha256Hex(`f4-block-${i}`);
+      }
+      const f4SrcDir = path.join(tmp, 'f4-src');
+      const f4Archive = createSyntheticArchive(f4SrcDir, { variantTag: incompressibleTag });
+      const f4ReceiptPath = writeReceipt(
+        path.join(f4SrcDir, 'receipt.json'),
+        buildValidReceiptObject({ archive: f4Archive, mode: 'full', includeSmoke: false }),
+      );
+      const f4BundleDir = path.join(tmp, 'f4-handoff');
+      const f4Bun = bundleReleaseArtifacts({ receiptPath: f4ReceiptPath, outDir: f4BundleDir });
+      expect(f4Bun.ok, f4Bun.errors.join('\n')).toBe(true);
+      const f4ArchBase = path.basename(f4Bun.archivePath);
+      const f4ArchBytes = fs.statSync(f4Bun.archivePath).size;
+      const f4ReceiptBytes = fs.statSync(f4Bun.receiptPath).size;
+      expect(f4ArchBytes).toBeGreaterThan(f4ReceiptBytes);
+
+      const f4OpenCounts = new Map<string, number>();
+      const f4OpenSpy = vi.spyOn(fs, 'openSync').mockImplementation((filePath, ...rest) => {
+        if (typeof filePath === 'string') {
+          const base = path.basename(filePath);
+          f4OpenCounts.set(base, (f4OpenCounts.get(base) ?? 0) + 1);
+        }
+        return realOpenSync(filePath, ...rest);
+      });
+      const f4InflateSpy = vi.spyOn(zlib, 'inflateRawSync');
+      let tightMaxFileRes: ReleaseBundleVerifyReport;
+      try {
+        tightMaxFileRes = verifyReleaseBundle({
+          bundleDir: f4BundleDir,
+          maxFileBytes: f4ArchBytes - 1,
+        });
+      } finally {
+        f4OpenSpy.mockRestore();
+        f4InflateSpy.mockRestore();
+      }
+      expect(tightMaxFileRes.ok).toBe(false);
+      expect(f4OpenCounts.get(f4ArchBase) ?? 0).toBe(0);
+      expect(f4InflateSpy).toHaveBeenCalledTimes(0);
+
+      // Positive control: compressed size === maxFileBytes (even though uncompressed tar is much larger) MUST PASS
+      const exactCompressedCapRes = verifyReleaseBundle({
+        bundleDir: f4BundleDir,
+        maxFileBytes: f4ArchBytes,
+      });
+      expect(exactCompressedCapRes.ok, exactCompressedCapRes.errors.join('\n')).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

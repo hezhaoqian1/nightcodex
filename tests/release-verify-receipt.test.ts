@@ -29,6 +29,7 @@ import {
   formatVerifyReceiptUsage,
   inspectPngHeaderBuffer,
   parseVerifyReceiptCliArgs,
+  readAndBindJsonReleaseFile,
   verifyReleaseReceipt,
   verifyReleaseReceiptWithManifest,
   type ReleaseReceiptVerifyReport,
@@ -3175,6 +3176,109 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       } finally {
         fs.rmSync(c24Base, { recursive: true, force: true });
       }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 25c R2-F1: preReadReceipt blocks symlink-ancestor bypass, rejects stale token replay after on-disk tamper, and hardens readAndBindJsonReleaseFile against hostile inputs', () => {
+    const tmp = makeTempDir('nc-vr-c25c-r2f1-');
+    try {
+      // 1. Hostile params to readAndBindJsonReleaseFile -> zero raw TypeError
+      for (const badParams of [
+        null,
+        Object.defineProperty({}, 'filePath', {
+          enumerable: true,
+          get() {
+            throw new TypeError('r2f1-filepath-boom');
+          },
+        }),
+      ]) {
+        let res: ReturnType<typeof readAndBindJsonReleaseFile> | null = null;
+        try {
+          res = readAndBindJsonReleaseFile(
+            badParams as unknown as Parameters<typeof readAndBindJsonReleaseFile>[0],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+        }
+        if (res !== null) {
+          expect(res.ok).toBe(false);
+        }
+      }
+
+      const realDir = path.join(tmp, 'real-dir');
+      fs.mkdirSync(realDir, { recursive: true });
+      const archive = createSyntheticArchive(realDir);
+      const validReceiptObj = buildValidReceiptObject({
+        archive,
+        mode: 'full',
+        includeSmoke: false,
+      });
+      const receiptPath = writeReceipt(path.join(realDir, 'receipt.json'), validReceiptObj);
+
+      // 2. readAndBindJsonReleaseFile rejects symlink/junction ancestor directly
+      const linkDir = path.join(tmp, 'link-dir');
+      fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkBind = readAndBindJsonReleaseFile({
+        filePath: path.join(linkDir, 'receipt.json'),
+        maxBytes: 1024 * 1024,
+        label: 'link receipt',
+      });
+      expect(linkBind.ok).toBe(false);
+
+      // 3. Valid token minted on realDir/receipt.json MUST NOT bypass symlink ancestor check via linkDir/receipt.json
+      const validBind = readAndBindJsonReleaseFile({
+        filePath: receiptPath,
+        maxBytes: 1024 * 1024,
+        label: 'valid receipt',
+      });
+      expect(validBind.ok).toBe(true);
+      if (!validBind.ok) {
+        throw new Error(validBind.error);
+      }
+
+      const ancestorBypassRes = verifyReleaseReceipt({
+        receiptPath: path.join(linkDir, 'receipt.json'),
+        preReadReceipt: validBind.token,
+      });
+      expect(ancestorBypassRes.ok).toBe(false);
+      expect(ancestorBypassRes.errors.join('\n')).toMatch(/ancestor|symlink|junction/i);
+
+      // 4. Stale token replay after on-disk modification MUST NOT return ok=true from cached token
+      fs.writeFileSync(receiptPath, `${JSON.stringify({ ...validReceiptObj, ok: false })}\n`, 'utf8');
+      const staleReplayRes = verifyReleaseReceipt({
+        receiptPath,
+        preReadReceipt: validBind.token,
+      });
+      expect(staleReplayRes.ok).toBe(false);
+      expect(staleReplayRes.errors.join('\n')).toMatch(/ok=false/i);
+
+      // Post-C25c Audit F3 (P2): readAndBindJsonReleaseFile snapshots expectedStat.dev/ino strictly ONCE inside try/catch (zero 2nd-read raw TypeError)
+      const realBigStat = fs.lstatSync(receiptPath, { bigint: true });
+      let devReads = 0;
+      const oneShotStat = {
+        get dev(): bigint {
+          devReads += 1;
+          if (devReads > 1) {
+            throw new TypeError('stat-dev-2nd-read-boom');
+          }
+          return realBigStat.dev;
+        },
+        ino: realBigStat.ino,
+        size: realBigStat.size,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      };
+      const oneShotBind = readAndBindJsonReleaseFile({
+        filePath: receiptPath,
+        maxBytes: 1024 * 1024,
+        label: 'one-shot stat receipt',
+        expectedStat: oneShotStat as unknown as fs.BigIntStats,
+      });
+      expect(devReads).toBe(1);
+      expect(oneShotBind.ok).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

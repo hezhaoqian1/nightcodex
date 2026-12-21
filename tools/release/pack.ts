@@ -2709,12 +2709,15 @@ export interface VerifiedReleaseArchiveReadResult {
   readonly report: ReleaseVerifyReport;
   readonly parsedArchive: ParsedDeterministicArchive | null;
   readonly verifiedManifest: VerifiedArchiveManifestInfo | null;
+  readonly sha256SidecarSha256?: string | null;
+  readonly sha256SidecarBytes?: number | null;
 }
 
 export function verifyAndReadReleaseArchive(options: {
   readonly archivePath: string;
   readonly sha256FilePath?: string | null;
   readonly maxUncompressedBytes?: number;
+  readonly maxArchiveFileBytes?: number;
 }): VerifiedReleaseArchiveReadResult {
   const start = performance.now();
   const rawOptions: unknown = options;
@@ -2745,12 +2748,14 @@ export function verifyAndReadReleaseArchive(options: {
   let rawArchivePath: unknown;
   let rawSha256FilePath: unknown;
   let rawMaxUncompressedBytes: unknown;
+  let rawMaxArchiveFileBytes: unknown;
   try {
     rawArchivePath = options.archivePath;
     rawSha256FilePath = options.sha256FilePath;
     const optMaxUncompressed: unknown = options.maxUncompressedBytes;
     rawMaxUncompressedBytes =
       optMaxUncompressed !== undefined ? optMaxUncompressed : DEFAULT_MAX_UNCOMPRESSED_BYTES;
+    rawMaxArchiveFileBytes = options.maxArchiveFileBytes;
   } catch (err: unknown) {
     const msg = formatSafeUnknownError(err);
     return {
@@ -2856,6 +2861,25 @@ export function verifyAndReadReleaseArchive(options: {
     maxUncompressedBytes = rawMaxUncompressedBytes;
   }
 
+  let maxArchiveFileBytes: number | undefined;
+  if (rawMaxArchiveFileBytes !== undefined) {
+    if (
+      typeof rawMaxArchiveFileBytes !== 'number' ||
+      !Number.isSafeInteger(rawMaxArchiveFileBytes) ||
+      rawMaxArchiveFileBytes <= 0
+    ) {
+      errors.push(
+        `Invalid maxArchiveFileBytes "${formatUntrustedValue(rawMaxArchiveFileBytes)}" (expected positive safe integer).`,
+      );
+    } else {
+      maxArchiveFileBytes = rawMaxArchiveFileBytes;
+    }
+  }
+  const maxArchiveReadBytes =
+    maxArchiveFileBytes !== undefined
+      ? Math.min(maxUncompressedBytes, maxArchiveFileBytes)
+      : maxUncompressedBytes;
+
   // Gate BOTH archive and .sha256 disk I/O on upfront config/path validation
   // while still allowing valid-config runs to report both archive and checksum errors together.
   const upfrontConfigValid = errors.length === 0;
@@ -2870,6 +2894,8 @@ export function verifyAndReadReleaseArchive(options: {
   let parsedArchive: ParsedDeterministicArchive | null = null;
   let verifiedManifest: VerifiedArchiveManifestInfo | null = null;
   let verifiedUncompressedTarBytes: number | null = null;
+  let sha256SidecarSha256: string | null = null;
+  let sha256SidecarBytes: number | null = null;
 
   let archiveBuf: Buffer | null = null;
   let canonicalArchiveBasename: string | null = null;
@@ -2887,7 +2913,7 @@ export function verifyAndReadReleaseArchive(options: {
     } else {
       const readRes = readRegularFileSafeBounded({
         filePath: archivePath,
-        maxBytes: maxUncompressedBytes,
+        maxBytes: maxArchiveReadBytes,
         fileKind: 'archive',
       });
       if (readRes.canonicalBasename !== null) {
@@ -2932,6 +2958,8 @@ export function verifyAndReadReleaseArchive(options: {
       if (!shaReadRes.ok) {
         errors.push(shaReadRes.error);
       } else {
+        sha256SidecarSha256 = sha256Hex(shaReadRes.buffer);
+        sha256SidecarBytes = shaReadRes.buffer.byteLength;
         let shaRaw: string | null = null;
         try {
           shaRaw = decodeStrictUtf8(shaReadRes.buffer, `Checksum file "${sha256FilePath}"`);
@@ -3095,6 +3123,8 @@ export function verifyAndReadReleaseArchive(options: {
     report,
     parsedArchive: report.ok ? parsedArchive : null,
     verifiedManifest: boundVerifiedManifest,
+    sha256SidecarSha256,
+    sha256SidecarBytes,
   };
 }
 

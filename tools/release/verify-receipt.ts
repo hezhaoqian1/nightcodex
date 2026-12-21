@@ -14,6 +14,7 @@ import {
   isSafeArray,
   isSafeBuffer,
   parseMaxBudgetPct,
+  readRegularFileSafeBounded,
   safeReadDenseArray,
   safeReadProp,
   validateCliArgv,
@@ -115,6 +116,227 @@ export interface PreVerifiedArchiveHint {
   readonly verifiedManifest?: VerifiedArchiveManifestInfo;
 }
 
+export interface PreReadJsonReleaseFileToken {
+  readonly __preReadJsonReleaseFileBrand: unique symbol;
+}
+
+interface PreReadJsonReleaseFileBinding {
+  readonly canonicalPath: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly parsed: unknown;
+}
+
+const PRE_READ_JSON_RELEASE_FILE_BINDINGS = new WeakMap<
+  object,
+  PreReadJsonReleaseFileBinding
+>();
+
+function deepFreezeJsonTree(root: unknown): void {
+  if (root === null || typeof root !== 'object') {
+    return;
+  }
+  const stack: unknown[] = [root];
+  const seen = new Set<object>();
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (cur === null || typeof cur !== 'object' || seen.has(cur)) {
+      continue;
+    }
+    seen.add(cur);
+    if (Array.isArray(cur)) {
+      for (let i = 0; i < cur.length; i += 1) {
+        const elem: unknown = cur[i];
+        if (elem !== null && typeof elem === 'object') {
+          stack.push(elem);
+        }
+      }
+    } else {
+      const rec = cur as Record<string, unknown>;
+      for (const key of Object.keys(rec)) {
+        const val = rec[key];
+        if (val !== null && typeof val === 'object') {
+          stack.push(val);
+        }
+      }
+    }
+    Object.freeze(cur);
+  }
+}
+
+export function readAndBindJsonReleaseFile(params: {
+  readonly filePath: string;
+  readonly maxBytes: number;
+  readonly label: string;
+  readonly expectedStat?: fs.BigIntStats;
+}):
+  | {
+      readonly ok: true;
+      readonly canonicalPath: string;
+      readonly bytes: number;
+      readonly sha256: string;
+      readonly parsed: unknown;
+      readonly token: PreReadJsonReleaseFileToken;
+    }
+  | { readonly ok: false; readonly error: string } {
+  const rawParams: unknown = params;
+  if (!isPlainObject(rawParams)) {
+    return {
+      ok: false,
+      error: `Invalid readAndBindJsonReleaseFile params "${formatUntrustedValue(rawParams)}" (expected plain object).`,
+    };
+  }
+  let rawFilePath: unknown;
+  let rawMaxBytes: unknown;
+  let rawLabel: unknown;
+  let rawExpectedStat: unknown;
+  try {
+    rawFilePath = safeReadProp(rawParams, 'filePath', 'readAndBindJsonReleaseFile params.filePath');
+    rawMaxBytes = safeReadProp(rawParams, 'maxBytes', 'readAndBindJsonReleaseFile params.maxBytes');
+    rawLabel = safeReadProp(rawParams, 'label', 'readAndBindJsonReleaseFile params.label');
+    rawExpectedStat = safeReadProp(
+      rawParams,
+      'expectedStat',
+      'readAndBindJsonReleaseFile params.expectedStat',
+    );
+  } catch (err: unknown) {
+    return { ok: false, error: formatSafeUnknownError(err) };
+  }
+  if (!isCleanNonEmptyString(rawFilePath)) {
+    return {
+      ok: false,
+      error: `Invalid filePath "${formatUntrustedValue(rawFilePath)}" (expected non-empty string).`,
+    };
+  }
+  if (typeof rawMaxBytes !== 'number' || !Number.isSafeInteger(rawMaxBytes) || rawMaxBytes <= 0) {
+    return {
+      ok: false,
+      error: `Invalid maxBytes "${formatUntrustedValue(rawMaxBytes)}" (expected positive safe integer).`,
+    };
+  }
+  if (typeof rawLabel !== 'string' || rawLabel.length === 0) {
+    return {
+      ok: false,
+      error: `Invalid label "${formatUntrustedValue(rawLabel)}" (expected non-empty string).`,
+    };
+  }
+  const filePath = rawFilePath;
+  const maxBytes = rawMaxBytes;
+  const label = rawLabel;
+
+  let expectedDev: bigint | null = null;
+  let expectedIno: bigint | null = null;
+  if (rawExpectedStat !== undefined) {
+    if (rawExpectedStat === null || typeof rawExpectedStat !== 'object') {
+      return {
+        ok: false,
+        error: `Invalid expectedStat "${formatUntrustedValue(rawExpectedStat)}" (expected fs.BigIntStats).`,
+      };
+    }
+    let expDev: unknown;
+    let expIno: unknown;
+    try {
+      expDev = (rawExpectedStat as Record<string, unknown>)['dev'];
+      expIno = (rawExpectedStat as Record<string, unknown>)['ino'];
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error: `Invalid expectedStat: ${formatSafeUnknownError(err)}`,
+      };
+    }
+    if (typeof expDev !== 'bigint' || typeof expIno !== 'bigint') {
+      return {
+        ok: false,
+        error: 'Invalid expectedStat (expected bigint dev/ino).',
+      };
+    }
+    expectedDev = expDev;
+    expectedIno = expIno;
+  }
+
+  const fileCheck = validateRegularNonSymlinkFile(filePath, label, null);
+  if (!fileCheck.ok) {
+    return { ok: false, error: fileCheck.error };
+  }
+  if (
+    expectedDev !== null &&
+    expectedIno !== null &&
+    expectedIno !== 0n &&
+    fileCheck.lstatIno !== 0n &&
+    (expectedDev !== fileCheck.lstatDev || expectedIno !== fileCheck.lstatIno)
+  ) {
+    return {
+      ok: false,
+      error: `${label} was replaced on disk between inspection and open.`,
+    };
+  }
+  const fileRead = readRegularFileSafeBounded({
+    filePath: fileCheck.canonicalPath,
+    maxBytes,
+    minBytes: 1,
+    label,
+    expectedStat: fileCheck.lstatBigInt,
+  });
+  if (!fileRead.ok) {
+    return { ok: false, error: fileRead.error };
+  }
+  let text: string;
+  try {
+    text = STRICT_UTF8_DECODER.decode(fileRead.buffer);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `Target file "${filePath}" is not valid UTF-8: ${formatSafeUnknownError(err)}`,
+    };
+  }
+  if (text.startsWith('\uFEFF')) {
+    return {
+      ok: false,
+      error: `Target file "${filePath}" contains forbidden UTF-8 BOM.`,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `Target file "${filePath}" is not valid JSON: ${formatSafeUnknownError(err)}`,
+    };
+  }
+  deepFreezeJsonTree(parsed);
+  const sha256 = crypto.createHash('sha256').update(fileRead.buffer).digest('hex');
+  const bytes = fileRead.buffer.byteLength;
+  const token = Object.freeze({}) as PreReadJsonReleaseFileToken;
+  PRE_READ_JSON_RELEASE_FILE_BINDINGS.set(
+    token,
+    Object.freeze({
+      canonicalPath: fileCheck.canonicalPath,
+      dev: fileRead.stat.dev,
+      ino: fileRead.stat.ino,
+      size: fileRead.stat.size,
+      mtimeNs: fileRead.stat.mtimeNs,
+      ctimeNs: fileRead.stat.ctimeNs,
+      sha256,
+      bytes,
+      parsed,
+    }),
+  );
+  return {
+    ok: true,
+    canonicalPath: fileCheck.canonicalPath,
+    bytes,
+    sha256,
+    parsed,
+    token,
+  };
+}
+
 export interface VerifyReleaseReceiptOptions {
   readonly receiptPath: string;
   readonly bundleDir?: string | null;
@@ -124,7 +346,9 @@ export interface VerifyReleaseReceiptOptions {
   readonly requireSmoke?: boolean;
   readonly maxReceiptBytes?: number;
   readonly maxArchiveUncompressedBytes?: number;
+  readonly maxArchiveFileBytes?: number;
   readonly preVerifiedArchive?: PreVerifiedArchiveHint;
+  readonly preReadReceipt?: PreReadJsonReleaseFileToken;
 }
 
 export interface PngHeaderInfo {
@@ -906,6 +1130,9 @@ function validateRegularNonSymlinkFile(
       readonly size: number;
       readonly lstatDev: bigint;
       readonly lstatIno: bigint;
+      readonly lstatMtimeNs: bigint;
+      readonly lstatCtimeNs: bigint;
+      readonly lstatBigInt: fs.BigIntStats;
     }
   | { readonly ok: false; readonly error: string } {
   const rawWinErr = validateWindowsPathSegments(filePath, filePath, label);
@@ -972,21 +1199,45 @@ function validateRegularNonSymlinkFile(
     };
   }
 
-  return { ok: true, canonicalPath, size, lstatDev: bigStat.dev, lstatIno: bigStat.ino };
+  return {
+    ok: true,
+    canonicalPath,
+    size,
+    lstatDev: bigStat.dev,
+    lstatIno: bigStat.ino,
+    lstatMtimeNs: bigStat.mtimeNs,
+    lstatCtimeNs: bigStat.ctimeNs,
+    lstatBigInt: bigStat,
+  };
 }
 
 function readReceiptJsonFile(
   rawReceiptPath: string,
   maxReceiptBytes: number,
+  rawPreReadReceipt?: unknown,
 ):
-  | { readonly ok: true; readonly canonicalReceiptPath: string; readonly parsed: unknown }
-  | { readonly ok: false; readonly resolvedPath: string; readonly errors: readonly string[] } {
+  | {
+      readonly ok: true;
+      readonly canonicalReceiptPath: string;
+      readonly parsed: unknown;
+      readonly receiptSha256: string;
+      readonly receiptBytes: number;
+    }
+  | {
+      readonly ok: false;
+      readonly resolvedPath: string;
+      readonly errors: readonly string[];
+      readonly receiptSha256: string | null;
+      readonly receiptBytes: number | null;
+    } {
   const errors: string[] = [];
   if (!isCleanNonEmptyString(rawReceiptPath)) {
     return {
       ok: false,
       resolvedPath: formatUntrustedValue(rawReceiptPath),
       errors: ['Receipt path must be a non-empty valid ".json" file path.'],
+      receiptSha256: null,
+      receiptBytes: null,
     };
   }
 
@@ -1000,6 +1251,8 @@ function readReceiptJsonFile(
       ok: false,
       resolvedPath: path.resolve(rawReceiptPath),
       errors: [`Receipt path "${rawReceiptPath}" must target a ".json" file, not a directory.`],
+      receiptSha256: null,
+      receiptBytes: null,
     };
   }
 
@@ -1009,13 +1262,15 @@ function readReceiptJsonFile(
       ok: false,
       resolvedPath: rawReceiptPath,
       errors: [rawWinErr],
+      receiptSha256: null,
+      receiptBytes: null,
     };
   }
 
   const resolvedPath = path.resolve(rawReceiptPath);
   const resolvedWinErr = validateWindowsPathSegments(resolvedPath, rawReceiptPath, 'receipt file');
   if (resolvedWinErr !== null) {
-    return { ok: false, resolvedPath, errors: [resolvedWinErr] };
+    return { ok: false, resolvedPath, errors: [resolvedWinErr], receiptSha256: null, receiptBytes: null };
   }
 
   const basename = path.basename(resolvedPath);
@@ -1028,22 +1283,69 @@ function readReceiptJsonFile(
   const fileCheck = validateRegularNonSymlinkFile(resolvedPath, 'Receipt file', null);
   if (!fileCheck.ok) {
     errors.push(fileCheck.error);
-    return { ok: false, resolvedPath, errors };
+    return { ok: false, resolvedPath, errors, receiptSha256: null, receiptBytes: null };
   }
 
   if (fileCheck.size <= 0) {
     errors.push(`Receipt file "${fileCheck.canonicalPath}" is empty.`);
-    return { ok: false, resolvedPath: fileCheck.canonicalPath, errors };
+    return {
+      ok: false,
+      resolvedPath: fileCheck.canonicalPath,
+      errors,
+      receiptSha256: null,
+      receiptBytes: null,
+    };
   }
   if (fileCheck.size > maxReceiptBytes) {
     errors.push(
       `Receipt file "${fileCheck.canonicalPath}" (${fileCheck.size} B) exceeds maximum allowed size (${maxReceiptBytes} B).`,
     );
-    return { ok: false, resolvedPath: fileCheck.canonicalPath, errors };
+    return {
+      ok: false,
+      resolvedPath: fileCheck.canonicalPath,
+      errors,
+      receiptSha256: null,
+      receiptBytes: null,
+    };
   }
 
   if (errors.length > 0) {
-    return { ok: false, resolvedPath: fileCheck.canonicalPath, errors };
+    return {
+      ok: false,
+      resolvedPath: fileCheck.canonicalPath,
+      errors,
+      receiptSha256: null,
+      receiptBytes: null,
+    };
+  }
+
+  if (
+    rawPreReadReceipt !== undefined &&
+    rawPreReadReceipt !== null &&
+    typeof rawPreReadReceipt === 'object'
+  ) {
+    const bound = PRE_READ_JSON_RELEASE_FILE_BINDINGS.get(rawPreReadReceipt);
+    if (
+      bound !== undefined &&
+      bound.bytes > 0 &&
+      bound.bytes <= maxReceiptBytes &&
+      bound.ino !== 0n &&
+      fileCheck.lstatIno !== 0n &&
+      pathsEqual(bound.canonicalPath, fileCheck.canonicalPath) &&
+      bound.dev === fileCheck.lstatDev &&
+      bound.ino === fileCheck.lstatIno &&
+      bound.size === BigInt(fileCheck.size) &&
+      bound.mtimeNs === fileCheck.lstatMtimeNs &&
+      bound.ctimeNs === fileCheck.lstatCtimeNs
+    ) {
+      return {
+        ok: true,
+        canonicalReceiptPath: bound.canonicalPath,
+        parsed: bound.parsed,
+        receiptSha256: bound.sha256,
+        receiptBytes: bound.bytes,
+      };
+    }
   }
 
   let fd: number | null = null;
@@ -1056,6 +1358,8 @@ function readReceiptJsonFile(
         ok: false,
         resolvedPath: fileCheck.canonicalPath,
         errors: [`Receipt file "${fileCheck.canonicalPath}" is no longer a regular file.`],
+        receiptSha256: null,
+        receiptBytes: null,
       };
     }
     if (
@@ -1069,6 +1373,8 @@ function readReceiptJsonFile(
         errors: [
           `Receipt file "${fileCheck.canonicalPath}" was replaced on disk between inspection and open.`,
         ],
+        receiptSha256: null,
+        receiptBytes: null,
       };
     }
     const fdSize = Number(fdStat.size);
@@ -1079,6 +1385,8 @@ function readReceiptJsonFile(
         errors: [
           `Receipt file "${fileCheck.canonicalPath}" size (${fdStat.size.toString()} B) is outside allowed bounds (1..${maxReceiptBytes} B).`,
         ],
+        receiptSha256: null,
+        receiptBytes: null,
       };
     }
     const readBuf = Buffer.allocUnsafe(fdSize + 1);
@@ -1103,6 +1411,8 @@ function readReceiptJsonFile(
         errors: [
           `Receipt file "${fileCheck.canonicalPath}" grew past maximum allowed size (${maxReceiptBytes} B) during read.`,
         ],
+        receiptSha256: null,
+        receiptBytes: null,
       };
     }
     if (totalRead !== fdSize) {
@@ -1112,6 +1422,8 @@ function readReceiptJsonFile(
         errors: [
           `Receipt file "${fileCheck.canonicalPath}" size changed during read (expected ${fdSize} B, read ${totalRead} B).`,
         ],
+        receiptSha256: null,
+        receiptBytes: null,
       };
     }
     rawBytes = readBuf.subarray(0, totalRead);
@@ -1121,6 +1433,8 @@ function readReceiptJsonFile(
       ok: false,
       resolvedPath: fileCheck.canonicalPath,
       errors: [`Failed to read receipt file "${fileCheck.canonicalPath}": ${msg}`],
+      receiptSha256: null,
+      receiptBytes: null,
     };
   } finally {
     if (fd !== null) {
@@ -1132,6 +1446,9 @@ function readReceiptJsonFile(
     }
   }
 
+  const receiptSha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
+  const receiptBytes = rawBytes.byteLength;
+
   let text: string;
   try {
     text = STRICT_UTF8_DECODER.decode(rawBytes);
@@ -1141,6 +1458,8 @@ function readReceiptJsonFile(
       ok: false,
       resolvedPath: fileCheck.canonicalPath,
       errors: [`Receipt file "${fileCheck.canonicalPath}" is not valid UTF-8: ${msg}`],
+      receiptSha256,
+      receiptBytes,
     };
   }
 
@@ -1153,6 +1472,8 @@ function readReceiptJsonFile(
       ok: false,
       resolvedPath: fileCheck.canonicalPath,
       errors: [`Receipt file "${fileCheck.canonicalPath}" contains invalid JSON: ${msg}`],
+      receiptSha256,
+      receiptBytes,
     };
   }
 
@@ -1160,6 +1481,8 @@ function readReceiptJsonFile(
     ok: true,
     canonicalReceiptPath: fileCheck.canonicalPath,
     parsed,
+    receiptSha256,
+    receiptBytes,
   };
 }
 
@@ -2848,10 +3171,13 @@ function tryVerifyArchiveWithPreVerifiedHint(
   resolvedSha256Path: string,
   hint: unknown,
   maxArchiveUncompressedBytes: number | undefined,
+  maxArchiveFileBytes: number | undefined,
   requireManifest: boolean,
 ): {
   readonly report: ReleaseVerifyReport;
   readonly verifiedManifest: VerifiedArchiveManifestInfo | null;
+  readonly sha256SidecarSha256: string;
+  readonly sha256SidecarBytes: number;
 } | null {
   if (!isPlainObject(hint)) {
     return null;
@@ -2940,7 +3266,11 @@ function tryVerifyArchiveWithPreVerifiedHint(
   }
   const hintVerifiedCap =
     rawHintCap !== undefined ? rawHintCap : DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES;
-  if (hintVerifiedCap > effectiveCap || hvArchiveBytes > effectiveCap) {
+  if (
+    hintVerifiedCap > effectiveCap ||
+    hvArchiveBytes > effectiveCap ||
+    (maxArchiveFileBytes !== undefined && hvArchiveBytes > maxArchiveFileBytes)
+  ) {
     return null;
   }
 
@@ -3023,6 +3353,8 @@ function tryVerifyArchiveWithPreVerifiedHint(
 
   // Cryptographically verify on-disk .sha256 sidecar via O_NOFOLLOW + strict UTF-8 + strict single-line LF parse.
   let shaFd: number | null = null;
+  let sha256SidecarSha256 = '';
+  let sha256SidecarBytes = 0;
   try {
     shaFd = fs.openSync(resolvedSha256Path, OPEN_READONLY_NOFOLLOW);
     const shaStat = fs.fstatSync(shaFd, { bigint: true });
@@ -3045,7 +3377,8 @@ function tryVerifyArchiveWithPreVerifiedHint(
     if (shaRead !== shaSize) {
       return null;
     }
-    const shaText = STRICT_UTF8_DECODER.decode(shaBuf.subarray(0, shaRead));
+    const exactShaBuf = shaBuf.subarray(0, shaRead);
+    const shaText = STRICT_UTF8_DECODER.decode(exactShaBuf);
     const parsedSha = parseSha256FileContent(shaText);
     if (
       parsedSha === null ||
@@ -3054,6 +3387,8 @@ function tryVerifyArchiveWithPreVerifiedHint(
     ) {
       return null;
     }
+    sha256SidecarSha256 = crypto.createHash('sha256').update(exactShaBuf).digest('hex');
+    sha256SidecarBytes = shaRead;
   } catch {
     return null;
   } finally {
@@ -3075,16 +3410,30 @@ function tryVerifyArchiveWithPreVerifiedHint(
     sha256FilePath: resolvedSha256Path,
     durationMs: roundMs(performance.now() - verifyStart),
   });
-  return derived;
+  if (derived === null) {
+    return null;
+  }
+  return {
+    report: derived.report,
+    verifiedManifest: derived.verifiedManifest,
+    sha256SidecarSha256,
+    sha256SidecarBytes,
+  };
+}
+
+export interface VerifyReleaseReceiptWithManifestResult {
+  readonly report: ReleaseReceiptVerifyReport;
+  readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
+  readonly receiptSha256: string | null;
+  readonly receiptBytes: number | null;
+  readonly sha256SidecarSha256: string | null;
+  readonly sha256SidecarBytes: number | null;
 }
 
 function verifyReleaseReceiptInternal(
   options: VerifyReleaseReceiptOptions,
   needManifest: boolean,
-): {
-  readonly report: ReleaseReceiptVerifyReport;
-  readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
-} {
+): VerifyReleaseReceiptWithManifestResult {
   const start = performance.now();
   const rawOptions: unknown = options;
   if (!isPlainObject(rawOptions)) {
@@ -3126,6 +3475,10 @@ function verifyReleaseReceiptInternal(
         errors: [err],
       },
       verifiedArchiveManifest: null,
+      receiptSha256: null,
+      receiptBytes: null,
+      sha256SidecarSha256: null,
+      sha256SidecarBytes: null,
     };
   }
   let rawReceiptPath: unknown;
@@ -3136,7 +3489,9 @@ function verifyReleaseReceiptInternal(
   let rawRequireSmokeInput: unknown;
   let rawMaxReceiptBytesInput: unknown;
   let rawMaxArchiveUncompressedBytes: unknown;
+  let rawMaxArchiveFileBytes: unknown;
   let rawPreVerifiedArchive: unknown;
+  let rawPreReadReceipt: unknown;
   try {
     rawReceiptPath = options.receiptPath;
     rawBundleDirInput = options.bundleDir;
@@ -3146,7 +3501,9 @@ function verifyReleaseReceiptInternal(
     rawRequireSmokeInput = options.requireSmoke;
     rawMaxReceiptBytesInput = options.maxReceiptBytes;
     rawMaxArchiveUncompressedBytes = options.maxArchiveUncompressedBytes;
+    rawMaxArchiveFileBytes = options.maxArchiveFileBytes;
     rawPreVerifiedArchive = options.preVerifiedArchive;
+    rawPreReadReceipt = options.preReadReceipt;
   } catch (err: unknown) {
     const msg = formatSafeUnknownError(err);
     const configErr = `Invalid verify options: failed reading option property (${msg}).`;
@@ -3186,6 +3543,10 @@ function verifyReleaseReceiptInternal(
         errors: [configErr],
       },
       verifiedArchiveManifest: null,
+      receiptSha256: null,
+      receiptBytes: null,
+      sha256SidecarSha256: null,
+      sha256SidecarBytes: null,
     };
   }
   const rawBundleDir = (rawBundleDirInput ?? null) as string | null;
@@ -3239,6 +3600,16 @@ function verifyReleaseReceiptInternal(
       `Invalid maxArchiveUncompressedBytes "${formatUntrustedValue(rawMaxArchiveUncompressedBytes)}" (expected positive safe integer).`,
     );
   }
+  if (
+    rawMaxArchiveFileBytes !== undefined &&
+    (typeof rawMaxArchiveFileBytes !== 'number' ||
+      !Number.isSafeInteger(rawMaxArchiveFileBytes) ||
+      rawMaxArchiveFileBytes <= 0)
+  ) {
+    configErrors.push(
+      `Invalid maxArchiveFileBytes "${formatUntrustedValue(rawMaxArchiveFileBytes)}" (expected positive safe integer).`,
+    );
+  }
   if (configErrors.length > 0) {
     checks.push({
       id: 'receipt-file',
@@ -3275,15 +3646,24 @@ function verifyReleaseReceiptInternal(
         errors: configErrors,
       },
       verifiedArchiveManifest: null,
+      receiptSha256: null,
+      receiptBytes: null,
+      sha256SidecarSha256: null,
+      sha256SidecarBytes: null,
     };
   }
   const requireScreenshots = rawRequireScreenshots as boolean;
   const requireFull = rawRequireFull as boolean;
   const requireSmoke = rawRequireSmoke as boolean;
   const validatedMaxArchiveUncompressedBytes = rawMaxArchiveUncompressedBytes as number | undefined;
+  const validatedMaxArchiveFileBytes = rawMaxArchiveFileBytes as number | undefined;
 
   // Stage 1: Receipt file inspection & JSON parsing.
-  const readResult = readReceiptJsonFile(rawReceiptPath as string, maxReceiptBytes);
+  const readResult = readReceiptJsonFile(
+    rawReceiptPath as string,
+    maxReceiptBytes,
+    rawPreReadReceipt,
+  );
   if (!readResult.ok) {
     checks.push({
       id: 'receipt-file',
@@ -3330,11 +3710,17 @@ function verifyReleaseReceiptInternal(
         errors: allErrors,
       },
       verifiedArchiveManifest: null,
+      receiptSha256: readResult.receiptSha256,
+      receiptBytes: readResult.receiptBytes,
+      sha256SidecarSha256: null,
+      sha256SidecarBytes: null,
     };
   }
 
   const canonicalReceiptPath = readResult.canonicalReceiptPath;
   const canonicalReceiptDir = path.dirname(canonicalReceiptPath);
+  const receiptSha256 = readResult.receiptSha256;
+  const receiptBytes = readResult.receiptBytes;
   checks.push({
     id: 'receipt-file',
     ok: true,
@@ -3396,6 +3782,10 @@ function verifyReleaseReceiptInternal(
         errors: allErrors,
       },
       verifiedArchiveManifest: null,
+      receiptSha256,
+      receiptBytes,
+      sha256SidecarSha256: null,
+      sha256SidecarBytes: null,
     };
   }
 
@@ -3467,6 +3857,8 @@ function verifyReleaseReceiptInternal(
   let resolvedSha256Path: string | null = null;
   let archiveVerifyReport: ReleaseVerifyReport | null = null;
   let verifiedArchiveManifest: VerifiedArchiveManifestInfo | null = null;
+  let sha256SidecarSha256: string | null = null;
+  let sha256SidecarBytes: number | null = null;
 
   if (bundleDirError !== null) {
     archiveErrors.push(bundleDirError);
@@ -3607,12 +3999,15 @@ function verifyReleaseReceiptInternal(
             resolvedSha256Path,
             rawPreVerifiedArchive,
             validatedMaxArchiveUncompressedBytes,
+            validatedMaxArchiveFileBytes,
             mustReadArchiveManifest,
           )
         : null;
     if (preVerifiedRes !== null) {
       archiveVerifyReport = preVerifiedRes.report;
       verifiedArchiveManifest = preVerifiedRes.verifiedManifest;
+      sha256SidecarSha256 = preVerifiedRes.sha256SidecarSha256;
+      sha256SidecarBytes = preVerifiedRes.sha256SidecarBytes;
     } else {
       const archiveRes = verifyAndReadReleaseArchive({
         archivePath: resolvedArchivePath,
@@ -3620,9 +4015,14 @@ function verifyReleaseReceiptInternal(
         ...(validatedMaxArchiveUncompressedBytes !== undefined
           ? { maxUncompressedBytes: validatedMaxArchiveUncompressedBytes }
           : {}),
+        ...(validatedMaxArchiveFileBytes !== undefined
+          ? { maxArchiveFileBytes: validatedMaxArchiveFileBytes }
+          : {}),
       });
       archiveVerifyReport = archiveRes.report;
       verifiedArchiveManifest = archiveRes.verifiedManifest;
+      sha256SidecarSha256 = archiveRes.sha256SidecarSha256 ?? null;
+      sha256SidecarBytes = archiveRes.sha256SidecarBytes ?? null;
     }
     if (!archiveVerifyReport.ok) {
       if (archiveVerifyReport.errors.length > 0) {
@@ -3944,24 +4344,22 @@ function verifyReleaseReceiptInternal(
       errors: allErrors,
     },
     verifiedArchiveManifest: ok ? verifiedArchiveManifest : null,
+    receiptSha256,
+    receiptBytes,
+    sha256SidecarSha256,
+    sha256SidecarBytes,
   };
 }
 
 export function verifyReleaseReceiptWithManifest(
   options: VerifyReleaseReceiptOptions,
-): {
-  readonly report: ReleaseReceiptVerifyReport;
-  readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
-} {
+): VerifyReleaseReceiptWithManifestResult {
   return verifyReleaseReceiptInternal(options, true);
 }
 
 export function verifyReleaseReceiptWithOptionalManifest(
   options: VerifyReleaseReceiptOptions,
-): {
-  readonly report: ReleaseReceiptVerifyReport;
-  readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
-} {
+): VerifyReleaseReceiptWithManifestResult {
   return verifyReleaseReceiptInternal(options, false);
 }
 

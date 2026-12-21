@@ -2280,7 +2280,8 @@ function snapshotDoctorReport(rawReport: unknown): SnapshottedDoctorReport {
         safeReadProp(rawItem, 'status', `release doctor report.checks[${i}].status`),
       ),
       ok: itemOk,
-      durationMs: typeof rawDur === 'number' && Number.isFinite(rawDur) ? normalizeZero(rawDur) : 0,
+      durationMs:
+        typeof rawDur === 'number' && Number.isFinite(rawDur) ? normalizeZero(rawDur) : Number.NaN,
       summary: formatUntrustedValue(
         safeReadProp(rawItem, 'summary', `release doctor report.checks[${i}].summary`),
       ),
@@ -2299,7 +2300,7 @@ function snapshotDoctorReport(rawReport: unknown): SnapshottedDoctorReport {
   const rawPort = safeReadProp(rawReport, 'smokePort', 'release doctor report.smokePort');
   const rawChrome = safeReadProp(rawReport, 'chromePath', 'release doctor report.chromePath');
   const toSafeCount = (v: unknown): number =>
-    typeof v === 'number' && Number.isFinite(v) ? normalizeZero(v) : 0;
+    typeof v === 'number' && Number.isFinite(v) ? normalizeZero(v) : Number.NaN;
 
   return {
     ok: rawOk,
@@ -2312,7 +2313,8 @@ function snapshotDoctorReport(rawReport: unknown): SnapshottedDoctorReport {
     checkSmoke: rawCheckSmoke,
     smokePort: typeof rawPort === 'number' && Number.isFinite(rawPort) ? normalizeZero(rawPort) : null,
     chromePath: typeof rawChrome === 'string' && rawChrome.length > 0 ? rawChrome : null,
-    wallDurationMs: typeof rawWall === 'number' && Number.isFinite(rawWall) ? normalizeZero(rawWall) : 0,
+    wallDurationMs:
+      typeof rawWall === 'number' && Number.isFinite(rawWall) ? normalizeZero(rawWall) : Number.NaN,
     passedCount: toSafeCount(
       safeReadProp(rawReport, 'passedCount', 'release doctor report.passedCount'),
     ),
@@ -2337,16 +2339,25 @@ function snapshotDoctorReport(rawReport: unknown): SnapshottedDoctorReport {
   };
 }
 
+function formatDoctorDurationMs(ms: number, digits: number): string {
+  const formatted = formatFiniteFixedNoNegZero(ms, digits);
+  return formatted === 'n/a' ? 'n/a' : `${formatted} ms`;
+}
+
+function formatDoctorCount(count: number): string {
+  return Number.isFinite(count) ? String(normalizeZero(count)) : 'n/a';
+}
+
 export function formatDoctorHumanReport(report: ReleaseDoctorReport): string {
   const snap = snapshotDoctorReport(report);
   const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Doctor — ${snap.ok ? 'PASS' : 'FAIL'} (${formatFiniteFixedNoNegZero(snap.wallDurationMs, 2)} ms)`,
+    `Nightcodex Release Doctor — ${snap.ok ? 'PASS' : 'FAIL'} (${formatDoctorDurationMs(snap.wallDurationMs, 2)})`,
   );
   lines.push(`Repo Root  : ${snap.repoRoot}`);
   lines.push(`Runtime    : Node v${snap.nodeVersion} (${snap.platform})`);
   lines.push(
-    `Summary    : passed=${snap.passedCount}, warned=${snap.warnedCount}, failed=${snap.failedCount}, skipped=${snap.skippedCount}`,
+    `Summary    : passed=${formatDoctorCount(snap.passedCount)}, warned=${formatDoctorCount(snap.warnedCount)}, failed=${formatDoctorCount(snap.failedCount)}, skipped=${formatDoctorCount(snap.skippedCount)}`,
   );
   if (snap.checkSmoke) {
     lines.push(`Smoke Port : 127.0.0.1:${String(snap.smokePort ?? DEFAULT_DOCTOR_SMOKE_PORT)}`);
@@ -2374,7 +2385,7 @@ export function formatDoctorHumanReport(report: ReleaseDoctorReport): string {
             ? 'FAIL'
             : 'SKIP';
     lines.push(
-      `  [${tag}] ${check.id.padEnd(idWidth)} ${`${formatFiniteFixedNoNegZero(check.durationMs, 1)} ms`.padStart(9)}  ${check.summary}`,
+      `  [${tag}] ${check.id.padEnd(idWidth)} ${formatDoctorDurationMs(check.durationMs, 1).padStart(9)}  ${check.summary}`,
     );
     if (check.status === 'failed' || check.status === 'warned') {
       for (const detail of check.details.slice(0, 12)) {
@@ -2429,12 +2440,12 @@ export function formatDoctorMarkdownReport(
   const overall = snap.ok ? 'PASS' : 'FAIL';
   lines.push(`# Nightcodex Release Doctor — ${overall}`);
   lines.push('');
-  lines.push(`- **Status**: \`${overall}\` (${formatFiniteFixedNoNegZero(snap.wallDurationMs, 2)} ms)`);
+  lines.push(`- **Status**: \`${overall}\` (${formatDoctorDurationMs(snap.wallDurationMs, 2)})`);
   lines.push(
     `- **Runtime**: ${sanitizeMdCodeSpan(`Node v${snap.nodeVersion}`)} (${sanitizeMdCodeSpan(snap.platform)})`,
   );
   lines.push(
-    `- **Counts**: passed=\`${snap.passedCount}\`, warned=\`${snap.warnedCount}\`, failed=\`${snap.failedCount}\`, skipped=\`${snap.skippedCount}\``,
+    `- **Counts**: passed=\`${formatDoctorCount(snap.passedCount)}\`, warned=\`${formatDoctorCount(snap.warnedCount)}\`, failed=\`${formatDoctorCount(snap.failedCount)}\`, skipped=\`${formatDoctorCount(snap.skippedCount)}\``,
   );
   if (includePaths) {
     lines.push(`- **Repo Root**: ${sanitizeMdCodeSpan(snap.repoRoot)}`);
@@ -2471,7 +2482,7 @@ export function formatDoctorMarkdownReport(
             ? 'FAIL'
             : 'SKIP';
     lines.push(
-      `| ${sanitizeMdTableCodeCell(check.id)} | \`${tag}\` | ${formatFiniteFixedNoNegZero(check.durationMs, 1)} ms | ${sanitizeMdTableCell(redactMdText(check.summary))} |`,
+      `| ${sanitizeMdTableCodeCell(check.id)} | \`${tag}\` | ${formatDoctorDurationMs(check.durationMs, 1)} | ${sanitizeMdTableCell(redactMdText(check.summary))} |`,
     );
   }
 

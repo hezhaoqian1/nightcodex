@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  DEFAULT_MAX_ARTIFACT_READ_BYTES,
   DEFAULT_RELEASE_BUDGETS,
   MAX_SAFE_CLI_ARGV_LENGTH,
   classifyArtifactKind,
@@ -23,12 +24,14 @@ import {
   snapshotAndValidateReleaseBudgetConfig,
   validateCliArgv,
   validateWindowsPathSegments,
+  verifyBuildOutputFromSnapshot,
 } from './build';
 import type {
   ArtifactFileEntry,
   ArtifactKind,
   BuildBudgetEvaluation,
   BuildManifest,
+  BuildVerificationResult,
   ChunkSizeBudget,
   ReleaseBudgetConfig,
 } from './build';
@@ -694,8 +697,9 @@ export function validateBuildManifest(value: unknown, label: string = 'build-man
 interface ActualPayloadEntry {
   readonly path: string;
   readonly rawBytes: number;
-  readonly content: Buffer;
-  readonly sha256?: string;
+  readonly content?: Buffer;
+  readonly sha256: string;
+  readonly gzipBytes?: number;
 }
 
 function verifyActualEntriesAgainstManifest(
@@ -732,13 +736,16 @@ function verifyActualEntriesAgainstManifest(
         `${sourceLabel}: raw byte size mismatch for "${normPath}": manifest=${file.rawBytes}, actual=${actual.rawBytes}.`,
       );
     }
-    const actualSha = actual.sha256 ?? sha256Hex(actual.content);
+    const actualSha = actual.sha256;
     if (actualSha !== file.sha256) {
       throw new Error(
         `${sourceLabel}: SHA-256 mismatch for "${normPath}": manifest=${file.sha256}, actual=${actualSha}.`,
       );
     }
-    const actualGzipBytes = zlib.gzipSync(actual.content, { level: 9 }).byteLength;
+    const actualGzipBytes =
+      actual.gzipBytes !== undefined
+        ? actual.gzipBytes
+        : zlib.gzipSync(actual.content!, { level: 9 }).byteLength;
     if (actualGzipBytes !== file.gzipBytes) {
       throw new Error(
         `${sourceLabel}: gzip9 byte size mismatch for "${normPath}": manifest=${file.gzipBytes}, actual=${actualGzipBytes}.`,
@@ -847,16 +854,397 @@ function collectReleaseDirPayloads(
           `Release directory "${resolvedDir}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxTotalBytes} B).`,
         );
       }
+      const sha256 = sha256Hex(content);
+      const gzipBytes = zlib.gzipSync(content, { level: 9 }).byteLength;
       entries.set(relPosix, {
         path: relPosix,
         rawBytes: content.byteLength,
-        content,
+        sha256,
+        gzipBytes,
       });
     }
   };
 
   walk(resolvedDir, true);
   return { hasExactManifestName, entries };
+}
+
+export interface SinglePassDistInspectResult {
+  readonly buildVerification: BuildVerificationResult;
+  readonly manifest: BuildManifest | null;
+  readonly manifestErrors: readonly string[];
+}
+
+const INSPECT_DIST_REQUIRED_TEXT_FILES: ReadonlySet<string> = new Set([
+  'index.html',
+  '.vite/manifest.json',
+  '.vite/license.md',
+]);
+
+export function verifyAndLoadDistDirForInspect(
+  rawDir: string,
+  options?: LoadManifestOptions,
+): SinglePassDistInspectResult {
+  if (typeof rawDir !== 'string' || rawDir.trim().length === 0 || CONTROL_CHARS_RE.test(rawDir)) {
+    throw new Error(
+      `Invalid release directory "${formatUntrustedValue(rawDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  const rawOptions: unknown = options;
+  if (rawOptions !== undefined && !isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid load options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
+  assertSafeDiffWindowsPath(rawDir, rawDir, 'release directory');
+  const resolvedDir = path.resolve(rawDir);
+  assertSafeDiffWindowsPath(resolvedDir, rawDir, 'release directory');
+
+  const rawMaxManifestBytes: unknown =
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'maxManifestBytes', 'load options.maxManifestBytes')
+      : undefined;
+  const rawMaxArchiveBytes: unknown =
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'maxArchiveBytes', 'load options.maxArchiveBytes')
+      : undefined;
+  const rawMaxReceiptBytes: unknown =
+    rawOptions !== undefined
+      ? safeReadProp(rawOptions, 'maxReceiptBytes', 'load options.maxReceiptBytes')
+      : undefined;
+  const maxManifestBytes =
+    rawMaxManifestBytes !== undefined
+      ? assertPositiveSafeInt(rawMaxManifestBytes, 'maxManifestBytes')
+      : MAX_MANIFEST_FILE_BYTES;
+  const maxArchiveBytes =
+    rawMaxArchiveBytes !== undefined
+      ? assertPositiveSafeInt(rawMaxArchiveBytes, 'maxArchiveBytes')
+      : MAX_ARCHIVE_FILE_BYTES;
+  if (rawMaxReceiptBytes !== undefined) {
+    assertPositiveSafeInt(rawMaxReceiptBytes, 'maxReceiptBytes');
+  }
+
+  const buildPreErrors: string[] = [];
+  const manifestErrors: string[] = [];
+  const exactDiskFiles = new Set<string>();
+  const verifiedRegularFileSizes = new Map<string, number>();
+  const digestsByPath = new Map<string, ActualPayloadEntry>();
+  const seenLower = new Set<string>();
+  const capturedText = new Map<string, string>();
+  const capturedTextReadFailed = new Set<string>();
+
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedDir);
+  if (ancestorCheck.kind === 'symlink') {
+    const msg = `Build output directory "${resolvedDir}" traverses forbidden symlink ancestor "${ancestorCheck.ancestor}".`;
+    return {
+      buildVerification: { ok: false, errors: [msg], scripts: [], stylesheets: [] },
+      manifest: null,
+      manifestErrors: [],
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    const msg = `Failed to inspect build output ancestor "${ancestorCheck.ancestor}": ${ancestorCheck.message}`;
+    return {
+      buildVerification: { ok: false, errors: [msg], scripts: [], stylesheets: [] },
+      manifest: null,
+      manifestErrors: [],
+    };
+  }
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.lstatSync(resolvedDir);
+  } catch {
+    const msg = `Build output directory does not exist: "${resolvedDir}".`;
+    return {
+      buildVerification: { ok: false, errors: [msg], scripts: [], stylesheets: [] },
+      manifest: null,
+      manifestErrors: [],
+    };
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    const msg = `Build output path is not a regular directory: "${resolvedDir}".`;
+    return {
+      buildVerification: { ok: false, errors: [msg], scripts: [], stylesheets: [] },
+      manifest: null,
+      manifestErrors: [],
+    };
+  }
+  let realOutDir: string;
+  try {
+    realOutDir = resolveStrictRealpath(resolvedDir);
+  } catch (err: unknown) {
+    const msg = `Failed to resolve canonical path for "${resolvedDir}": ${formatUnknownError(err)}`;
+    return {
+      buildVerification: { ok: false, errors: [msg], scripts: [], stylesheets: [] },
+      manifest: null,
+      manifestErrors: [],
+    };
+  }
+
+  let allDirsReadable = true;
+  let hasExactManifest = false;
+  let manifest: BuildManifest | null = null;
+  let cumulativeBytes = 0;
+  let payloadCapExceeded = false;
+
+  const walk = (currentDir: string, isRoot: boolean): void => {
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch (err: unknown) {
+      const relDir = toPosixRelative(resolvedDir, currentDir) || '.';
+      buildPreErrors.push(`Failed to read directory "${relDir}": ${formatUnknownError(err)}`);
+      allDirsReadable = false;
+      return;
+    }
+    dirEntries.sort((a, b) => compareAscii(a.name, b.name));
+
+    // At root level, validate build-manifest.json upfront BEFORE walking subdirectories/assets so
+    // missing/corrupt/oversized manifests avoid eager sha256/gzipSync(level: 9) work over assets/*.
+    if (isRoot) {
+      const manifestIdx = dirEntries.findIndex(
+        (d) => d.name.toLowerCase() === BUILD_MANIFEST_FILENAME,
+      );
+      if (manifestIdx > 0) {
+        const [manifestDirent] = dirEntries.splice(manifestIdx, 1);
+        if (manifestDirent !== undefined) {
+          dirEntries.unshift(manifestDirent);
+        }
+      }
+      if (manifestIdx === -1) {
+        manifestErrors.push(
+          `Release directory "${resolvedDir}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+        );
+      }
+    }
+
+    for (const dirent of dirEntries) {
+      const absPath = path.join(currentDir, dirent.name);
+      const relPosix = toPosixRelative(resolvedDir, absPath);
+      let entryStat: fs.BigIntStats;
+      try {
+        entryStat = fs.lstatSync(absPath, { bigint: true });
+      } catch (err: unknown) {
+        buildPreErrors.push(`Failed to inspect "${relPosix}": ${formatUnknownError(err)}`);
+        continue;
+      }
+
+      if (entryStat.isSymbolicLink()) {
+        buildPreErrors.push(`Symlink is forbidden inside build output: "${relPosix}".`);
+        continue;
+      }
+      if (entryStat.isDirectory()) {
+        walk(absPath, false);
+        continue;
+      }
+      if (!entryStat.isFile()) {
+        buildPreErrors.push(`Non-regular filesystem entry is forbidden inside build output: "${relPosix}".`);
+        continue;
+      }
+
+      exactDiskFiles.add(relPosix);
+      const preSize = Number(entryStat.size);
+      if (entryStat.size === 0n) {
+        buildPreErrors.push(`Zero-byte file is forbidden inside build output: "${relPosix}".`);
+      }
+
+      const lowerRel = relPosix.toLowerCase();
+      if (seenLower.has(lowerRel)) {
+        manifestErrors.push(
+          `Case-insensitive path collision inside release directory "${resolvedDir}": "${relPosix}".`,
+        );
+      } else {
+        seenLower.add(lowerRel);
+      }
+
+      if (isRoot && lowerRel === BUNDLE_RECEIPT_FILENAME) {
+        manifestErrors.push(
+          `Release directory "${resolvedDir}" is ambiguous: contains both "${BUILD_MANIFEST_FILENAME}" and "${dirent.name}".`,
+        );
+      }
+
+      if (isRoot && lowerRel === BUILD_MANIFEST_FILENAME) {
+        if (dirent.name !== BUILD_MANIFEST_FILENAME) {
+          manifestErrors.push(
+            `Release directory "${resolvedDir}" contains mis-cased "${dirent.name}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
+          );
+          continue;
+        }
+        hasExactManifest = true;
+        if (!Number.isSafeInteger(preSize) || preSize <= 0 || preSize > maxManifestBytes) {
+          manifestErrors.push(
+            `Manifest file "${absPath}" size ${entryStat.size.toString()} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+          );
+          continue;
+        }
+        const mRead = readRegularFileSafeBounded({
+          filePath: absPath,
+          maxBytes: maxManifestBytes,
+          minBytes: 1,
+          label: `Manifest file "${absPath}"`,
+          expectedStat: entryStat,
+        });
+        if (!mRead.ok) {
+          manifestErrors.push(mRead.error);
+          continue;
+        }
+        verifiedRegularFileSizes.set(relPosix, mRead.buffer.byteLength);
+        try {
+          manifest = parseBuildManifestJson(decodeStrictUtf8(mRead.buffer, absPath), absPath);
+        } catch (err: unknown) {
+          manifestErrors.push(formatUnknownError(err));
+        }
+        continue;
+      }
+
+      const isRequiredText = INSPECT_DIST_REQUIRED_TEXT_FILES.has(relPosix);
+      const needManifestDigests = manifest !== null && manifestErrors.length === 0;
+
+      if (!needManifestDigests && !isRequiredText) {
+        verifiedRegularFileSizes.set(relPosix, Number.isSafeInteger(preSize) ? preSize : 0);
+        continue;
+      }
+
+      if (needManifestDigests && payloadCapExceeded) {
+        if (isRequiredText) {
+          buildPreErrors.push(
+            `Failed to read required file ${relPosix}: release directory total payload exceeds safety cap (${maxArchiveBytes} B).`,
+          );
+          capturedTextReadFailed.add(relPosix);
+        }
+        verifiedRegularFileSizes.set(relPosix, Number.isSafeInteger(preSize) ? preSize : 0);
+        continue;
+      }
+      const remainingBytes = needManifestDigests
+        ? maxArchiveBytes - cumulativeBytes
+        : Math.min(DEFAULT_MAX_ARTIFACT_READ_BYTES, maxArchiveBytes);
+      if (!Number.isSafeInteger(preSize) || preSize < 0 || preSize > remainingBytes) {
+        if (needManifestDigests) {
+          payloadCapExceeded = true;
+          manifestErrors.push(
+            `Release directory "${resolvedDir}" total payload (${cumulativeBytes + (Number.isSafeInteger(preSize) ? preSize : maxArchiveBytes + 1)} B) exceeds safety cap (${maxArchiveBytes} B).`,
+          );
+        }
+        if (isRequiredText) {
+          buildPreErrors.push(
+            `Failed to read required file ${relPosix}: ${relPosix} (${entryStat.size.toString()} B) exceeds safety cap (${remainingBytes} B).`,
+          );
+          capturedTextReadFailed.add(relPosix);
+        }
+        verifiedRegularFileSizes.set(relPosix, Number.isSafeInteger(preSize) ? preSize : 0);
+        continue;
+      }
+      const readRes = readRegularFileSafeBounded({
+        filePath: absPath,
+        maxBytes: remainingBytes,
+        minBytes: 0,
+        label: `Release file "${relPosix}"`,
+        expectedStat: entryStat,
+      });
+      if (!readRes.ok) {
+        if (needManifestDigests) {
+          manifestErrors.push(readRes.error);
+        }
+        if (isRequiredText) {
+          buildPreErrors.push(`Failed to read required file ${relPosix}: ${readRes.error}`);
+          capturedTextReadFailed.add(relPosix);
+        }
+        continue;
+      }
+      const content = readRes.buffer;
+      verifiedRegularFileSizes.set(relPosix, content.byteLength);
+      if (needManifestDigests) {
+        cumulativeBytes += content.byteLength;
+        if (cumulativeBytes > maxArchiveBytes) {
+          payloadCapExceeded = true;
+          manifestErrors.push(
+            `Release directory "${resolvedDir}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxArchiveBytes} B).`,
+          );
+          if (isRequiredText) {
+            buildPreErrors.push(
+              `Failed to read required file ${relPosix}: release directory total payload (${cumulativeBytes} B) exceeds safety cap (${maxArchiveBytes} B).`,
+            );
+            capturedTextReadFailed.add(relPosix);
+          }
+          continue;
+        }
+      }
+      if (isRequiredText) {
+        if (content.byteLength === 0) {
+          buildPreErrors.push(`${relPosix} must not be empty.`);
+          capturedTextReadFailed.add(relPosix);
+        } else {
+          try {
+            capturedText.set(relPosix, decodeStrictUtf8(content, relPosix));
+          } catch (err: unknown) {
+            buildPreErrors.push(`Required file ${relPosix} is not valid UTF-8: ${formatUnknownError(err)}`);
+            capturedTextReadFailed.add(relPosix);
+          }
+        }
+      }
+      if (needManifestDigests) {
+        digestsByPath.set(relPosix, {
+          path: relPosix,
+          rawBytes: content.byteLength,
+          sha256: sha256Hex(content),
+          gzipBytes: zlib.gzipSync(content, { level: 9 }).byteLength,
+        });
+      }
+    }
+  };
+
+  walk(resolvedDir, true);
+
+  for (const reqLabel of INSPECT_DIST_REQUIRED_TEXT_FILES) {
+    if (capturedText.has(reqLabel) || capturedTextReadFailed.has(reqLabel)) {
+      continue;
+    }
+    const lowerReq = reqLabel.toLowerCase();
+    let actualOnDisk: string | null = null;
+    for (const candidate of exactDiskFiles) {
+      if (candidate !== reqLabel && candidate.toLowerCase() === lowerReq) {
+        actualOnDisk = candidate;
+        break;
+      }
+    }
+    if (actualOnDisk !== null) {
+      buildPreErrors.push(
+        `Required file "${reqLabel}" has a filename case mismatch against on-disk files (found "${actualOnDisk}").`,
+      );
+    } else if (!exactDiskFiles.has(reqLabel)) {
+      buildPreErrors.push(`Missing required file: ${reqLabel}.`);
+    }
+  }
+
+  const buildVerification = verifyBuildOutputFromSnapshot({
+    resolvedOutDir: resolvedDir,
+    realOutDir,
+    exactDiskFiles: allDirsReadable ? exactDiskFiles : null,
+    verifiedRegularFileSizes,
+    indexHtmlContent: capturedText.get('index.html') ?? null,
+    viteManifestRaw: capturedText.get('.vite/manifest.json') ?? null,
+    licenseText: capturedText.get('.vite/license.md') ?? null,
+    preErrors: buildPreErrors,
+  });
+
+  if (!hasExactManifest && manifestErrors.length === 0) {
+    manifestErrors.push(
+      `Release directory "${resolvedDir}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+    );
+  }
+  if (manifest !== null && manifestErrors.length === 0) {
+    try {
+      verifyActualEntriesAgainstManifest(manifest, digestsByPath, resolvedDir);
+    } catch (err: unknown) {
+      manifestErrors.push(formatUnknownError(err));
+    }
+  }
+
+  return {
+    buildVerification,
+    manifest,
+    manifestErrors,
+  };
 }
 
 function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
