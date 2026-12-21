@@ -880,14 +880,18 @@ export function mountVaultOfferModal(
 
   backdrop.appendChild(dialog);
 
-  const readVaultCb = <K extends keyof VaultOfferModalCallbacks>(
+  const callVaultCb = <K extends keyof VaultOfferModalCallbacks>(
     key: K,
-  ): VaultOfferModalCallbacks[K] | undefined => {
+    ...args: Parameters<NonNullable<VaultOfferModalCallbacks[K]>>
+  ): void => {
+    let fn: unknown;
     try {
-      const fn = callbacks?.[key];
-      return typeof fn === 'function' ? fn : undefined;
+      fn = callbacks?.[key];
     } catch {
-      return undefined;
+      return;
+    }
+    if (typeof fn === 'function') {
+      Reflect.apply(fn, callbacks, args);
     }
   };
 
@@ -895,7 +899,7 @@ export function mountVaultOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    readVaultCb('onChoose')?.(choice);
+    callVaultCb('onChoose', choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1269,7 +1273,7 @@ export function mountVaultOfferModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        readVaultCb('onUiSound')?.('focus');
+        callVaultCb('onUiSound', 'focus');
       }
       return;
     }
@@ -1308,7 +1312,7 @@ export function mountVaultOfferModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          readVaultCb('onUiSound')?.('focus');
+          callVaultCb('onUiSound', 'focus');
         }
       }
       return;

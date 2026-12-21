@@ -6638,7 +6638,7 @@ export function mountHud(
     if (destroyed || mixerOpen === nextOpen) {
       return;
     }
-    if (nextOpen && (hasOtherVisibleDialog() || readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true)) {
+    if (nextOpen && (hasOtherVisibleDialog() || callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') === true)) {
       return;
     }
     mixerOpen = nextOpen;
@@ -6646,10 +6646,10 @@ export function mountHud(
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
     syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
     if (!nextOpen) {
-      readHudHandler(handlers, 'onCommitAudioPreferences')?.();
+      callHudHandler(handlers, 'onCommitAudioPreferences');
     }
     if (opts?.playSound === true) {
-      readHudHandler(handlers, 'onUiSound')?.('focus');
+      callHudHandler(handlers, 'onUiSound', 'focus');
     }
     if (nextOpen) {
       if (inspectedSkillSlot !== null || !skillPopover.hidden) {
@@ -7743,6 +7743,7 @@ export function mountHud(
     if (nextHidden !== lastTargetPopScrollCueHidden) {
       lastTargetPopScrollCueHidden = nextHidden;
       targetPopScrollCue.hidden = nextHidden;
+      setElementClass(targetPopover, 'nc-target-popover--scrollable', state.isScrollable);
     }
     if (nextReached !== lastTargetPopScrollCueReached) {
       lastTargetPopScrollCueReached = nextReached;
@@ -7773,7 +7774,7 @@ export function mountHud(
     return sh - st - ch > bottomTol ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
   }
 
-  function measureTargetPopoverOverflow(): TargetPopoverOverflowState {
+  function measureTargetPopoverOverflow(fromContentSync = false): TargetPopoverOverflowState {
     let sh = 0;
     let ch = 0;
     let st = 0;
@@ -7784,15 +7785,18 @@ export function mountHud(
     } catch {
       return TARGET_POPOVER_NO_OVERFLOW;
     }
+    if (fromContentSync && !lastTargetPopScrollCueHidden && Number.isFinite(sh) && Number.isFinite(ch) && ch > 0 && sh - ch <= 28) {
+      return remeasureTargetPopoverWithoutRunway(st);
+    }
     return computeTargetPopoverOverflowState(sh, ch, st);
   }
 
-  function syncTargetPopoverScrollCue(): void {
+  function syncTargetPopoverScrollCue(fromContentSync = false): void {
     if (destroyed || targetPopover.hidden) {
       resetTargetPopoverScrollCue();
       return;
     }
-    applyTargetPopoverScrollCue(measureTargetPopoverOverflow());
+    applyTargetPopoverScrollCue(measureTargetPopoverOverflow(fromContentSync));
   }
 
   function scheduleTargetPopoverScrollCue(): void {
@@ -7803,7 +7807,7 @@ export function mountHud(
     }
     const raf = globalThis.requestAnimationFrame;
     if (typeof raf !== 'function') {
-      syncTargetPopoverScrollCue();
+      syncTargetPopoverScrollCue(true);
       return;
     }
     let completedSync = false;
@@ -7811,14 +7815,14 @@ export function mountHud(
       const rafId = raf(() => {
         completedSync = true;
         targetPopScrollCueRaf = null;
-        syncTargetPopoverScrollCue();
+        syncTargetPopoverScrollCue(true);
       });
       if (!completedSync) {
         targetPopScrollCueRaf = rafId;
       }
     } catch {
       targetPopScrollCueRaf = null;
-      syncTargetPopoverScrollCue();
+      syncTargetPopoverScrollCue(true);
     }
   }
 
@@ -8853,6 +8857,7 @@ export function mountHud(
     if (wasTargetPopHidden || inspectedTargetChanged) {
       lastRenderedInspectedTargetKey = inspectedEntry.key;
       resetTargetPopoverScrollTopSafe();
+      resetTargetPopoverScrollCue();
     }
     if (
       hadFocusInTargetTabs &&
@@ -8963,6 +8968,37 @@ export function mountHud(
         battleLogCount.textContent = defaultLogCountText;
       }
     }
+  }
+
+  // R69-B9P ([R170-R2-1]): When same-target content shrinks into the <=28px runway band, measure pure content height
+  // without .nc-target-popover--scrollable::after so shortened content never gets stuck in fake overflow.
+  function remeasureTargetPopoverWithoutRunway(prevSt: number): TargetPopoverOverflowState {
+    setElementClass(targetPopover, 'nc-target-popover--scrollable', false);
+    let pureSh = 0;
+    let pureCh = 0;
+    try {
+      pureSh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+      pureCh = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+    } catch {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    if (!Number.isFinite(pureSh) || !Number.isFinite(pureCh) || pureCh <= 0 || pureSh - pureCh <= 2) {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    setElementClass(targetPopover, 'nc-target-popover--scrollable', true);
+    let fullSh = pureSh;
+    let fullCh = pureCh;
+    try {
+      if (Number.isFinite(prevSt) && prevSt > 0) {
+        (targetPopover as { scrollTop: number }).scrollTop = prevSt;
+      }
+      fullSh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+      fullCh = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+    } catch {
+      // Preserve measured pure dimensions on stub elements.
+    }
+    const clampedSt = Number.isFinite(prevSt) && prevSt > 0 ? prevSt : 0;
+    return computeTargetPopoverOverflowState(fullSh, fullCh, clampedSt);
   }
 
   function syncSkillPopover(): void {
@@ -9974,6 +10010,10 @@ export function mountHud(
       } else if (safeFloorH !== null) {
         detailParts.push(`敌意来源：本层 ${safeFloorH}（每2点-1%）`);
       }
+      // R69-B9O (Core [R168-Play-2]): Clarify relic battle-start hostility lives inside targetHostility (not floorHostility)
+      if (safeTargetH !== null && safeTargetH > 0) {
+        detailParts.push('单体含初始/遗物/激怒');
+      }
       if (safeEnrage > 0) {
         detailParts.push(`激怒×${safeEnrage}`);
       }
@@ -10108,7 +10148,7 @@ export function mountHud(
       if (pinnedPartySlot !== null) {
         closePartyAffixPopover();
       }
-      readHudHandler(handlers, 'onSelectPartySlot')?.(idx);
+      callHudHandler(handlers, 'onSelectPartySlot', idx);
     });
     partySlots.push(slot);
     partyStrip.appendChild(slot.wrap);
@@ -12250,8 +12290,8 @@ export function mountHud(
       pinnedRelicId = relicId;
     }
     syncRelicPopover();
-    readHudHandler(handlers, 'onUiSound')?.('focus');
-    readHudHandler(handlers, 'onSelectRelic')?.(relicId);
+    callHudHandler(handlers, 'onUiSound', 'focus');
+    callHudHandler(handlers, 'onSelectRelic', relicId);
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
@@ -12294,7 +12334,7 @@ export function mountHud(
       pinnedSynergyTag = tag;
     }
     syncRelicPopover();
-    readHudHandler(handlers, 'onUiSound')?.('focus');
+    callHudHandler(handlers, 'onUiSound', 'focus');
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
@@ -12343,7 +12383,7 @@ export function mountHud(
       pinnedDownsideLedger = true;
     }
     syncRelicPopover();
-    readHudHandler(handlers, 'onUiSound')?.('focus');
+    callHudHandler(handlers, 'onUiSound', 'focus');
   };
 
   const onDownsidePointerOver = (): void => {
@@ -13192,9 +13232,9 @@ export function mountHud(
         if (hasDetailedHostility && safeEffectiveH !== null) {
           const sourceDetail =
             safeFloorH !== null && safeTargetH !== null
-              ? `目标单体敌意 ${safeTargetH} + 本层敌意 ${safeFloorH}，含初始敌意与战中激怒`
+              ? `目标单体敌意 ${safeTargetH} + 本层敌意 ${safeFloorH}，含初始、遗物战内敌意与战中激怒`
               : safeTargetH !== null
-                ? `目标单体敌意 ${safeTargetH}，含初始敌意与战中激怒`
+                ? `目标单体敌意 ${safeTargetH}，含初始、遗物战内敌意与战中激怒`
                 : `含本层敌意 ${safeFloorH} 与目标自身敌意`;
           hostTip = `综合敌意 ${safeEffectiveH}（${sourceDetail}），压低结契率 -${hostilityPenalty}%（约每 2 点敌意 -1%）；结契失败会推高敌意，可通过安抚技缓和目标敌意或于憩息火盆敛息降低本层敌意`;
         } else {
@@ -13857,7 +13897,7 @@ export function mountHud(
     if (mixerOpen) {
       setMixerOpen(false);
     }
-    readHudHandler(handlers, 'onOpenCodex')?.();
+    callHudHandler(handlers, 'onOpenCodex');
   };
 
   const onSaveClick = (): void => {
@@ -13868,7 +13908,7 @@ export function mountHud(
     if (mixerOpen) {
       setMixerOpen(false);
     }
-    readHudHandler(handlers, 'onManualSave')?.();
+    callHudHandler(handlers, 'onManualSave');
   };
 
   const onMuteClick = (): void => {
@@ -13876,7 +13916,7 @@ export function mountHud(
       return;
     }
     blurSafe(muteBtn);
-    readHudHandler(handlers, 'onToggleMute')?.();
+    callHudHandler(handlers, 'onToggleMute');
   };
 
   const onMixerToggleClick = (): void => {
@@ -13891,7 +13931,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    readHudHandler(handlers, 'onToggleMute')?.();
+    callHudHandler(handlers, 'onToggleMute');
   };
 
   const onMixerCloseClick = (event?: MouseEvent): void => {
@@ -13912,7 +13952,7 @@ export function mountHud(
     applyMixerSliderDom(masterSliderRow, pct);
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
-    readHudHandler(handlers, 'onSetMasterVolume')?.(pct / 100);
+    callHudHandler(handlers, 'onSetMasterVolume', pct / 100);
   };
 
   const onSfxSliderInput = (): void => {
@@ -13924,7 +13964,7 @@ export function mountHud(
     applyMixerSliderDom(sfxSliderRow, pct);
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
-    readHudHandler(handlers, 'onSetSfxVolume')?.(pct / 100);
+    callHudHandler(handlers, 'onSetSfxVolume', pct / 100);
   };
 
   const onAmbienceSliderInput = (): void => {
@@ -13936,15 +13976,15 @@ export function mountHud(
     applyMixerSliderDom(ambienceSliderRow, pct);
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
-    readHudHandler(handlers, 'onSetAmbienceVolume')?.(pct / 100);
+    callHudHandler(handlers, 'onSetAmbienceVolume', pct / 100);
   };
 
   const onMixerSliderChange = (): void => {
     if (destroyed) {
       return;
     }
-    readHudHandler(handlers, 'onCommitAudioPreferences')?.();
-    readHudHandler(handlers, 'onUiSound')?.('focus');
+    callHudHandler(handlers, 'onCommitAudioPreferences');
+    callHudHandler(handlers, 'onUiSound', 'focus');
   };
 
   const readBtnSkillIndex = (btn: HTMLButtonElement, fallback: number): number => {
@@ -14314,7 +14354,7 @@ export function mountHud(
     skillBtn0.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
-    readHudHandler(handlers, 'onUseSkill')?.(readBtnSkillIndex(skillBtn0, 0));
+    callHudHandler(handlers, 'onUseSkill', readBtnSkillIndex(skillBtn0, 0));
   };
 
   const onSkill1Click = (): void => {
@@ -14324,7 +14364,7 @@ export function mountHud(
     skillBtn1.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
-    readHudHandler(handlers, 'onUseSkill')?.(readBtnSkillIndex(skillBtn1, 1));
+    callHudHandler(handlers, 'onUseSkill', readBtnSkillIndex(skillBtn1, 1));
   };
 
   const onSkill2Click = (): void => {
@@ -14334,7 +14374,7 @@ export function mountHud(
     skillBtn2.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
-    readHudHandler(handlers, 'onUseSkill')?.(readBtnSkillIndex(skillBtn2, 2));
+    callHudHandler(handlers, 'onUseSkill', readBtnSkillIndex(skillBtn2, 2));
   };
 
   const onTargetClick = (): void => {
@@ -14342,7 +14382,7 @@ export function mountHud(
       return;
     }
     targetBtn.blur();
-    readHudHandler(handlers, 'onCycleTarget')?.();
+    callHudHandler(handlers, 'onCycleTarget');
   };
 
   const onSkillInspectClick = (): void => {
@@ -14357,7 +14397,7 @@ export function mountHud(
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
     cycleSkillInspect();
     if (hasSkills) {
-      readHudHandler(handlers, 'onUiSound')?.('focus');
+      callHudHandler(handlers, 'onUiSound', 'focus');
     }
   };
 
@@ -14399,7 +14439,7 @@ export function mountHud(
       }
     }
     if (changed) {
-      readHudHandler(handlers, 'onUiSound')?.('focus');
+      callHudHandler(handlers, 'onUiSound', 'focus');
     }
   }
 
@@ -14431,7 +14471,7 @@ export function mountHud(
       targetInspectorPinned = true;
     }
     syncTargetPopover();
-    readHudHandler(handlers, 'onUiSound')?.('focus');
+    callHudHandler(handlers, 'onUiSound', 'focus');
   }
 
   const onTargetInspectClick = (): void => {
@@ -14723,7 +14763,7 @@ export function mountHud(
       restoreFocusToActiveTargetTab();
     }
     if (prevOverrideKey !== nextOverrideKey || !wasPinned) {
-      readHudHandler(handlers, 'onUiSound')?.('focus');
+      callHudHandler(handlers, 'onUiSound', 'focus');
     }
     return true;
   }
@@ -14907,7 +14947,7 @@ export function mountHud(
       }
     }
     if (prevOverrideKey !== nextOverrideKey || !wasPinned) {
-      readHudHandler(handlers, 'onUiSound')?.('focus');
+      callHudHandler(handlers, 'onUiSound', 'focus');
     }
   };
 
@@ -15098,7 +15138,7 @@ export function mountHud(
       pactPopoverPinned = true;
     }
     syncPactPopover();
-    readHudHandler(handlers, 'onUiSound')?.('focus');
+    callHudHandler(handlers, 'onUiSound', 'focus');
   }
 
   const onFactorBonusChipClick = (event: MouseEvent): void => {
@@ -15138,7 +15178,7 @@ export function mountHud(
     closeSkillPopover();
     closeTargetPopover();
     closePactPopover();
-    readHudHandler(handlers, 'onAttemptPact')?.();
+    callHudHandler(handlers, 'onAttemptPact');
   };
 
   const onFleeClick = (): void => {
@@ -15149,7 +15189,7 @@ export function mountHud(
     closeSkillPopover();
     closeTargetPopover();
     closePactPopover();
-    readHudHandler(handlers, 'onFlee')?.();
+    callHudHandler(handlers, 'onFlee');
   };
 
   const onCoachDismissClick = (): void => {
@@ -15157,7 +15197,7 @@ export function mountHud(
       return;
     }
     coachDismissBtn.blur();
-    readHudHandler(handlers, 'onDismissOnboarding')?.();
+    callHudHandler(handlers, 'onDismissOnboarding');
   };
 
   const onRelicToastDismissClick = (): void => {
@@ -15165,7 +15205,7 @@ export function mountHud(
       return;
     }
     relicToastDismissBtn.blur();
-    readHudHandler(handlers, 'onDismissRelicToast')?.();
+    callHudHandler(handlers, 'onDismissRelicToast');
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
@@ -15305,7 +15345,7 @@ export function mountHud(
         !targetExternalEditable &&
         !activeExternalEditable &&
         !isOtherDialogOpen() &&
-        readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') !== true
+        callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') !== true
       ) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -15330,7 +15370,7 @@ export function mountHud(
         const nextTarget = mixerFocusables[nextIdx];
         if (focusSafe(nextTarget)) {
           if (count > 1 || nextTarget !== curMixerEl) {
-            readHudHandler(handlers, 'onUiSound')?.('focus');
+            callHudHandler(handlers, 'onUiSound', 'focus');
           }
         }
         return;
@@ -15344,24 +15384,24 @@ export function mountHud(
           return;
         }
         if (keyLowerMixer === 'm') {
-          if (readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true) {
+          if (callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') === true) {
             return;
           }
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          readHudHandler(handlers, 'onToggleMute')?.();
+          callHudHandler(handlers, 'onToggleMute');
           return;
         }
         if (keyLowerMixer === 'c') {
-          if (readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('c') === true) {
+          if (callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'c') === true) {
             return;
           }
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           setMixerOpen(false);
-          readHudHandler(handlers, 'onOpenCodex')?.();
+          callHudHandler(handlers, 'onOpenCodex');
           return;
         }
         if (isSkillInspectMixerKey) {
@@ -15491,7 +15531,7 @@ export function mountHud(
         mixerOpen ||
         hasVisibleBlockingModal() ||
         isOtherDialogOpen() ||
-        readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
+        callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') === true ||
         !canToggleTargetInspector()
       ) {
         return;
@@ -15509,7 +15549,7 @@ export function mountHud(
         mixerOpen ||
         hasVisibleBlockingModal() ||
         isOtherDialogOpen() ||
-        readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
+        callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') === true ||
         !canShowPactPopover()
       ) {
         return;
@@ -15517,17 +15557,17 @@ export function mountHud(
       event.preventDefault();
       togglePactPopoverPinned();
     } else if (keyLower === 'c') {
-      if (isOtherDialogOpen() || readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('c') === true) {
+      if (isOtherDialogOpen() || callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'c') === true) {
         return;
       }
       event.preventDefault();
-      readHudHandler(handlers, 'onOpenCodex')?.();
+      callHudHandler(handlers, 'onOpenCodex');
     } else if (keyLower === 'm') {
-      if (isOtherDialogOpen() || readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true) {
+      if (isOtherDialogOpen() || callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') === true) {
         return;
       }
       event.preventDefault();
-      readHudHandler(handlers, 'onToggleMute')?.();
+      callHudHandler(handlers, 'onToggleMute');
     }
   };
 
@@ -15916,7 +15956,7 @@ export function mountHud(
       return;
     }
     blurSafe(motionBtn);
-    readHudHandler(handlers, 'onToggleMotionMode')?.();
+    callHudHandler(handlers, 'onToggleMotionMode');
   };
 
   const onEntranceSkipHintClick = (): void => {
@@ -15930,7 +15970,7 @@ export function mountHud(
     } catch {
       // Guard throwing blur() stubs
     }
-    readHudHandler(handlers, 'onSkipBattleEntrance')?.();
+    callHudHandler(handlers, 'onSkipBattleEntrance');
   };
 
   codexBtn.addEventListener('click', onCodexClick);
@@ -17508,7 +17548,7 @@ export function mountHud(
       mixerOpen ||
       hasVisibleBlockingModal() ||
       hasOtherVisibleDialog() ||
-      readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
+      callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') === true ||
       !canToggleTargetInspector()
     ) {
       return false;
@@ -17523,7 +17563,7 @@ export function mountHud(
       mixerOpen ||
       hasVisibleBlockingModal() ||
       hasOtherVisibleDialog() ||
-      readHudHandler(handlers, 'isGlobalHotkeyBlocked')?.('m') === true ||
+      callHudHandler(handlers, 'isGlobalHotkeyBlocked', 'm') === true ||
       !canShowPactPopover()
     ) {
       return false;
@@ -17573,4 +17613,20 @@ function readHudHandler<K extends keyof UiActionHandlers>(
   } catch {
     return undefined;
   }
+}
+
+function callHudHandler<K extends keyof UiActionHandlers>(
+  handlers: UiActionHandlers | null | undefined,
+  key: K,
+  ...args: Parameters<NonNullable<UiActionHandlers[K]>>
+): ReturnType<NonNullable<UiActionHandlers[K]>> | undefined {
+  const fn = readHudHandler(handlers, key);
+  if (fn === undefined) {
+    return undefined;
+  }
+  return Reflect.apply(
+    fn as (...a: Parameters<NonNullable<UiActionHandlers[K]>>) => ReturnType<NonNullable<UiActionHandlers[K]>>,
+    handlers,
+    args,
+  );
 }

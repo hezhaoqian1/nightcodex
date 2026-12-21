@@ -667,6 +667,17 @@ function readBaseCampHandler<K extends keyof BaseCampOverlayHandlers>(
   }
 }
 
+function callBaseCampHandler<K extends keyof BaseCampOverlayHandlers>(
+  handlers: BaseCampOverlayHandlers | null | undefined,
+  key: K,
+  ...args: Parameters<NonNullable<BaseCampOverlayHandlers[K]>>
+): void {
+  const fn = readBaseCampHandler(handlers, key);
+  if (fn !== undefined) {
+    Reflect.apply(fn, handlers, args);
+  }
+}
+
 function stripTrailingUnlockPunct(text: string): string {
   // R69-B9M ([R167-5]): Strict O(N) backward trim replacing O(N^2) /[\s，,；;、：:。]+$/u
   let end = text.length;
@@ -734,7 +745,11 @@ function safeStarters(view: unknown): BaseCampStarterOptionView[] {
           name: safeString(safeProp(s, 'name'), sId),
           clan: resolveSafeClanId(rawClan) ?? 'corrode',
           element: resolveSafeElementId(rawEl) ?? 'wood',
-          rarity: (rawRarity === 'common' || rawRarity === 'rare' || rawRarity === 'epic'
+          // R69-B9O ([R169-1]): Preserve full Rarity union ('common' | 'uncommon' | 'rare' | 'boss') so Boss starters retain isBoss=true
+          rarity: (rawRarity === 'common' ||
+          rawRarity === 'uncommon' ||
+          rawRarity === 'rare' ||
+          rawRarity === 'boss'
             ? rawRarity
             : 'common') as BaseCampStarterOptionView['rarity'],
           roleLabel: safeString(safeProp(s, 'roleLabel')),
@@ -1255,8 +1270,12 @@ function computeRosterSignature(
   out += `${SIG_GROUP}${starters.length}`;
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
+    // R69-B9P ([R170-3]): Include maxHp/atk/def/spd/roleLabel/habitatLabel so right-column roster stays synced with left-column squad on live updates.
     out +=
-      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${safeString(s.state)}` +
+      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${safeString(s.clan)}` +
+      `${SIG_FIELD}${safeString(s.element)}${SIG_FIELD}${safeString(s.rarity)}${SIG_FIELD}${safeString(s.state)}` +
+      `${SIG_FIELD}${safeInt(s.maxHp, 0)}${SIG_FIELD}${safeInt(s.atk, 0)}${SIG_FIELD}${safeInt(s.def, 0)}${SIG_FIELD}${safeInt(s.spd, 0)}` +
+      `${SIG_FIELD}${safeString(s.roleLabel)}${SIG_FIELD}${safeString(s.habitatLabel)}` +
       `${SIG_FIELD}${s.selectedSlotNumber ?? ''}${SIG_FIELD}${s.unlockedJustNow ? '1' : '0'}` +
       `${SIG_FIELD}${s.discovered ? '1' : '0'}${SIG_FIELD}${safeString(s.unlockConditionLabel)}` +
       `${SIG_FIELD}${safeString(s.unlockProgressLabel)}`;
@@ -1783,7 +1802,7 @@ export function mountBaseCampOverlay(
       } else {
         queueRosterScrollCue();
       }
-      readBaseCampHandler(handlers, 'onUiSound')?.('focus');
+      callBaseCampHandler(handlers, 'onUiSound', 'focus');
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -1821,7 +1840,7 @@ export function mountBaseCampOverlay(
       } else {
         queueRosterScrollCue();
       }
-      readBaseCampHandler(handlers, 'onUiSound')?.('focus');
+      callBaseCampHandler(handlers, 'onUiSound', 'focus');
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -2013,13 +2032,13 @@ export function mountBaseCampOverlay(
   const onChronicleClick = (): void => {
     if (destroyed) return;
     chronicleBtn.blur?.();
-    readBaseCampHandler(handlers, 'onOpenChronicle')?.();
+    callBaseCampHandler(handlers, 'onOpenChronicle');
   };
 
   const onCodexClick = (): void => {
     if (destroyed) return;
     codexBtn.blur?.();
-    readBaseCampHandler(handlers, 'onOpenCodex')?.();
+    callBaseCampHandler(handlers, 'onOpenCodex');
   };
 
   let activeUpdateFocusGuard: {
@@ -2057,13 +2076,13 @@ export function mountBaseCampOverlay(
     const selectedIds = resolveVisibleSelectedStarterIds(currentView);
     if (selectedIds.length === 0) return;
     startBtn.blur?.();
-    readBaseCampHandler(handlers, 'onStartRun')?.([...selectedIds]);
+    callBaseCampHandler(handlers, 'onStartRun', [...selectedIds]);
   };
 
   const onResetClick = (): void => {
     if (destroyed || resetBtn.disabled) return;
     resetBtn.blur?.();
-    readBaseCampHandler(handlers, 'onResetDefaultSquad')?.();
+    callBaseCampHandler(handlers, 'onResetDefaultSquad');
   };
 
   const onHarvestCardsClick = (): void => {
@@ -2251,7 +2270,7 @@ export function mountBaseCampOverlay(
     if (handle.tagEl.textContent !== '✦ 新入谱') {
       handle.tagEl.textContent = '✦ 新入谱';
     }
-    readBaseCampHandler(handlers, 'onCardReveal')?.(index, handle.speciesId);
+    callBaseCampHandler(handlers, 'onCardReveal', index, handle.speciesId);
   }
 
   function triggerUnlockDing(): void {
@@ -2263,7 +2282,7 @@ export function mountBaseCampOverlay(
     for (const pill of unlockPills) {
       addClass(pill, 'nc-basecamp-unlock-pill--ding');
     }
-    readBaseCampHandler(handlers, 'onUnlockHighlight')?.(
+    callBaseCampHandler(handlers, 'onUnlockHighlight',
       unlockTotalCount > 0 ? unlockTotalCount : unlockPills.length,
     );
   }
@@ -2563,7 +2582,7 @@ export function mountBaseCampOverlay(
       for (let i = 0; i < harvestCards.length; i += 1) {
         const handle = harvestCards[i];
         if (handle) {
-          readBaseCampHandler(handlers, 'onCardReveal')?.(i, handle.speciesId);
+          callBaseCampHandler(handlers, 'onCardReveal', i, handle.speciesId);
         }
       }
       if (unlockPills.length > 0) {
@@ -2751,7 +2770,7 @@ export function mountBaseCampOverlay(
           const speciesId = member.speciesId;
           const onPromote = (): void => {
             if (destroyed || promoteBtn.disabled) return;
-            readBaseCampHandler(handlers, 'onPromoteLead')?.(speciesId);
+            callBaseCampHandler(handlers, 'onPromoteLead', speciesId);
           };
           promoteBtn.addEventListener('click', onPromote);
           squadCleanupFns.push(() => promoteBtn.removeEventListener('click', onPromote));
@@ -2771,7 +2790,7 @@ export function mountBaseCampOverlay(
         const speciesId = member.speciesId;
         const onRemove = (): void => {
           if (destroyed || removeBtn.disabled) return;
-          readBaseCampHandler(handlers, 'onToggleStarter')?.(speciesId);
+          callBaseCampHandler(handlers, 'onToggleStarter', speciesId);
         };
         removeBtn.addEventListener('click', onRemove);
         squadCleanupFns.push(() => removeBtn.removeEventListener('click', onRemove));
@@ -3244,12 +3263,12 @@ export function mountBaseCampOverlay(
           if (!diff.unlocked) {
             pinnedDetail = infoDetail;
             setDetailContent(infoDetail, true);
-            readBaseCampHandler(handlers, 'onUiSound')?.('focus');
+            callBaseCampHandler(handlers, 'onUiSound', 'focus');
             return;
           }
           if (!canSelect || btn.disabled) return;
           pinnedDetail = null;
-          readBaseCampHandler(handlers, 'onSelectDifficulty')?.(diffId);
+          callBaseCampHandler(handlers, 'onSelectDifficulty', diffId);
         };
         btn.addEventListener('mouseenter', onInspect);
         btn.addEventListener('focus', onInspect);
@@ -3319,7 +3338,7 @@ export function mountBaseCampOverlay(
       const onPickNone = (): void => {
         if (destroyed || noneBtn.disabled) return;
         pinnedDetail = null;
-        readBaseCampHandler(handlers, 'onSelectStartingRelic')?.(null);
+        callBaseCampHandler(handlers, 'onSelectStartingRelic', null);
       };
       noneBtn.addEventListener('mouseenter', onInspectNone);
       noneBtn.addEventListener('focus', onInspectNone);
@@ -3388,12 +3407,12 @@ export function mountBaseCampOverlay(
           if (!relic.unlocked) {
             pinnedDetail = infoDetail;
             setDetailContent(infoDetail, true);
-            readBaseCampHandler(handlers, 'onUiSound')?.('focus');
+            callBaseCampHandler(handlers, 'onUiSound', 'focus');
             return;
           }
           if (!canSelect || btn.disabled) return;
           pinnedDetail = null;
-          readBaseCampHandler(handlers, 'onSelectStartingRelic')?.(relic.selected ? null : relicId);
+          callBaseCampHandler(handlers, 'onSelectStartingRelic', relic.selected ? null : relicId);
         };
         btn.addEventListener('mouseenter', onInspect);
         btn.addEventListener('focus', onInspect);
@@ -3561,20 +3580,22 @@ export function mountBaseCampOverlay(
           const removeId = visibleSelectedIds[visibleSelectedIds.length - 1];
           if (removeId !== undefined && removeId !== speciesId) {
             if (swap !== undefined) {
-              swap(removeId, speciesId);
+              Reflect.apply(swap, handlers, [removeId, speciesId]);
               return;
             }
             if (toggle !== undefined) {
-              toggle(removeId);
+              Reflect.apply(toggle, handlers, [removeId]);
               if (!destroyed && openState && !currentIsPreview) {
-                toggle(speciesId);
+                Reflect.apply(toggle, handlers, [speciesId]);
               }
             }
             return;
           }
         }
       }
-      toggle?.(speciesId);
+      if (toggle !== undefined) {
+        Reflect.apply(toggle, handlers, [speciesId]);
+      }
     };
     btn.addEventListener('click', onCardClick);
 
@@ -4646,7 +4667,7 @@ export function mountBaseCampOverlay(
         targetEl = active === shell ? first : (focusables[activeIdx + 1] ?? null);
       }
       if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
-        readBaseCampHandler(handlers, 'onUiSound')?.('focus');
+        callBaseCampHandler(handlers, 'onUiSound', 'focus');
       }
       return;
     }
@@ -4664,7 +4685,7 @@ export function mountBaseCampOverlay(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        openCodex();
+        Reflect.apply(openCodex, handlers, []);
       }
       return;
     }
@@ -4678,7 +4699,7 @@ export function mountBaseCampOverlay(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        openChronicle();
+        Reflect.apply(openChronicle, handlers, []);
       }
       return;
     }
@@ -4700,7 +4721,7 @@ export function mountBaseCampOverlay(
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
-          startRun([...keySelectedIds]);
+          Reflect.apply(startRun, handlers, [[...keySelectedIds]]);
         }
       }
     }

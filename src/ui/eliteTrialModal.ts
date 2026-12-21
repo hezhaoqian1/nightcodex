@@ -1075,14 +1075,18 @@ export function mountEliteTrialModal(
 
   backdrop.appendChild(dialog);
 
-  const readEliteCb = <K extends keyof EliteTrialModalCallbacks>(
+  const callEliteCb = <K extends keyof EliteTrialModalCallbacks>(
     key: K,
-  ): EliteTrialModalCallbacks[K] | undefined => {
+    ...args: Parameters<NonNullable<EliteTrialModalCallbacks[K]>>
+  ): void => {
+    let fn: unknown;
     try {
-      const fn = callbacks?.[key];
-      return typeof fn === 'function' ? fn : undefined;
+      fn = callbacks?.[key];
     } catch {
-      return undefined;
+      return;
+    }
+    if (typeof fn === 'function') {
+      Reflect.apply(fn, callbacks, args);
     }
   };
 
@@ -1090,7 +1094,7 @@ export function mountEliteTrialModal(
     if (destroyed || !openState) {
       return;
     }
-    readEliteCb('onChoose')?.(choice);
+    callEliteCb('onChoose', choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1464,7 +1468,7 @@ export function mountEliteTrialModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        readEliteCb('onUiSound')?.('focus');
+        callEliteCb('onUiSound', 'focus');
       }
       return;
     }
@@ -1503,7 +1507,7 @@ export function mountEliteTrialModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          readEliteCb('onUiSound')?.('focus');
+          callEliteCb('onUiSound', 'focus');
         }
       }
       return;
@@ -1694,13 +1698,16 @@ export function mountEliteTrialModal(
         '保全队列气血 · 暂避双精锐锋芒',
       ),
     );
-    upsideBox.appendChild(
+    const leaveDetailEl = createEl('p', 'nc-elite-trial-reward-detail');
+    leaveDetailEl.appendChild(
       createEl(
-        'p',
-        'nc-elite-trial-reward-detail',
-        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。本座试炼坛印记长留小地图，且不惊动附近游荡异兽、不增本层敌意。',
+        'span',
+        undefined,
+        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。本座试炼坛印记长留小地图，且不惊动附近游荡异兽、',
       ),
     );
+    leaveDetailEl.appendChild(createEl('span', 'nc-nowrap', '不增本层敌意。'));
+    upsideBox.appendChild(leaveDetailEl);
     btn.appendChild(upsideBox);
 
     const downsideBox = createEl('div', 'nc-elite-trial-downside nc-elite-trial-downside--leave');

@@ -517,6 +517,17 @@ function safeSettlementHandler<K extends keyof SettlementOverlayHandlers>(
   }
 }
 
+function callSettlementHandler<K extends keyof SettlementOverlayHandlers>(
+  handlers: SettlementOverlayHandlers | undefined,
+  key: K,
+  ...args: Parameters<NonNullable<SettlementOverlayHandlers[K]>>
+): void {
+  const fn = safeSettlementHandler(handlers, key);
+  if (fn !== undefined) {
+    Reflect.apply(fn, handlers, args);
+  }
+}
+
 export function mountSettlementOverlay(
   container: HTMLElement,
   handlers?: SettlementOverlayHandlers,
@@ -668,17 +679,17 @@ export function mountSettlementOverlay(
 
   const onBaseCampClick = (): void => {
     baseCampBtn.blur?.();
-    safeSettlementHandler(handlers, 'onReturnToBaseCamp')?.();
+    callSettlementHandler(handlers, 'onReturnToBaseCamp');
   };
 
   const onRestartClick = (): void => {
     restartBtn.blur?.();
-    safeSettlementHandler(handlers, 'onRestartRun')?.();
+    callSettlementHandler(handlers, 'onRestartRun');
   };
 
   const onCodexClick = (): void => {
     codexBtn.blur?.();
-    safeSettlementHandler(handlers, 'onOpenCodex')?.();
+    callSettlementHandler(handlers, 'onOpenCodex');
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
@@ -1205,7 +1216,7 @@ export function mountSettlementOverlay(
       targetBtn = active === card ? first : (focusables[activeIndex + 1] ?? null);
     }
     if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-      safeSettlementHandler(handlers, 'onUiSound')?.('focus');
+      callSettlementHandler(handlers, 'onUiSound', 'focus');
     }
   };
 
@@ -1250,7 +1261,7 @@ export function mountSettlementOverlay(
     removeClass(item.el, item.sealedClass);
     addClass(item.el, item.revealedClass);
     safeSetAttr(item.el, 'data-revealed', 'true');
-    safeSettlementHandler(handlers, 'onCardReveal')?.(item.index, item.speciesId);
+    callSettlementHandler(handlers, 'onCardReveal', item.index, item.speciesId);
   }
 
   function promoteUnlockBanner(): void {
@@ -1265,7 +1276,7 @@ export function mountSettlementOverlay(
     safeSetAttr(unlockBanner, 'data-ding', 'true');
     if (!unlockHighlightFiredForOpen) {
       unlockHighlightFiredForOpen = true;
-      safeSettlementHandler(handlers, 'onUnlockHighlight')?.(count);
+      callSettlementHandler(handlers, 'onUnlockHighlight', count);
     }
   }
 
@@ -1827,9 +1838,26 @@ export function mountSettlementOverlay(
     replaceElementChildren(growthList, []);
     let growthCount = 0;
     for (const line of bullets.slice(0, 3)) {
-      const trimmed = typeof line === 'string' ? line.trim() : '';
+      const trimmed =
+        typeof line === 'string'
+          ? (line.length > 512 ? line.slice(0, 512) : line).trim()
+          : '';
       if (trimmed.length > 0) {
-        growthList.appendChild(createEl('li', 'nc-settlement-growth-item', trimmed));
+        const li = createEl('li', 'nc-settlement-growth-item');
+        const capMatch = trimmed.length <= 256 ? /上限\s*[+-]?\d{1,4}(?:\.\d{1,2})?%/.exec(trimmed) : null;
+        if (capMatch !== null) {
+          if (capMatch.index > 0) {
+            li.appendChild(createEl('span', undefined, trimmed.slice(0, capMatch.index)));
+          }
+          li.appendChild(createEl('span', 'nc-nowrap', capMatch[0]));
+          const afterIdx = capMatch.index + capMatch[0].length;
+          if (afterIdx < trimmed.length) {
+            li.appendChild(createEl('span', undefined, trimmed.slice(afterIdx)));
+          }
+        } else {
+          li.textContent = trimmed;
+        }
+        growthList.appendChild(li);
         growthCount += 1;
       }
     }

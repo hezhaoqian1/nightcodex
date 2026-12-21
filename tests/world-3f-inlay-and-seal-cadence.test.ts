@@ -1075,8 +1075,8 @@ describe('[WORLD-VIS-3F-INLAY-AND-SEAL-CADENCE] 3F「镇碑古庭」3x3 Special-
       vault: { apron: '#401802', rail: '#431901' },
       altar: { apron: '#390B4E', rail: '#400E56' },
       relic: { apron: '#181A45', rail: '#1B1E4E' },
-      elite: { apron: '#461304', rail: '#4A1403' },
-      boss: { apron: '#4B0B08', rail: '#500C08' },
+      elite: { apron: '#431000', rail: '#481100' },
+      boss: { apron: '#470400', rail: '#4D0501' },
     };
     const apronSet = new Set<string>();
     const railSet = new Set<string>();

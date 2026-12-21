@@ -463,8 +463,9 @@ function readBooleanOptionSafe(
 }
 
 const MAX_EMBLEM_COLOR_CACHE_LEN = 64;
+const OVERSIZED_EMBLEM_COLOR = Symbol('oversized_emblem_color');
 
-function resolveCustomColor(options?: EmblemOptions): string | undefined {
+function resolveCustomColor(options?: EmblemOptions): string | typeof OVERSIZED_EMBLEM_COLOR | undefined {
   if (options === null || options === undefined || typeof options !== 'object') {
     return undefined;
   }
@@ -474,8 +475,13 @@ function resolveCustomColor(options?: EmblemOptions): string | undefined {
   } catch {
     return undefined;
   }
-  if (typeof raw !== 'string') {
+  if (typeof raw !== 'string' || raw.length === 0) {
     return undefined;
+  }
+  // R69-B9O ([R169-3] + r69-b9d:932): Reject >64-char strings BEFORE .trim() (O(1) DoS guard)
+  // while signaling callers to bypass EMBLEM_BITMAP_CACHE via Symbol sentinel.
+  if (raw.length > MAX_EMBLEM_COLOR_CACHE_LEN) {
+    return OVERSIZED_EMBLEM_COLOR;
   }
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
@@ -1352,7 +1358,9 @@ export function drawClanEmblem(
     return;
   }
   const monochrome = readBooleanOptionSafe(options, 'monochrome');
-  const customColor = resolveCustomColor(options);
+  const rawCustomColor = resolveCustomColor(options);
+  const oversizedCustomColor = rawCustomColor === OVERSIZED_EMBLEM_COLOR;
+  const customColor = oversizedCustomColor ? undefined : rawCustomColor;
   const primary = resolvePrimaryColor(CLAN_COLORS[clan], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
   const hasCustomColor = customColor !== undefined;
@@ -1367,7 +1375,7 @@ export function drawClanEmblem(
     lw,
     monochrome,
     hasCustomColor,
-    readBooleanOptionSafe(options, 'bypassCache'),
+    oversizedCustomColor || readBooleanOptionSafe(options, 'bypassCache'),
     renderClanEmblemVector,
   );
 }
@@ -2034,7 +2042,9 @@ export function drawElementEmblem(
     return;
   }
   const monochrome = readBooleanOptionSafe(options, 'monochrome');
-  const customColor = resolveCustomColor(options);
+  const rawCustomColor = resolveCustomColor(options);
+  const oversizedCustomColor = rawCustomColor === OVERSIZED_EMBLEM_COLOR;
+  const customColor = oversizedCustomColor ? undefined : rawCustomColor;
   const primary = resolvePrimaryColor(ELEMENT_COLORS[element], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
   const hasCustomColor = customColor !== undefined;
@@ -2049,7 +2059,7 @@ export function drawElementEmblem(
     lw,
     monochrome,
     hasCustomColor,
-    readBooleanOptionSafe(options, 'bypassCache'),
+    oversizedCustomColor || readBooleanOptionSafe(options, 'bypassCache'),
     renderElementEmblemVector,
   );
 }
@@ -2549,7 +2559,9 @@ export function drawRoomMarker(
     return;
   }
   const monochrome = readBooleanOptionSafe(options, 'monochrome');
-  const customColor = resolveCustomColor(options);
+  const rawCustomColor = resolveCustomColor(options);
+  const oversizedCustomColor = rawCustomColor === OVERSIZED_EMBLEM_COLOR;
+  const customColor = oversizedCustomColor ? undefined : rawCustomColor;
   const primary = resolvePrimaryColor(ROOM_MARKER_COLORS[marker], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
   const hasCustomColor = customColor !== undefined;
@@ -2564,7 +2576,7 @@ export function drawRoomMarker(
     lw,
     monochrome,
     hasCustomColor,
-    readBooleanOptionSafe(options, 'bypassCache'),
+    oversizedCustomColor || readBooleanOptionSafe(options, 'bypassCache'),
     renderRoomMarkerVector,
   );
 }
@@ -2974,7 +2986,9 @@ export function drawStatusGlyph(
     return;
   }
   const monochrome = readBooleanOptionSafe(options, 'monochrome');
-  const customColor = resolveCustomColor(options);
+  const rawCustomColor = resolveCustomColor(options);
+  const oversizedCustomColor = rawCustomColor === OVERSIZED_EMBLEM_COLOR;
+  const customColor = oversizedCustomColor ? undefined : rawCustomColor;
   const primary = resolvePrimaryColor(STATUS_GLYPH_COLORS[kind], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
   const hasCustomColor = customColor !== undefined;
@@ -2989,7 +3003,7 @@ export function drawStatusGlyph(
     lw,
     monochrome,
     hasCustomColor,
-    readBooleanOptionSafe(options, 'bypassCache'),
+    oversizedCustomColor || readBooleanOptionSafe(options, 'bypassCache'),
     renderStatusGlyphVector,
   );
 }
@@ -3249,7 +3263,9 @@ export function drawRelicCategoryEmblem(
     return;
   }
   const monochrome = readBooleanOptionSafe(options, 'monochrome');
-  const customColor = resolveCustomColor(options);
+  const rawCustomColor = resolveCustomColor(options);
+  const oversizedCustomColor = rawCustomColor === OVERSIZED_EMBLEM_COLOR;
+  const customColor = oversizedCustomColor ? undefined : rawCustomColor;
   const primary = resolvePrimaryColor(RELIC_CATEGORY_COLORS[category], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
   const hasCustomColor = customColor !== undefined;
@@ -3264,7 +3280,7 @@ export function drawRelicCategoryEmblem(
     lw,
     monochrome,
     hasCustomColor,
-    readBooleanOptionSafe(options, 'bypassCache'),
+    oversizedCustomColor || readBooleanOptionSafe(options, 'bypassCache'),
     renderRelicCategoryEmblemVector,
   );
 }

@@ -4464,8 +4464,60 @@ export function deduplicateBrowserErrors(
   cdpErrors: readonly BrowserErrorEvent[],
   probeErrors: readonly BrowserErrorEvent[],
 ): readonly BrowserErrorEvent[] {
-  const merged: BrowserErrorEvent[] = [...cdpErrors];
-  const runtimeExceptionRecords = cdpErrors
+  const MAX_BROWSER_ERRORS_DEDUP = 4096;
+  const copySafeBrowserErrors = (raw: unknown): BrowserErrorEvent[] => {
+    try {
+      if (!Array.isArray(raw)) {
+        return [];
+      }
+      const len: unknown = raw.length;
+      if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > MAX_BROWSER_ERRORS_DEDUP) {
+        return [];
+      }
+      const out: BrowserErrorEvent[] = [];
+      for (let i = 0; i < len; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+          continue;
+        }
+        const item: unknown = raw[i];
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+          continue;
+        }
+        const rec = item as Record<string, unknown>;
+        const source = rec.source;
+        const message = rec.message;
+        const detail = rec.detail;
+        const timestampMs = rec.timestampMs;
+        if (
+          (source !== 'runtime-exception' &&
+            source !== 'console-error' &&
+            source !== 'log-error' &&
+            source !== 'window-error' &&
+            source !== 'unhandledrejection' &&
+            source !== 'probe-error') ||
+          typeof message !== 'string' ||
+          (detail !== undefined && typeof detail !== 'string') ||
+          typeof timestampMs !== 'number' ||
+          !Number.isFinite(timestampMs)
+        ) {
+          continue;
+        }
+        out.push({
+          source,
+          message,
+          ...(detail !== undefined ? { detail } : {}),
+          timestampMs,
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+  const safeCdpErrors = copySafeBrowserErrors(cdpErrors);
+  const safeProbeErrors = copySafeBrowserErrors(probeErrors);
+  const merged: BrowserErrorEvent[] = safeCdpErrors.slice();
+  const runtimeExceptionRecords = safeCdpErrors
     .filter((e) => e.source === 'runtime-exception')
     .map((e, index) => ({
       index,
@@ -4475,7 +4527,7 @@ export function deduplicateBrowserErrors(
     }));
   const matchedCdpIndices = new Set<number>();
 
-  for (const probeErr of probeErrors) {
+  for (const probeErr of safeProbeErrors) {
     if (probeErr.source === 'window-error' || probeErr.source === 'unhandledrejection') {
       const probeHead = normalizeErrorHead(probeErr.message);
       const matched = runtimeExceptionRecords.find((rec) => {
@@ -4670,49 +4722,141 @@ function percentileSorted(sorted: readonly number[], q: number): number {
   return sorted[idx] ?? 0;
 }
 
+const MAX_TELEMETRY_SEGMENTS = 64;
+const MAX_RAW_FRAME_DELTAS_PER_SEGMENT = 250_000;
+const MAX_RAW_FRAME_DELTAS_TOTAL = 500_000;
+const MAX_BOOT_FRAME_DELTAS_PER_SEGMENT = 50_000;
+const MAX_BOOT_FRAME_DELTAS_TOTAL = 100_000;
+const MAX_SEGMENT_BATTLE_ENTRIES = 1024;
+const MAX_ATTRIBUTED_PERF_EVENTS_INPUT = 1024;
+const MAX_SEGMENT_BROWSER_ERRORS = 4096;
+
+function makePoisonedFramePacingSummary(
+  totalFrames = Number.NaN,
+  bootFrames = Number.NaN,
+  bootMaxFrameMs = Number.NaN,
+): FramePacingSummary {
+  return {
+    totalFrames,
+    medianMs: Number.NaN,
+    effectiveHz: 0,
+    maxFrameMs: Number.NaN,
+    p95Ms: Number.NaN,
+    p99Ms: Number.NaN,
+    over20ms: Number.NaN,
+    over33ms: Number.NaN,
+    over50ms: Number.NaN,
+    droppedFramesVsMedian: Number.NaN,
+    maxExcessOverMedianMs: Number.NaN,
+    bootFrames,
+    bootMaxFrameMs,
+  };
+}
+
+function makePoisonedLongTaskSummary(): LongTaskSummary {
+  return {
+    supported: false,
+    bootCount: Number.NaN,
+    bootMaxMs: Number.NaN,
+    gameplayCount: Number.NaN,
+    gameplayMaxMs: Number.NaN,
+    gameplayTotalMs: Number.NaN,
+    totalCount: Number.NaN,
+    maxDurationMs: Number.NaN,
+  };
+}
+
+function makePoisonedTelemetrySnapshot(): ProbeTelemetrySnapshot {
+  return {
+    errors: [],
+    warnings: [],
+    framePacing: makePoisonedFramePacingSummary(),
+    longTasks: makePoisonedLongTaskSummary(),
+    battleEntries: [],
+    resumeTimeoutCount: Number.NaN,
+  };
+}
+
 function summarizeRawFrames(
   gameplayFrameDeltas: readonly number[],
   bootFrameDeltas: readonly number[],
 ): FramePacingSummary {
   let hasInvalidGameplayDelta = false;
-  for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
-    const d = gameplayFrameDeltas[i]!;
-    if (!Number.isFinite(d) || d < 0) {
-      hasInvalidGameplayDelta = true;
-      break;
-    }
-  }
   let hasInvalidBootDelta = false;
   let bootMaxFrameMs = 0;
-  for (let i = 0; i < bootFrameDeltas.length; i += 1) {
-    const d = bootFrameDeltas[i]!;
-    if (!Number.isFinite(d) || d < 0) {
-      hasInvalidBootDelta = true;
-      break;
+  let rawGameplayLen = 0;
+  let rawBootLen = 0;
+  const copiedGameplay: number[] = [];
+
+  try {
+    if (!Array.isArray(gameplayFrameDeltas)) {
+      hasInvalidGameplayDelta = true;
+    } else {
+      const len: unknown = gameplayFrameDeltas.length;
+      if (typeof len !== 'number' || !Number.isInteger(len) || len < 0) {
+        hasInvalidGameplayDelta = true;
+      } else {
+        rawGameplayLen = len;
+        if (rawGameplayLen > MAX_RAW_FRAME_DELTAS_TOTAL) {
+          hasInvalidGameplayDelta = true;
+        } else {
+          for (let i = 0; i < rawGameplayLen; i += 1) {
+            if (!Object.prototype.hasOwnProperty.call(gameplayFrameDeltas, i)) {
+              hasInvalidGameplayDelta = true;
+              break;
+            }
+            const d = gameplayFrameDeltas[i];
+            if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+              hasInvalidGameplayDelta = true;
+              break;
+            }
+            copiedGameplay.push(d);
+          }
+        }
+      }
     }
-    if (d > bootMaxFrameMs) bootMaxFrameMs = d;
+  } catch {
+    hasInvalidGameplayDelta = true;
   }
+
+  try {
+    if (!Array.isArray(bootFrameDeltas)) {
+      hasInvalidBootDelta = true;
+    } else {
+      const len: unknown = bootFrameDeltas.length;
+      if (typeof len !== 'number' || !Number.isInteger(len) || len < 0) {
+        hasInvalidBootDelta = true;
+      } else {
+        rawBootLen = len;
+        if (rawBootLen > MAX_BOOT_FRAME_DELTAS_TOTAL) {
+          hasInvalidBootDelta = true;
+        } else {
+          for (let i = 0; i < rawBootLen; i += 1) {
+            if (!Object.prototype.hasOwnProperty.call(bootFrameDeltas, i)) {
+              hasInvalidBootDelta = true;
+              break;
+            }
+            const d = bootFrameDeltas[i];
+            if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+              hasInvalidBootDelta = true;
+              break;
+            }
+            if (d > bootMaxFrameMs) bootMaxFrameMs = d;
+          }
+        }
+      }
+    }
+  } catch {
+    hasInvalidBootDelta = true;
+  }
+
   const finalBootMaxFrameMs = hasInvalidBootDelta
     ? Number.NaN
     : round2PreserveInvalid(bootMaxFrameMs);
   if (hasInvalidGameplayDelta) {
-    return {
-      totalFrames: gameplayFrameDeltas.length,
-      medianMs: Number.NaN,
-      effectiveHz: 0,
-      maxFrameMs: Number.NaN,
-      p95Ms: Number.NaN,
-      p99Ms: Number.NaN,
-      over20ms: Number.NaN,
-      over33ms: Number.NaN,
-      over50ms: Number.NaN,
-      droppedFramesVsMedian: Number.NaN,
-      maxExcessOverMedianMs: Number.NaN,
-      bootFrames: bootFrameDeltas.length,
-      bootMaxFrameMs: finalBootMaxFrameMs,
-    };
+    return makePoisonedFramePacingSummary(rawGameplayLen, rawBootLen, finalBootMaxFrameMs);
   }
-  const sorted = [...gameplayFrameDeltas].sort((a, b) => a - b);
+  const sorted = copiedGameplay.slice().sort((a, b) => a - b);
   const medianMs = percentileSorted(sorted, 0.5);
   const effectiveHz =
     Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
@@ -4723,8 +4867,8 @@ function summarizeRawFrames(
   let over50ms = 0;
   let droppedFramesVsMedian = 0;
   let maxExcessOverMedianMs = 0;
-  for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
-    const d = gameplayFrameDeltas[i]!;
+  for (let i = 0; i < copiedGameplay.length; i += 1) {
+    const d = copiedGameplay[i]!;
     if (d > maxFrameMs) maxFrameMs = d;
     if (d > 20) over20ms += 1;
     if (d > 33.3) over33ms += 1;
@@ -4734,7 +4878,7 @@ function summarizeRawFrames(
     if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
   }
   return {
-    totalFrames: gameplayFrameDeltas.length,
+    totalFrames: copiedGameplay.length,
     medianMs: round2PreserveInvalid(medianMs),
     effectiveHz,
     maxFrameMs: round2PreserveInvalid(maxFrameMs),
@@ -4745,7 +4889,7 @@ function summarizeRawFrames(
     over50ms,
     droppedFramesVsMedian,
     maxExcessOverMedianMs: round2PreserveInvalid(maxExcessOverMedianMs),
-    bootFrames: bootFrameDeltas.length,
+    bootFrames: rawBootLen,
     bootMaxFrameMs: finalBootMaxFrameMs,
   };
 }
@@ -4858,29 +5002,65 @@ function mergeCappedAttributedEvents<
   const rankedBySegment: RankedAttributedEvent<T>[][] = [];
   let totalCount = 0;
   let globalOrder = 0;
-  for (let segPos = 0; segPos < perSegmentEvents.length; segPos += 1) {
-    const segEvents = perSegmentEvents[segPos];
-    if (!segEvents || segEvents.length === 0) {
-      continue;
+  try {
+    if (!Array.isArray(perSegmentEvents)) {
+      return [];
     }
-    const rankedSeg: RankedAttributedEvent<T>[] = [];
-    for (let i = 0; i < segEvents.length; i += 1) {
-      const event = segEvents[i]!;
-      const rawSeverity = getSeverityMs(event);
-      const rawStart = event.startTimeMs;
-      const rawSeg = event.segmentIndex;
-      rankedSeg.push({
-        event,
-        severityMs: Number.isFinite(rawSeverity) ? rawSeverity : 0,
-        segmentIndex:
-          rawSeg !== undefined && Number.isFinite(rawSeg) ? rawSeg : segPos + 1,
-        startTimeMs: Number.isFinite(rawStart) ? rawStart : 0,
-        order: globalOrder,
-      });
-      globalOrder += 1;
+    const segCount: unknown = perSegmentEvents.length;
+    if (
+      typeof segCount !== 'number' ||
+      !Number.isInteger(segCount) ||
+      segCount < 0 ||
+      segCount > MAX_TELEMETRY_SEGMENTS
+    ) {
+      return [];
     }
-    rankedBySegment.push(rankedSeg);
-    totalCount += rankedSeg.length;
+    for (let segPos = 0; segPos < segCount; segPos += 1) {
+      if (!Object.prototype.hasOwnProperty.call(perSegmentEvents, segPos)) {
+        continue;
+      }
+      const segEvents = perSegmentEvents[segPos];
+      if (!Array.isArray(segEvents)) {
+        continue;
+      }
+      const evLen: unknown = segEvents.length;
+      if (
+        typeof evLen !== 'number' ||
+        !Number.isInteger(evLen) ||
+        evLen <= 0 ||
+        evLen > MAX_ATTRIBUTED_PERF_EVENTS_INPUT
+      ) {
+        continue;
+      }
+      const rankedSeg: RankedAttributedEvent<T>[] = [];
+      for (let i = 0; i < evLen; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(segEvents, i)) {
+          continue;
+        }
+        const event = segEvents[i];
+        if (typeof event !== 'object' || event === null || Array.isArray(event)) {
+          continue;
+        }
+        const rawSeverity = getSeverityMs(event);
+        const rawStart = event.startTimeMs;
+        const rawSeg = event.segmentIndex;
+        rankedSeg.push({
+          event,
+          severityMs: Number.isFinite(rawSeverity) ? rawSeverity : 0,
+          segmentIndex:
+            rawSeg !== undefined && Number.isFinite(rawSeg) ? rawSeg : segPos + 1,
+          startTimeMs: Number.isFinite(rawStart) ? rawStart : 0,
+          order: globalOrder,
+        });
+        globalOrder += 1;
+      }
+      if (rankedSeg.length > 0) {
+        rankedBySegment.push(rankedSeg);
+        totalCount += rankedSeg.length;
+      }
+    }
+  } catch {
+    return [];
   }
 
   if (totalCount === 0) {
@@ -4888,8 +5068,11 @@ function mergeCappedAttributedEvents<
   }
   if (totalCount <= cap) {
     const all: RankedAttributedEvent<T>[] = [];
-    for (const seg of rankedBySegment) {
-      all.push(...seg);
+    for (let s = 0; s < rankedBySegment.length; s += 1) {
+      const seg = rankedBySegment[s]!;
+      for (let i = 0; i < seg.length; i += 1) {
+        all.push(seg[i]!);
+      }
     }
     all.sort(compareChrono);
     return all.map((entry) => entry.event);
@@ -4927,73 +5110,525 @@ function mergeCappedAttributedEvents<
 export function aggregateProbeTelemetry(
   segments: readonly ProbeTelemetrySegment[],
 ): ProbeTelemetrySnapshot {
-  if (segments.length === 0) {
-    return {
-      errors: [],
-      warnings: [],
-      framePacing: summarizeRawFrames([], []),
-      longTasks: {
-        supported: false,
-        bootCount: 0,
-        bootMaxMs: 0,
-        gameplayCount: 0,
-        gameplayMaxMs: 0,
-        gameplayTotalMs: 0,
-        totalCount: 0,
-        maxDurationMs: 0,
-      },
-      battleEntries: [],
-      resumeTimeoutCount: 0,
-    };
+  const safeSegments: ProbeTelemetrySegment[] = [];
+  try {
+    if (!Array.isArray(segments)) {
+      return makePoisonedTelemetrySnapshot();
+    }
+    const segLen: unknown = segments.length;
+    if (
+      typeof segLen !== 'number' ||
+      !Number.isInteger(segLen) ||
+      segLen < 0 ||
+      segLen > MAX_TELEMETRY_SEGMENTS
+    ) {
+      return makePoisonedTelemetrySnapshot();
+    }
+    if (segLen === 0) {
+      return {
+        errors: [],
+        warnings: [],
+        framePacing: summarizeRawFrames([], []),
+        longTasks: {
+          supported: false,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+        },
+        battleEntries: [],
+        resumeTimeoutCount: 0,
+      };
+    }
+    for (let i = 0; i < segLen; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(segments, i)) {
+        return makePoisonedTelemetrySnapshot();
+      }
+      const seg: unknown = segments[i];
+      if (typeof seg !== 'object' || seg === null || Array.isArray(seg)) {
+        return makePoisonedTelemetrySnapshot();
+      }
+      safeSegments.push(seg as ProbeTelemetrySegment);
+    }
+  } catch {
+    return makePoisonedTelemetrySnapshot();
   }
+
   const isNonNegIntMetric = (v: unknown): v is number =>
     typeof v === 'number' && Number.isInteger(v) && v >= 0;
   const isNonNegFiniteMetric = (v: unknown): v is number =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0;
-  const hasInvalidRawFrameDeltas = (arr: readonly number[]): boolean => {
-    for (let i = 0; i < arr.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
-        return true;
-      }
-      const d = arr[i];
-      if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
-        return true;
-      }
-    }
-    return false;
-  };
-  const hasSafeAttributedEvents = (
-    arr: unknown,
-    metricKey: 'deltaMs' | 'durationMs',
-  ): boolean => {
-    if (!Array.isArray(arr)) {
+  const readNumberOrNaN = (v: unknown): number =>
+    typeof v === 'number' ? v : Number.NaN;
+  const safeMetricLabel = (v: unknown): string =>
+    typeof v === 'number' && Number.isFinite(v) ? String(v) : '<invalid>';
+
+  const isPlainNonArrayObject = (v: unknown): v is Record<string, unknown> => {
+    try {
+      return typeof v === 'object' && v !== null && !Array.isArray(v);
+    } catch {
       return false;
     }
-    for (let i = 0; i < arr.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
-        return false;
-      }
-      const ev: unknown = arr[i];
-      if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
-        return false;
-      }
-      const rec = ev as Record<string, unknown>;
-      const metric = rec[metricKey];
-      const startTimeMs = rec.startTimeMs;
-      if (
-        typeof metric !== 'number' ||
-        !Number.isFinite(metric) ||
-        metric < 0 ||
-        typeof startTimeMs !== 'number' ||
-        !Number.isFinite(startTimeMs) ||
-        startTimeMs < 0
-      ) {
-        return false;
-      }
-    }
-    return true;
   };
-  const isValidSegmentLongTasks = (lt: LongTaskSummary): boolean => {
+
+  const VALID_PERF_SCREENS = new Set<PerfSpikeAttribution['screen']>([
+    'battle',
+    'codex',
+    'chronicle',
+    'basecamp',
+    'settlement',
+    'shrine',
+    'sanctuary',
+    'vault',
+    'altar',
+    'elite_trial',
+    'pact_replace',
+    'explore',
+    'unknown',
+  ]);
+  const isValidPerfScreen = (v: unknown): v is PerfSpikeAttribution['screen'] =>
+    typeof v === 'string' && VALID_PERF_SCREENS.has(v as PerfSpikeAttribution['screen']);
+
+  const readBoundedArrayLen = (raw: unknown, maxLen: number): number | null => {
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const len: unknown = raw.length;
+    if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > maxLen) {
+      return null;
+    }
+    return len;
+  };
+
+  const sanitizeBrowserEvents = (
+    raw: unknown,
+  ): { readonly valid: boolean; readonly events: readonly BrowserErrorEvent[] } => {
+    try {
+      const len = readBoundedArrayLen(raw, MAX_SEGMENT_BROWSER_ERRORS);
+      if (len === null) {
+        return { valid: false, events: [] };
+      }
+      const arr = raw as readonly unknown[];
+      const events: BrowserErrorEvent[] = [];
+      for (let i = 0; i < len; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+          return { valid: false, events: [] };
+        }
+        const item: unknown = arr[i];
+        if (!isPlainNonArrayObject(item)) {
+          return { valid: false, events: [] };
+        }
+        const keys = Object.keys(item);
+        if (keys.length > 32) {
+          return { valid: false, events: [] };
+        }
+        const source = item.source;
+        const message = item.message;
+        const detail = item.detail;
+        const timestampMs = item.timestampMs;
+        if (
+          (source !== 'runtime-exception' &&
+            source !== 'console-error' &&
+            source !== 'log-error' &&
+            source !== 'window-error' &&
+            source !== 'unhandledrejection' &&
+            source !== 'probe-error') ||
+          typeof message !== 'string' ||
+          (detail !== undefined && typeof detail !== 'string') ||
+          typeof timestampMs !== 'number' ||
+          !Number.isFinite(timestampMs)
+        ) {
+          return { valid: false, events: [] };
+        }
+        events.push({
+          source,
+          message,
+          ...(detail !== undefined ? { detail } : {}),
+          timestampMs,
+        });
+      }
+      return { valid: true, events };
+    } catch {
+      return { valid: false, events: [] };
+    }
+  };
+
+  const snapshotSlowFrameEvents = (
+    raw: unknown,
+    segmentIndex?: number,
+  ): { readonly valid: boolean; readonly events: readonly AttributedSlowFrameEvent[] } => {
+    try {
+      const len = readBoundedArrayLen(raw, MAX_ATTRIBUTED_PERF_EVENTS_INPUT);
+      if (len === null) {
+        return { valid: false, events: [] };
+      }
+      const arr = raw as readonly unknown[];
+      const events: AttributedSlowFrameEvent[] = [];
+      for (let i = 0; i < len; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+          return { valid: false, events: [] };
+        }
+        const ev: unknown = arr[i];
+        if (!isPlainNonArrayObject(ev)) {
+          return { valid: false, events: [] };
+        }
+        const keys = Object.keys(ev);
+        if (keys.length > 64) {
+          return { valid: false, events: [] };
+        }
+        const deltaMs = ev.deltaMs;
+        const startTimeMs = ev.startTimeMs;
+        const evSegIdx = ev.segmentIndex;
+        const floor = ev.floor;
+        const step = ev.step;
+        const screen = ev.screen;
+        const battleTurn = ev.battleTurn;
+        const lastKey = ev.lastKey;
+        const msSinceLastKey = ev.msSinceLastKey;
+        const whisper = ev.whisper;
+        if (
+          typeof deltaMs !== 'number' ||
+          !Number.isFinite(deltaMs) ||
+          deltaMs < 0 ||
+          typeof startTimeMs !== 'number' ||
+          !Number.isFinite(startTimeMs) ||
+          startTimeMs < 0 ||
+          (evSegIdx !== undefined && !isNonNegIntMetric(evSegIdx)) ||
+          (floor !== null && (typeof floor !== 'number' || !Number.isFinite(floor))) ||
+          (step !== null && (typeof step !== 'number' || !Number.isFinite(step))) ||
+          !isValidPerfScreen(screen) ||
+          (battleTurn !== undefined &&
+            battleTurn !== null &&
+            (typeof battleTurn !== 'number' || !Number.isFinite(battleTurn))) ||
+          (lastKey !== null && typeof lastKey !== 'string') ||
+          (msSinceLastKey !== null &&
+            (typeof msSinceLastKey !== 'number' || !Number.isFinite(msSinceLastKey))) ||
+          (whisper !== null && typeof whisper !== 'string')
+        ) {
+          return { valid: false, events: [] };
+        }
+        events.push({
+          ...(segmentIndex !== undefined
+            ? { segmentIndex }
+            : evSegIdx !== undefined
+              ? { segmentIndex: evSegIdx }
+              : {}),
+          floor,
+          step,
+          screen,
+          ...(battleTurn !== undefined ? { battleTurn } : {}),
+          lastKey,
+          msSinceLastKey,
+          whisper,
+          startTimeMs,
+          deltaMs,
+        });
+      }
+      return { valid: true, events };
+    } catch {
+      return { valid: false, events: [] };
+    }
+  };
+
+  const snapshotLongTaskEvents = (
+    raw: unknown,
+    segmentIndex?: number,
+  ): { readonly valid: boolean; readonly events: readonly AttributedLongTaskEvent[] } => {
+    try {
+      const len = readBoundedArrayLen(raw, MAX_ATTRIBUTED_PERF_EVENTS_INPUT);
+      if (len === null) {
+        return { valid: false, events: [] };
+      }
+      const arr = raw as readonly unknown[];
+      const events: AttributedLongTaskEvent[] = [];
+      for (let i = 0; i < len; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+          return { valid: false, events: [] };
+        }
+        const ev: unknown = arr[i];
+        if (!isPlainNonArrayObject(ev)) {
+          return { valid: false, events: [] };
+        }
+        const keys = Object.keys(ev);
+        if (keys.length > 64) {
+          return { valid: false, events: [] };
+        }
+        const durationMs = ev.durationMs;
+        const startTimeMs = ev.startTimeMs;
+        const evSegIdx = ev.segmentIndex;
+        const floor = ev.floor;
+        const step = ev.step;
+        const screen = ev.screen;
+        const battleTurn = ev.battleTurn;
+        const lastKey = ev.lastKey;
+        const msSinceLastKey = ev.msSinceLastKey;
+        const whisper = ev.whisper;
+        const name = ev.name;
+        if (
+          typeof durationMs !== 'number' ||
+          !Number.isFinite(durationMs) ||
+          durationMs < 0 ||
+          typeof startTimeMs !== 'number' ||
+          !Number.isFinite(startTimeMs) ||
+          startTimeMs < 0 ||
+          (evSegIdx !== undefined && !isNonNegIntMetric(evSegIdx)) ||
+          (floor !== null && (typeof floor !== 'number' || !Number.isFinite(floor))) ||
+          (step !== null && (typeof step !== 'number' || !Number.isFinite(step))) ||
+          !isValidPerfScreen(screen) ||
+          (battleTurn !== undefined &&
+            battleTurn !== null &&
+            (typeof battleTurn !== 'number' || !Number.isFinite(battleTurn))) ||
+          (lastKey !== null && typeof lastKey !== 'string') ||
+          (msSinceLastKey !== null &&
+            (typeof msSinceLastKey !== 'number' || !Number.isFinite(msSinceLastKey))) ||
+          (whisper !== null && typeof whisper !== 'string') ||
+          typeof name !== 'string'
+        ) {
+          return { valid: false, events: [] };
+        }
+        events.push({
+          ...(segmentIndex !== undefined
+            ? { segmentIndex }
+            : evSegIdx !== undefined
+              ? { segmentIndex: evSegIdx }
+              : {}),
+          floor,
+          step,
+          screen,
+          ...(battleTurn !== undefined ? { battleTurn } : {}),
+          lastKey,
+          msSinceLastKey,
+          whisper,
+          startTimeMs,
+          durationMs,
+          name,
+        });
+      }
+      return { valid: true, events };
+    } catch {
+      return { valid: false, events: [] };
+    }
+  };
+
+  const snapshotFramePacing = (
+    rawFp: unknown,
+    segmentIndex?: number,
+  ): {
+    readonly readable: boolean;
+    readonly hasRawSlowFramesProp: boolean;
+    readonly slowFramesValid: boolean;
+    readonly fp: FramePacingSummary;
+  } => {
+    try {
+      if (!isPlainNonArrayObject(rawFp)) {
+        return {
+          readable: false,
+          hasRawSlowFramesProp: false,
+          slowFramesValid: false,
+          fp: makePoisonedFramePacingSummary(),
+        };
+      }
+      // Verify enumerable own-keys do not throw when cloning/inspecting untrusted proxies.
+      const keys = Object.keys(rawFp);
+      if (keys.length > 64) {
+        return {
+          readable: false,
+          hasRawSlowFramesProp: false,
+          slowFramesValid: false,
+          fp: makePoisonedFramePacingSummary(),
+        };
+      }
+      const rawSlowFrames = rawFp.slowFramesOver50ms;
+      const hasRawSlowFramesProp = rawSlowFrames !== undefined;
+      const sfSnap = hasRawSlowFramesProp
+        ? snapshotSlowFrameEvents(rawSlowFrames, segmentIndex)
+        : { valid: true, events: [] as readonly AttributedSlowFrameEvent[] };
+      const fp: FramePacingSummary = {
+        totalFrames: readNumberOrNaN(rawFp.totalFrames),
+        medianMs: readNumberOrNaN(rawFp.medianMs),
+        effectiveHz: readNumberOrNaN(rawFp.effectiveHz),
+        maxFrameMs: readNumberOrNaN(rawFp.maxFrameMs),
+        p95Ms: readNumberOrNaN(rawFp.p95Ms),
+        p99Ms: readNumberOrNaN(rawFp.p99Ms),
+        over20ms: readNumberOrNaN(rawFp.over20ms),
+        over33ms: readNumberOrNaN(rawFp.over33ms),
+        over50ms: readNumberOrNaN(rawFp.over50ms),
+        droppedFramesVsMedian: readNumberOrNaN(rawFp.droppedFramesVsMedian),
+        maxExcessOverMedianMs: readNumberOrNaN(rawFp.maxExcessOverMedianMs),
+        bootFrames: readNumberOrNaN(rawFp.bootFrames),
+        bootMaxFrameMs: readNumberOrNaN(rawFp.bootMaxFrameMs),
+        ...(hasRawSlowFramesProp && sfSnap.valid ? { slowFramesOver50ms: sfSnap.events } : {}),
+      };
+      return {
+        readable: true,
+        hasRawSlowFramesProp,
+        slowFramesValid: sfSnap.valid,
+        fp,
+      };
+    } catch {
+      return {
+        readable: false,
+        hasRawSlowFramesProp: false,
+        slowFramesValid: false,
+        fp: makePoisonedFramePacingSummary(),
+      };
+    }
+  };
+
+  const snapshotLongTasks = (
+    rawLt: unknown,
+    segmentIndex?: number,
+  ): {
+    readonly readable: boolean;
+    readonly hasRawGameplayEventsProp: boolean;
+    readonly gameplayEventsValid: boolean;
+    readonly lt: LongTaskSummary;
+  } => {
+    try {
+      if (!isPlainNonArrayObject(rawLt)) {
+        return {
+          readable: false,
+          hasRawGameplayEventsProp: false,
+          gameplayEventsValid: false,
+          lt: makePoisonedLongTaskSummary(),
+        };
+      }
+      const keys = Object.keys(rawLt);
+      if (keys.length > 64) {
+        return {
+          readable: false,
+          hasRawGameplayEventsProp: false,
+          gameplayEventsValid: false,
+          lt: makePoisonedLongTaskSummary(),
+        };
+      }
+      const rawSupported = rawLt.supported;
+      if (typeof rawSupported !== 'boolean') {
+        return {
+          readable: false,
+          hasRawGameplayEventsProp: false,
+          gameplayEventsValid: false,
+          lt: makePoisonedLongTaskSummary(),
+        };
+      }
+      const rawGameplayEvents = rawLt.gameplayEvents;
+      const hasRawGameplayEventsProp = rawGameplayEvents !== undefined;
+      const evSnap = hasRawGameplayEventsProp
+        ? snapshotLongTaskEvents(rawGameplayEvents, segmentIndex)
+        : { valid: true, events: [] as readonly AttributedLongTaskEvent[] };
+      const lt: LongTaskSummary = {
+        supported: rawSupported,
+        bootCount: readNumberOrNaN(rawLt.bootCount),
+        bootMaxMs: readNumberOrNaN(rawLt.bootMaxMs),
+        gameplayCount: readNumberOrNaN(rawLt.gameplayCount),
+        gameplayMaxMs: readNumberOrNaN(rawLt.gameplayMaxMs),
+        gameplayTotalMs: readNumberOrNaN(rawLt.gameplayTotalMs),
+        totalCount: readNumberOrNaN(rawLt.totalCount),
+        maxDurationMs: readNumberOrNaN(rawLt.maxDurationMs),
+        ...(hasRawGameplayEventsProp && evSnap.valid ? { gameplayEvents: evSnap.events } : {}),
+      };
+      return {
+        readable: true,
+        hasRawGameplayEventsProp,
+        gameplayEventsValid: evSnap.valid,
+        lt,
+      };
+    } catch {
+      return {
+        readable: false,
+        hasRawGameplayEventsProp: false,
+        gameplayEventsValid: false,
+        lt: makePoisonedLongTaskSummary(),
+      };
+    }
+  };
+
+  const snapshotRawFrameArray = (
+    rawArr: unknown,
+    maxLen: number,
+  ): {
+    readonly readable: boolean;
+    readonly valid: boolean;
+    readonly rawLength: number;
+    readonly deltas: readonly number[];
+  } => {
+    try {
+      if (!Array.isArray(rawArr)) {
+        return { readable: false, valid: false, rawLength: 0, deltas: [] };
+      }
+      const len: unknown = rawArr.length;
+      if (typeof len !== 'number' || !Number.isInteger(len) || len < 0) {
+        return { readable: false, valid: false, rawLength: 0, deltas: [] };
+      }
+      if (len > maxLen) {
+        return { readable: true, valid: false, rawLength: len, deltas: [] };
+      }
+      const deltas: number[] = [];
+      for (let i = 0; i < len; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawArr, i)) {
+          return { readable: true, valid: false, rawLength: len, deltas: [] };
+        }
+        const d = rawArr[i];
+        if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+          return { readable: true, valid: false, rawLength: len, deltas: [] };
+        }
+        deltas.push(d);
+      }
+      return { readable: true, valid: true, rawLength: len, deltas };
+    } catch {
+      return { readable: false, valid: false, rawLength: 0, deltas: [] };
+    }
+  };
+
+  const snapshotSegmentRawFrames = (
+    rawFrames: unknown,
+  ): {
+    readonly present: boolean;
+    readonly gameplay: {
+      readonly readable: boolean;
+      readonly valid: boolean;
+      readonly rawLength: number;
+      readonly deltas: readonly number[];
+    };
+    readonly boot: {
+      readonly readable: boolean;
+      readonly valid: boolean;
+      readonly rawLength: number;
+      readonly deltas: readonly number[];
+    };
+  } => {
+    try {
+      if (!isPlainNonArrayObject(rawFrames)) {
+        return {
+          present: false,
+          gameplay: { readable: false, valid: false, rawLength: 0, deltas: [] },
+          boot: { readable: false, valid: false, rawLength: 0, deltas: [] },
+        };
+      }
+      return {
+        present: true,
+        gameplay: snapshotRawFrameArray(rawFrames.gameplayFrameDeltas, MAX_RAW_FRAME_DELTAS_PER_SEGMENT),
+        boot: snapshotRawFrameArray(rawFrames.bootFrameDeltas, MAX_BOOT_FRAME_DELTAS_PER_SEGMENT),
+      };
+    } catch {
+      return {
+        present: false,
+        gameplay: { readable: false, valid: false, rawLength: 0, deltas: [] },
+        boot: { readable: false, valid: false, rawLength: 0, deltas: [] },
+      };
+    }
+  };
+
+  const isValidSegmentLongTasks = (
+    ltSnap: ReturnType<typeof snapshotLongTasks>,
+  ): boolean => {
+    if (!ltSnap.readable || !ltSnap.gameplayEventsValid) {
+      return false;
+    }
+    const lt = ltSnap.lt;
     if (
       !isNonNegIntMetric(lt.bootCount) ||
       !isNonNegIntMetric(lt.gameplayCount) ||
@@ -5029,10 +5664,9 @@ export function aggregateProbeTelemetry(
     ) {
       return false;
     }
-    if (lt.gameplayEvents !== undefined) {
-      const events = lt.gameplayEvents;
+    if (ltSnap.hasRawGameplayEventsProp) {
+      const events = lt.gameplayEvents ?? [];
       if (
-        !Array.isArray(events) ||
         events.length > lt.gameplayCount ||
         (lt.gameplayCount > 0 && events.length === 0)
       ) {
@@ -5041,29 +5675,12 @@ export function aggregateProbeTelemetry(
       let evSum = 0;
       let evMax = 0;
       for (let i = 0; i < events.length; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(events, i)) {
+        const ev = events[i]!;
+        if (ev.durationMs < 49.95 || ev.durationMs > lt.gameplayMaxMs + 0.05) {
           return false;
         }
-        const ev: unknown = events[i];
-        if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
-          return false;
-        }
-        const rec = ev as { readonly durationMs?: unknown; readonly startTimeMs?: unknown };
-        const durationMs = rec.durationMs;
-        const startTimeMs = rec.startTimeMs;
-        if (
-          typeof startTimeMs !== 'number' ||
-          !Number.isFinite(startTimeMs) ||
-          startTimeMs < 0 ||
-          typeof durationMs !== 'number' ||
-          !Number.isFinite(durationMs) ||
-          durationMs < 49.95 ||
-          durationMs > lt.gameplayMaxMs + 0.05
-        ) {
-          return false;
-        }
-        evSum += durationMs;
-        if (durationMs > evMax) evMax = durationMs;
+        evSum += ev.durationMs;
+        if (ev.durationMs > evMax) evMax = ev.durationMs;
       }
       if (events.length > 0 && evSum > lt.gameplayTotalMs + 0.05 * events.length) {
         return false;
@@ -5091,27 +5708,29 @@ export function aggregateProbeTelemetry(
     }
     return true;
   };
+
   const isSegmentHzMetadataConsistentWithRawFrames = (
-    fp: FramePacingSummary,
-    raw: ProbeTelemetrySegment['rawFrames'] | undefined,
+    fpSnap: ReturnType<typeof snapshotFramePacing>,
+    rawSnap: ReturnType<typeof snapshotSegmentRawFrames>,
   ): boolean => {
-    if (!raw || !Array.isArray(raw.gameplayFrameDeltas)) {
+    if (!fpSnap.readable || !rawSnap.present || !rawSnap.gameplay.readable) {
       return false;
     }
-    if (raw.gameplayFrameDeltas.length === 0) {
+    const fp = fpSnap.fp;
+    if (rawSnap.gameplay.rawLength === 0) {
       return fp.totalFrames === 0 && fp.medianMs === 0 && fp.effectiveHz === 0;
     }
     if (
       !isNonNegIntMetric(fp.totalFrames) ||
       fp.totalFrames <= 0 ||
-      fp.totalFrames !== raw.gameplayFrameDeltas.length
+      fp.totalFrames !== rawSnap.gameplay.rawLength
     ) {
       return false;
     }
-    if (hasInvalidRawFrameDeltas(raw.gameplayFrameDeltas)) {
+    if (!rawSnap.gameplay.valid) {
       return true;
     }
-    const rawCheck = summarizeRawFrames(raw.gameplayFrameDeltas, []);
+    const rawCheck = summarizeRawFrames(rawSnap.gameplay.deltas, []);
     if (!Number.isFinite(rawCheck.medianMs) || !Number.isFinite(rawCheck.effectiveHz)) {
       return true;
     }
@@ -5123,17 +5742,23 @@ export function aggregateProbeTelemetry(
       Math.abs(rawCheck.effectiveHz - fp.effectiveHz) <= 1
     );
   };
+
   const isValidSegmentFramePacingAndRawFrames = (
-    fp: FramePacingSummary,
-    raw: ProbeTelemetrySegment['rawFrames'] | undefined,
+    fpSnap: ReturnType<typeof snapshotFramePacing>,
+    rawSnap: ReturnType<typeof snapshotSegmentRawFrames>,
   ): boolean => {
     if (
-      !raw ||
-      !Array.isArray(raw.gameplayFrameDeltas) ||
-      !Array.isArray(raw.bootFrameDeltas)
+      !fpSnap.readable ||
+      !fpSnap.slowFramesValid ||
+      !rawSnap.present ||
+      !rawSnap.gameplay.readable ||
+      !rawSnap.gameplay.valid ||
+      !rawSnap.boot.readable ||
+      !rawSnap.boot.valid
     ) {
       return false;
     }
+    const fp = fpSnap.fp;
     if (
       !isNonNegIntMetric(fp.totalFrames) ||
       !isNonNegFiniteMetric(fp.medianMs) ||
@@ -5155,12 +5780,12 @@ export function aggregateProbeTelemetry(
       return false;
     }
     if (
-      raw.gameplayFrameDeltas.length !== fp.totalFrames ||
-      raw.bootFrameDeltas.length !== fp.bootFrames
+      rawSnap.gameplay.deltas.length !== fp.totalFrames ||
+      rawSnap.boot.deltas.length !== fp.bootFrames
     ) {
       return false;
     }
-    const rawCheck = summarizeRawFrames(raw.gameplayFrameDeltas, raw.bootFrameDeltas);
+    const rawCheck = summarizeRawFrames(rawSnap.gameplay.deltas, rawSnap.boot.deltas);
     if (
       !Number.isFinite(rawCheck.medianMs) ||
       !Number.isFinite(rawCheck.effectiveHz) ||
@@ -5187,10 +5812,9 @@ export function aggregateProbeTelemetry(
     ) {
       return false;
     }
-    if (fp.slowFramesOver50ms !== undefined) {
-      const slowFrames = fp.slowFramesOver50ms;
+    if (fpSnap.hasRawSlowFramesProp) {
+      const slowFrames = fp.slowFramesOver50ms ?? [];
       if (
-        !Array.isArray(slowFrames) ||
         slowFrames.length > fp.over50ms ||
         (fp.over50ms > 0 && slowFrames.length === 0)
       ) {
@@ -5198,28 +5822,11 @@ export function aggregateProbeTelemetry(
       }
       let sfMax = 0;
       for (let i = 0; i < slowFrames.length; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(slowFrames, i)) {
+        const ev = slowFrames[i]!;
+        if (ev.deltaMs <= 49.95 || ev.deltaMs > fp.maxFrameMs + 0.05) {
           return false;
         }
-        const ev: unknown = slowFrames[i];
-        if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
-          return false;
-        }
-        const rec = ev as { readonly deltaMs?: unknown; readonly startTimeMs?: unknown };
-        const deltaMs = rec.deltaMs;
-        const startTimeMs = rec.startTimeMs;
-        if (
-          typeof startTimeMs !== 'number' ||
-          !Number.isFinite(startTimeMs) ||
-          startTimeMs < 0 ||
-          typeof deltaMs !== 'number' ||
-          !Number.isFinite(deltaMs) ||
-          deltaMs <= 49.95 ||
-          deltaMs > fp.maxFrameMs + 0.05
-        ) {
-          return false;
-        }
-        if (deltaMs > sfMax) sfMax = deltaMs;
+        if (ev.deltaMs > sfMax) sfMax = ev.deltaMs;
       }
       if (fp.over50ms > 0 && slowFrames.length > 0) {
         if (Math.abs(sfMax - fp.maxFrameMs) > 0.05) {
@@ -5229,101 +5836,182 @@ export function aggregateProbeTelemetry(
     }
     return true;
   };
+
+  // [R169-2][P1] Fail closed in O(1) on sparse-array DoS (`new Array(1e8)`), oversized arrays,
+  // revoked Proxies, and throwing `ownKeys`/getter traps by capping length, exiting immediately on
+  // the first invalid/sparse slot, and snapshotting explicit BattleEntryMetric fields inside try/catch.
   const sanitizeSegmentBattleEntries = (
     raw: unknown,
   ): { readonly valid: boolean; readonly entries: readonly BattleEntryMetric[] } => {
-    if (!Array.isArray(raw)) {
+    try {
+      const len = readBoundedArrayLen(raw, MAX_SEGMENT_BATTLE_ENTRIES);
+      if (len === null) {
+        return { valid: false, entries: [] };
+      }
+      const arr = raw as readonly unknown[];
+      const entries: BattleEntryMetric[] = [];
+      for (let i = 0; i < len; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+          return { valid: false, entries: [] };
+        }
+        const item: unknown = arr[i];
+        if (!isPlainNonArrayObject(item)) {
+          return { valid: false, entries: [] };
+        }
+        const keys = Object.keys(item);
+        if (keys.length > 64) {
+          return { valid: false, entries: [] };
+        }
+        const battleIndex = item.battleIndex;
+        const segmentBattleIndex = item.segmentBattleIndex;
+        const segmentMedianMs = item.segmentMedianMs;
+        const segmentEffectiveHz = item.segmentEffectiveHz;
+        const floor = item.floor;
+        const isBoss = item.isBoss;
+        const speciesId = item.speciesId;
+        const expectedTotalMs = item.expectedTotalMs;
+        const expectedInputUnlockMs = item.expectedInputUnlockMs;
+        const hudVisibleMs = item.hudVisibleMs;
+        const entranceDurationMs = item.entranceDurationMs;
+        const frameCount = item.frameCount;
+        const medianMs = item.medianMs;
+        const effectiveHz = item.effectiveHz;
+        const maxFrameMs = item.maxFrameMs;
+        const p95FrameMs = item.p95FrameMs;
+        const droppedFramesVsMedian = item.droppedFramesVsMedian;
+        const maxExcessOverMedianMs = item.maxExcessOverMedianMs;
+        const framesOver20ms = item.framesOver20ms;
+        const framesOver33ms = item.framesOver33ms;
+        const framesOver50ms = item.framesOver50ms;
+        const longTasksCount = item.longTasksCount;
+        const longTasksMaxMs = item.longTasksMaxMs;
+        if (
+          typeof battleIndex !== 'number' ||
+          (segmentBattleIndex !== undefined && typeof segmentBattleIndex !== 'number') ||
+          (segmentMedianMs !== undefined && typeof segmentMedianMs !== 'number') ||
+          (segmentEffectiveHz !== undefined && typeof segmentEffectiveHz !== 'number') ||
+          typeof floor !== 'number' ||
+          typeof isBoss !== 'boolean' ||
+          typeof speciesId !== 'string' ||
+          typeof expectedTotalMs !== 'number' ||
+          (expectedInputUnlockMs !== undefined && typeof expectedInputUnlockMs !== 'number') ||
+          typeof hudVisibleMs !== 'number' ||
+          typeof entranceDurationMs !== 'number' ||
+          typeof frameCount !== 'number' ||
+          typeof medianMs !== 'number' ||
+          (effectiveHz !== undefined && typeof effectiveHz !== 'number') ||
+          typeof maxFrameMs !== 'number' ||
+          typeof p95FrameMs !== 'number' ||
+          typeof droppedFramesVsMedian !== 'number' ||
+          typeof maxExcessOverMedianMs !== 'number' ||
+          typeof framesOver20ms !== 'number' ||
+          typeof framesOver33ms !== 'number' ||
+          typeof framesOver50ms !== 'number' ||
+          typeof longTasksCount !== 'number' ||
+          typeof longTasksMaxMs !== 'number'
+        ) {
+          return { valid: false, entries: [] };
+        }
+        entries.push({
+          battleIndex,
+          ...(segmentBattleIndex !== undefined ? { segmentBattleIndex } : {}),
+          ...(segmentMedianMs !== undefined ? { segmentMedianMs } : {}),
+          ...(segmentEffectiveHz !== undefined ? { segmentEffectiveHz } : {}),
+          floor,
+          isBoss,
+          speciesId,
+          expectedTotalMs,
+          ...(expectedInputUnlockMs !== undefined ? { expectedInputUnlockMs } : {}),
+          hudVisibleMs,
+          entranceDurationMs,
+          frameCount,
+          medianMs,
+          ...(effectiveHz !== undefined ? { effectiveHz } : {}),
+          maxFrameMs,
+          p95FrameMs,
+          droppedFramesVsMedian,
+          maxExcessOverMedianMs,
+          framesOver20ms,
+          framesOver33ms,
+          framesOver50ms,
+          longTasksCount,
+          longTasksMaxMs,
+        });
+      }
+      return { valid: true, entries };
+    } catch {
       return { valid: false, entries: [] };
     }
-    let valid = true;
-    const entries: BattleEntryMetric[] = [];
-    for (let i = 0; i < raw.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(raw, i)) {
-        valid = false;
-        continue;
-      }
-      const item: unknown = raw[i];
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-        valid = false;
-        continue;
-      }
-      entries.push(item as BattleEntryMetric);
-    }
-    return { valid, entries };
   };
-  const accumulateResumeTimeoutCount = (acc: number, raw: number | undefined): number => {
+
+  const accumulateResumeTimeoutCount = (acc: number, raw: unknown): number => {
     if (raw === undefined) return acc;
     if (!Number.isFinite(acc) || !isNonNegIntMetric(raw)) return Number.NaN;
     return acc + raw;
   };
 
-  if (segments.length === 1) {
-    const sole = segments[0]!;
-    const soleRawGameplay = Array.isArray(sole.rawFrames?.gameplayFrameDeltas)
-      ? sole.rawFrames.gameplayFrameDeltas
-      : [];
-    const soleRawBoot = Array.isArray(sole.rawFrames?.bootFrameDeltas)
-      ? sole.rawFrames.bootFrameDeltas
-      : [];
-    const hasInvalidRawGameplay = hasInvalidRawFrameDeltas(soleRawGameplay);
-    const hasInvalidRawBoot = hasInvalidRawFrameDeltas(soleRawBoot);
-    const soleBattleEntriesCheck = sanitizeSegmentBattleEntries(sole.battleEntries);
+  if (safeSegments.length === 1) {
+    const sole = safeSegments[0]!;
+    let soleRawFp: unknown;
+    let soleRawLt: unknown;
+    let soleRawFramesProp: unknown;
+    let soleRawErrors: unknown;
+    let soleRawWarnings: unknown;
+    let soleRawBattleEntries: unknown;
+    let soleRawResumeTimeout: unknown;
+    try {
+      soleRawFp = sole.framePacing;
+      soleRawLt = sole.longTasks;
+      soleRawFramesProp = sole.rawFrames;
+      soleRawErrors = sole.errors;
+      soleRawWarnings = sole.warnings;
+      soleRawBattleEntries = sole.battleEntries;
+      soleRawResumeTimeout = sole.resumeTimeoutCount;
+    } catch {
+      return makePoisonedTelemetrySnapshot();
+    }
+    const soleFpSnap = snapshotFramePacing(soleRawFp);
+    const soleLtSnap = snapshotLongTasks(soleRawLt);
+    const soleRawSnap = snapshotSegmentRawFrames(soleRawFramesProp);
+    const soleErrorsSnap = sanitizeBrowserEvents(soleRawErrors);
+    const soleWarningsSnap = sanitizeBrowserEvents(soleRawWarnings);
+    const soleBattleEntriesCheck = sanitizeSegmentBattleEntries(soleRawBattleEntries);
+    const hasInvalidRawGameplay = soleRawSnap.present && soleRawSnap.gameplay.readable && !soleRawSnap.gameplay.valid;
+    const hasInvalidRawBoot = soleRawSnap.present && soleRawSnap.boot.readable && !soleRawSnap.boot.valid;
     const soleFpRawValid =
-      isValidSegmentFramePacingAndRawFrames(sole.framePacing, sole.rawFrames) &&
-      soleBattleEntriesCheck.valid;
-    const soleHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(
-      sole.framePacing,
-      sole.rawFrames,
-    );
-    const soleLtValid = isValidSegmentLongTasks(sole.longTasks);
-    const invalidRawSummary =
-      hasInvalidRawGameplay || hasInvalidRawBoot
-        ? summarizeRawFrames(
-            hasInvalidRawGameplay ? soleRawGameplay : [],
-            hasInvalidRawBoot ? soleRawBoot : [],
-          )
-        : null;
+      isValidSegmentFramePacingAndRawFrames(soleFpSnap, soleRawSnap) &&
+      soleBattleEntriesCheck.valid &&
+      soleErrorsSnap.valid &&
+      soleWarningsSnap.valid;
+    const soleHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(soleFpSnap, soleRawSnap);
+    const soleLtValid = isValidSegmentLongTasks(soleLtSnap);
     const baseSoleFramePacing: FramePacingSummary = {
-      ...sole.framePacing,
-      ...(hasInvalidRawGameplay
+      ...soleFpSnap.fp,
+      ...(hasInvalidRawGameplay || !soleHzConsistent
         ? {
-            totalFrames: invalidRawSummary!.totalFrames,
-            medianMs: invalidRawSummary!.medianMs,
-            effectiveHz: invalidRawSummary!.effectiveHz,
-            maxFrameMs: invalidRawSummary!.maxFrameMs,
-            p95Ms: invalidRawSummary!.p95Ms,
-            p99Ms: invalidRawSummary!.p99Ms,
-            over20ms: invalidRawSummary!.over20ms,
-            over33ms: invalidRawSummary!.over33ms,
-            over50ms: invalidRawSummary!.over50ms,
-            droppedFramesVsMedian: invalidRawSummary!.droppedFramesVsMedian,
-            maxExcessOverMedianMs: invalidRawSummary!.maxExcessOverMedianMs,
+            ...(hasInvalidRawGameplay ? { totalFrames: soleRawSnap.gameplay.rawLength } : {}),
+            medianMs: Number.NaN,
+            effectiveHz: hasInvalidRawGameplay ? 0 : Number.NaN,
+            maxFrameMs: Number.NaN,
+            p95Ms: Number.NaN,
+            p99Ms: Number.NaN,
+            over20ms: Number.NaN,
+            over33ms: Number.NaN,
+            over50ms: Number.NaN,
+            droppedFramesVsMedian: Number.NaN,
+            maxExcessOverMedianMs: Number.NaN,
           }
-        : !soleHzConsistent
+        : !soleFpRawValid
           ? {
-              medianMs: Number.NaN,
-              effectiveHz: Number.NaN,
               maxFrameMs: Number.NaN,
-              p95Ms: Number.NaN,
-              p99Ms: Number.NaN,
               over20ms: Number.NaN,
               over33ms: Number.NaN,
               over50ms: Number.NaN,
-              droppedFramesVsMedian: Number.NaN,
-              maxExcessOverMedianMs: Number.NaN,
             }
-          : !soleFpRawValid
-            ? {
-                maxFrameMs: Number.NaN,
-                over20ms: Number.NaN,
-                over33ms: Number.NaN,
-                over50ms: Number.NaN,
-              }
-            : {}),
+          : {}),
       ...(hasInvalidRawBoot
         ? {
-            bootFrames: invalidRawSummary!.bootFrames,
-            bootMaxFrameMs: invalidRawSummary!.bootMaxFrameMs,
+            bootMaxFrameMs: Number.NaN,
           }
         : {}),
     };
@@ -5346,44 +6034,36 @@ export function aggregateProbeTelemetry(
       segEffectiveHz === undefined ||
       soleResolvedHz <= 0;
     const soleWarning = soleUnmeasured
-      ? `Segment telemetry incomplete: 1/1 segment recorded ${baseSoleFramePacing.totalFrames} frames / ${Number.isFinite(baseSoleFramePacing.effectiveHz) ? `${baseSoleFramePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${baseSoleFramePacing.medianMs}ms)`
+      ? `Segment telemetry incomplete: 1/1 segment recorded ${safeMetricLabel(baseSoleFramePacing.totalFrames)} frames / ${Number.isFinite(baseSoleFramePacing.effectiveHz) ? `${baseSoleFramePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${safeMetricLabel(baseSoleFramePacing.medianMs)}ms)`
       : undefined;
     const soleSlowFrames =
-      hasSafeAttributedEvents(baseSoleFramePacing.slowFramesOver50ms, 'deltaMs') &&
-      baseSoleFramePacing.slowFramesOver50ms!.length > 0
+      soleFpSnap.slowFramesValid &&
+      soleFpSnap.fp.slowFramesOver50ms !== undefined &&
+      soleFpSnap.fp.slowFramesOver50ms.length > 0
         ? mergeCappedAttributedEvents(
-            [baseSoleFramePacing.slowFramesOver50ms!],
+            [soleFpSnap.fp.slowFramesOver50ms],
             (ev) => ev.deltaMs,
             MAX_ATTRIBUTED_PERF_EVENTS,
           )
         : undefined;
+    const { slowFramesOver50ms: _omitSlowFrames, ...restSoleFp } = baseSoleFramePacing;
     const soleFramePacing: FramePacingSummary =
-      baseSoleFramePacing.slowFramesOver50ms !== undefined
-        ? (() => {
-            const { slowFramesOver50ms: _omitSlowFrames, ...rest } = baseSoleFramePacing;
-            return soleSlowFrames !== undefined
-              ? { ...rest, slowFramesOver50ms: soleSlowFrames }
-              : rest;
-          })()
-        : baseSoleFramePacing;
+      soleSlowFrames !== undefined ? { ...restSoleFp, slowFramesOver50ms: soleSlowFrames } : restSoleFp;
     const soleGameplayEvents =
-      hasSafeAttributedEvents(sole.longTasks.gameplayEvents, 'durationMs') &&
-      sole.longTasks.gameplayEvents!.length > 0
+      soleLtSnap.gameplayEventsValid &&
+      soleLtSnap.lt.gameplayEvents !== undefined &&
+      soleLtSnap.lt.gameplayEvents.length > 0
         ? mergeCappedAttributedEvents(
-            [sole.longTasks.gameplayEvents!],
+            [soleLtSnap.lt.gameplayEvents],
             (ev) => ev.durationMs,
             MAX_ATTRIBUTED_PERF_EVENTS,
           )
         : undefined;
+    const { gameplayEvents: _omitGameplayEvents, ...restSoleLt } = soleLtSnap.lt;
     const rawSoleLongTasks: LongTaskSummary =
-      sole.longTasks.gameplayEvents !== undefined
-        ? (() => {
-            const { gameplayEvents: _omitGameplayEvents, ...rest } = sole.longTasks;
-            return soleGameplayEvents !== undefined
-              ? { ...rest, gameplayEvents: soleGameplayEvents }
-              : rest;
-          })()
-        : sole.longTasks;
+      soleGameplayEvents !== undefined
+        ? { ...restSoleLt, gameplayEvents: soleGameplayEvents }
+        : restSoleLt;
     const soleLongTasks: LongTaskSummary = soleLtValid
       ? rawSoleLongTasks
       : {
@@ -5392,8 +6072,8 @@ export function aggregateProbeTelemetry(
           maxDurationMs: Number.NaN,
         };
     return {
-      errors: sole.errors,
-      warnings: sole.warnings,
+      errors: soleErrorsSnap.events,
+      warnings: soleWarningsSnap.events,
       framePacing: soleFramePacing,
       longTasks: soleLongTasks,
       battleEntries: soleBattleEntriesCheck.entries.map((entry) => ({
@@ -5405,7 +6085,7 @@ export function aggregateProbeTelemetry(
           ? {}
           : { segmentEffectiveHz: segEffectiveHz !== undefined ? segEffectiveHz : 0 }),
       })),
-      resumeTimeoutCount: accumulateResumeTimeoutCount(0, sole.resumeTimeoutCount),
+      resumeTimeoutCount: accumulateResumeTimeoutCount(0, soleRawResumeTimeout),
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
     };
   }
@@ -5417,7 +6097,7 @@ export function aggregateProbeTelemetry(
   const battleEntries: BattleEntryMetric[] = [];
   const perSegmentSlowFrames: AttributedSlowFrameEvent[][] = [];
   const perSegmentGameplayEvents: AttributedLongTaskEvent[][] = [];
-  let supported = segments.length > 0;
+  let supported = safeSegments.length > 0;
   let bootCount = 0;
   let bootMaxMs = 0;
   let gameplayCount = 0;
@@ -5432,19 +6112,49 @@ export function aggregateProbeTelemetry(
 
   const positiveSegmentHz: number[] = [];
   const unmeasuredSegmentDetails: string[] = [];
-  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
-    const seg = segments[segIdx]!;
+  for (let segIdx = 0; segIdx < safeSegments.length; segIdx += 1) {
+    const seg = safeSegments[segIdx]!;
     const segmentIndex = segIdx + 1;
-    errors.push(...seg.errors);
-    warnings.push(...seg.warnings);
-    const segFpRawValid = isValidSegmentFramePacingAndRawFrames(seg.framePacing, seg.rawFrames);
-    const segHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(
-      seg.framePacing,
-      seg.rawFrames,
-    );
-    const segHasInvalidRawGameplay =
-      Array.isArray(seg.rawFrames?.gameplayFrameDeltas) &&
-      hasInvalidRawFrameDeltas(seg.rawFrames.gameplayFrameDeltas);
+    let segRawFp: unknown;
+    let segRawLt: unknown;
+    let segRawFramesProp: unknown;
+    let segRawErrors: unknown;
+    let segRawWarnings: unknown;
+    let segRawBattleEntries: unknown;
+    let segRawResumeTimeout: unknown;
+    try {
+      segRawFp = seg.framePacing;
+      segRawLt = seg.longTasks;
+      segRawFramesProp = seg.rawFrames;
+      segRawErrors = seg.errors;
+      segRawWarnings = seg.warnings;
+      segRawBattleEntries = seg.battleEntries;
+      segRawResumeTimeout = seg.resumeTimeoutCount;
+    } catch {
+      anySegmentFramePacingInvalid = true;
+      anySegmentHzMetadataCorrupt = true;
+      anySegmentLongTasksInvalid = true;
+      supported = false;
+      continue;
+    }
+    const segErrorsSnap = sanitizeBrowserEvents(segRawErrors);
+    const segWarningsSnap = sanitizeBrowserEvents(segRawWarnings);
+    if (!segErrorsSnap.valid || !segWarningsSnap.valid) {
+      anySegmentFramePacingInvalid = true;
+    }
+    for (let ei = 0; ei < segErrorsSnap.events.length && errors.length < MAX_SEGMENT_BROWSER_ERRORS; ei += 1) {
+      errors.push(segErrorsSnap.events[ei]!);
+    }
+    for (let wi = 0; wi < segWarningsSnap.events.length && warnings.length < MAX_SEGMENT_BROWSER_ERRORS; wi += 1) {
+      warnings.push(segWarningsSnap.events[wi]!);
+    }
+
+    const segFpSnap = snapshotFramePacing(segRawFp, segmentIndex);
+    const segLtSnap = snapshotLongTasks(segRawLt, segmentIndex);
+    const segRawSnap = snapshotSegmentRawFrames(segRawFramesProp);
+    const segFpRawValid = isValidSegmentFramePacingAndRawFrames(segFpSnap, segRawSnap);
+    const segHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(segFpSnap, segRawSnap);
+    const segHasInvalidRawGameplay = segRawSnap.present && segRawSnap.gameplay.readable && !segRawSnap.gameplay.valid;
     const segHzUsable = segHzConsistent && !segHasInvalidRawGameplay;
     if (!segFpRawValid) {
       anySegmentFramePacingInvalid = true;
@@ -5452,36 +6162,53 @@ export function aggregateProbeTelemetry(
     if (!segHzConsistent) {
       anySegmentHzMetadataCorrupt = true;
     }
-    if (seg.rawFrames && Array.isArray(seg.rawFrames.gameplayFrameDeltas)) {
-      for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
-        gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+    if (segRawSnap.gameplay.valid) {
+      if (gameplayFrameDeltas.length + segRawSnap.gameplay.deltas.length > MAX_RAW_FRAME_DELTAS_TOTAL) {
+        anySegmentHzMetadataCorrupt = true;
+        anySegmentFramePacingInvalid = true;
+        gameplayFrameDeltas.push(Number.NaN);
+      } else {
+        for (let i = 0; i < segRawSnap.gameplay.deltas.length; i += 1) {
+          gameplayFrameDeltas.push(segRawSnap.gameplay.deltas[i]!);
+        }
       }
+    } else if (segRawSnap.present && segRawSnap.gameplay.readable) {
+      anySegmentFramePacingInvalid = true;
+      gameplayFrameDeltas.push(Number.NaN);
     }
-    if (seg.rawFrames && Array.isArray(seg.rawFrames.bootFrameDeltas)) {
-      for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
-        bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+    if (segRawSnap.boot.valid) {
+      if (bootFrameDeltas.length + segRawSnap.boot.deltas.length > MAX_BOOT_FRAME_DELTAS_TOTAL) {
+        anySegmentFramePacingInvalid = true;
+        bootFrameDeltas.push(Number.NaN);
+      } else {
+        for (let i = 0; i < segRawSnap.boot.deltas.length; i += 1) {
+          bootFrameDeltas.push(segRawSnap.boot.deltas[i]!);
+        }
       }
+    } else if (segRawSnap.present && segRawSnap.boot.readable) {
+      anySegmentFramePacingInvalid = true;
+      bootFrameDeltas.push(Number.NaN);
     }
     perSegmentSlowFrames.push(
-      hasSafeAttributedEvents(seg.framePacing.slowFramesOver50ms, 'deltaMs') &&
-        seg.framePacing.slowFramesOver50ms!.length > 0
-        ? seg.framePacing.slowFramesOver50ms!.map((ev) => ({ ...ev, segmentIndex }))
+      segFpSnap.slowFramesValid && segFpSnap.fp.slowFramesOver50ms !== undefined
+        ? [...segFpSnap.fp.slowFramesOver50ms]
         : [],
     );
+    const segFp = segFpSnap.fp;
     const segMedianValid =
       segHzUsable &&
-      isNonNegIntMetric(seg.framePacing.totalFrames) &&
-      seg.framePacing.totalFrames > 0 &&
-      effectiveHzFromMedianMs(seg.framePacing.medianMs) > 0;
+      isNonNegIntMetric(segFp.totalFrames) &&
+      segFp.totalFrames > 0 &&
+      effectiveHzFromMedianMs(segFp.medianMs) > 0;
     const segEffectiveValid =
       segMedianValid &&
-      Number.isFinite(seg.framePacing.effectiveHz) &&
-      seg.framePacing.effectiveHz > 0;
-    const segResolvedHz = segHzUsable ? resolveEffectiveMeasuredHz(seg.framePacing) : 0;
+      Number.isFinite(segFp.effectiveHz) &&
+      segFp.effectiveHz > 0;
+    const segResolvedHz = segHzUsable ? resolveEffectiveMeasuredHz(segFp) : 0;
     if (
       segHzUsable &&
-      Number.isFinite(seg.framePacing.totalFrames) &&
-      seg.framePacing.totalFrames > 0 &&
+      Number.isFinite(segFp.totalFrames) &&
+      segFp.totalFrames > 0 &&
       segMedianValid &&
       segEffectiveValid &&
       segResolvedHz > 0
@@ -5490,19 +6217,20 @@ export function aggregateProbeTelemetry(
     } else {
       const hzLabel = !segHzUsable
         ? 'invalid/corrupt'
-        : Number.isFinite(seg.framePacing.effectiveHz)
-          ? `${seg.framePacing.effectiveHz}Hz`
+        : Number.isFinite(segFp.effectiveHz)
+          ? `${segFp.effectiveHz}Hz`
           : 'NaNHz';
-      const medianLabel = Number.isFinite(seg.framePacing.medianMs)
-        ? `${seg.framePacing.medianMs}ms`
+      const medianLabel = Number.isFinite(segFp.medianMs)
+        ? `${segFp.medianMs}ms`
         : 'NaNms';
       unmeasuredSegmentDetails.push(
-        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel} (medianMs=${medianLabel})`,
+        `seg#${segIdx + 1}: ${safeMetricLabel(segFp.totalFrames)} frames / ${hzLabel} (medianMs=${medianLabel})`,
       );
     }
 
-    if (!seg.longTasks.supported) supported = false;
-    if (!isValidSegmentLongTasks(seg.longTasks)) {
+    const segLt = segLtSnap.lt;
+    if (!segLtSnap.readable || !segLt.supported) supported = false;
+    if (!isValidSegmentLongTasks(segLtSnap)) {
       anySegmentLongTasksInvalid = true;
     }
     const addNonNegMetric = (acc: number, raw: number): number =>
@@ -5513,34 +6241,37 @@ export function aggregateProbeTelemetry(
         : raw > acc
           ? raw
           : acc;
-    bootCount = addNonNegMetric(bootCount, seg.longTasks.bootCount);
-    bootMaxMs = maxNonNegMetric(bootMaxMs, seg.longTasks.bootMaxMs);
-    gameplayCount = addNonNegMetric(gameplayCount, seg.longTasks.gameplayCount);
-    gameplayMaxMs = maxNonNegMetric(gameplayMaxMs, seg.longTasks.gameplayMaxMs);
-    gameplayTotalMs = addNonNegMetric(gameplayTotalMs, seg.longTasks.gameplayTotalMs);
-    totalCount = addNonNegMetric(totalCount, seg.longTasks.totalCount);
-    maxDurationMs = maxNonNegMetric(maxDurationMs, seg.longTasks.maxDurationMs);
+    bootCount = addNonNegMetric(bootCount, segLt.bootCount);
+    bootMaxMs = maxNonNegMetric(bootMaxMs, segLt.bootMaxMs);
+    gameplayCount = addNonNegMetric(gameplayCount, segLt.gameplayCount);
+    gameplayMaxMs = maxNonNegMetric(gameplayMaxMs, segLt.gameplayMaxMs);
+    gameplayTotalMs = addNonNegMetric(gameplayTotalMs, segLt.gameplayTotalMs);
+    totalCount = addNonNegMetric(totalCount, segLt.totalCount);
+    maxDurationMs = maxNonNegMetric(maxDurationMs, segLt.maxDurationMs);
     perSegmentGameplayEvents.push(
-      hasSafeAttributedEvents(seg.longTasks.gameplayEvents, 'durationMs') &&
-        seg.longTasks.gameplayEvents!.length > 0
-        ? seg.longTasks.gameplayEvents!.map((ev) => ({ ...ev, segmentIndex }))
+      segLtSnap.gameplayEventsValid && segLt.gameplayEvents !== undefined
+        ? [...segLt.gameplayEvents]
         : [],
     );
-    resumeTimeoutCount = accumulateResumeTimeoutCount(resumeTimeoutCount, seg.resumeTimeoutCount);
+    resumeTimeoutCount = accumulateResumeTimeoutCount(resumeTimeoutCount, segRawResumeTimeout);
 
-    const segMedianMs = segMedianValid ? seg.framePacing.medianMs : undefined;
-    const segEffectiveHz = segEffectiveValid ? seg.framePacing.effectiveHz : undefined;
+    const segMedianMs = segMedianValid ? segFp.medianMs : undefined;
+    const segEffectiveHz = segEffectiveValid ? segFp.effectiveHz : undefined;
     const stampedSegmentMedianMs =
       segMedianMs !== undefined
         ? segMedianMs
         : segHzUsable
-          ? seg.framePacing.medianMs
+          ? segFp.medianMs
           : Number.NaN;
-    const segBattleEntriesCheck = sanitizeSegmentBattleEntries(seg.battleEntries);
+    const segBattleEntriesCheck = sanitizeSegmentBattleEntries(segRawBattleEntries);
     if (!segBattleEntriesCheck.valid) {
       anySegmentFramePacingInvalid = true;
     }
     for (const entry of segBattleEntriesCheck.entries) {
+      if (battleEntries.length >= MAX_SEGMENT_BATTLE_ENTRIES * MAX_TELEMETRY_SEGMENTS) {
+        anySegmentFramePacingInvalid = true;
+        break;
+      }
       battleEntries.push({
         ...entry,
         segmentBattleIndex: entry.segmentBattleIndex ?? entry.battleIndex,
@@ -5558,8 +6289,13 @@ export function aggregateProbeTelemetry(
   let segmentHzDriftPct: number | undefined;
   let segmentHzDriftWarning: string | undefined;
   if (positiveSegmentHz.length >= 2) {
-    const maxHz = Math.max(...positiveSegmentHz);
-    const minHz = Math.min(...positiveSegmentHz);
+    let maxHz = positiveSegmentHz[0]!;
+    let minHz = positiveSegmentHz[0]!;
+    for (let i = 1; i < positiveSegmentHz.length; i += 1) {
+      const h = positiveSegmentHz[i]!;
+      if (h > maxHz) maxHz = h;
+      if (h < minHz) minHz = h;
+    }
     if (maxHz > 0) {
       segmentHzDriftPct = round2(((maxHz - minHz) / maxHz) * 100);
       const crossesCanonical50Hz = minHz < CANONICAL_MIN_60HZ && maxHz >= CANONICAL_MIN_60HZ;
@@ -5569,7 +6305,7 @@ export function aggregateProbeTelemetry(
     }
   }
   if (unmeasuredSegmentDetails.length > 0) {
-    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded incomplete frame pacing (${unmeasuredSegmentDetails.join(', ')})`;
+    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${safeSegments.length} reload segment(s) recorded incomplete frame pacing (${unmeasuredSegmentDetails.join(', ')})`;
     segmentHzDriftWarning = segmentHzDriftWarning
       ? `${segmentHzDriftWarning}; ${unmeasuredWarning}`
       : unmeasuredWarning;

@@ -300,6 +300,7 @@ import {
   hasEnteredEliteTrialEvent,
   hasNewRelicsSafe,
   hasUrgentExploreMoveEvent,
+  hasUsableExploreInteractTargetAtPlayer,
   hashExploreHoverSteps,
   isActiveBackSnipeSkillCastableNow,
   isBattleUnitObject,
@@ -12484,6 +12485,15 @@ export class ExploreScene extends Phaser.Scene {
             targetSpeciesId: targetView.speciesId,
             targetClan: targetView.clan,
             targetElement: targetView.element,
+            targetIsBoss: targetView.isBoss === true,
+            ...(Array.isArray(targetView.affixes) && targetView.affixes.length > 0
+              ? {
+                  targetAffixIds: targetView.affixes
+                    .slice(0, 16)
+                    .map((a) => (a != null && typeof a.id === 'string' ? a.id : ''))
+                    .filter((id) => id.length > 0),
+                }
+              : {}),
           }
         : {}),
       ...(targetAlreadyInCodex !== undefined ? { targetAlreadyInCodex } : {}),
@@ -13331,11 +13341,14 @@ export class ExploreScene extends Phaser.Scene {
         event.code,
         event.key,
         isBattleOutroBlockedKey,
+        hasUsableExploreInteractTargetAtPlayer(this.runState),
       );
       if (outroDecision !== null) {
         event.preventDefault?.();
-        if (outroDecision !== 'block') {
-          this.dispatch({ type: outroDecision }, false, 0);
+        if (outroDecision === 'dismiss') {
+          this.dismissActiveBattleOutroInPlace();
+        } else if (outroDecision === 'interact') {
+          this.dispatch({ type: 'interact' }, false, 0);
         }
         return;
       }
@@ -21513,6 +21526,22 @@ export class ExploreScene extends Phaser.Scene {
             break;
           }
         }
+        // R69-B9O (@mon-world [06:51]): Append a 0-alloc top relic-toast guard rect (bottom = 228px) into avoidRects
+        // so tall 3-line upside + 2-line downside .nc-relic-toast banners never overlap Canvas roamerScoutPill.
+        if (vm.relicToast != null && statusBadgeCount < 16) {
+          const safeVw = Number.isFinite(width) && width > 0 ? width : VIEWPORT.width;
+          const toastGuard = this.acquireEncounterStatusBadgeSlot(statusBadgeCount);
+          toastGuard.id = '';
+          toastGuard.label = '';
+          toastGuard.chasing = false;
+          toastGuard.disengaged = false;
+          toastGuard.cx = safeVw * 0.5;
+          toastGuard.x = safeVw * 0.5 - 228;
+          toastGuard.y = 52;
+          toastGuard.width = 456;
+          toastGuard.height = 176;
+          statusBadgeCount += 1;
+        }
         this.drawRoamerScoutPill(
           ctx,
           scout,
@@ -25961,8 +25990,8 @@ export class ExploreScene extends Phaser.Scene {
           ctx.fillStyle = PALETTE.foeOchre;
           ctx.fillRect(barX, barY, hpW, barH);
 
-          // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.24);
+          // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2 (R69-B9P [R170-1]: 0.24 -> 0.64 >= 3.11:1 across 13 models on foeOchre)
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.64);
           ctx.lineWidth = 1.6;
           ctx.beginPath();
           for (let d = -barH; d < hpW + barH; d += 8) {
@@ -26014,8 +26043,8 @@ export class ExploreScene extends Phaser.Scene {
           ctx.fillStyle = PALETTE.allyTeal;
           ctx.fillRect(shX, barY, shieldW, barH);
 
-          // 135° diagonal hatch lines for colorblind-safe shield redundancy
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.42);
+          // 135° diagonal hatch lines for colorblind-safe shield redundancy (R69-B9P [R170-1]: 0.42 -> 0.58 >= 3.23:1 across 13 models on allyTeal)
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.58);
           ctx.lineWidth = 2;
           ctx.beginPath();
           for (let d = -barH; d < shieldW + barH; d += 6) {

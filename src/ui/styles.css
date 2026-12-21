@@ -1224,13 +1224,14 @@
   letter-spacing: 0;
 }
 
-/* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Wrap :has() in :where() so base 7+-chip compaction stays (0,2,0)/(0,3,0) and NEVER overrides responsive @media telemetry rules */
+/* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5) + R69-B9P (16781 R152 #3): Wrap :has() in :where() and tighten letter-spacing on 7+ chips so 2F 7-chip telemetry fits cleanly on 2 rows */
 .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
-  gap: 3px;
+  gap: 2px 3px;
 }
 
 .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
-  padding: 1px 4px;
+  padding: 1px 3px;
+  letter-spacing: -0.02em;
 }
 
 .nc-floor-chip--clear {
@@ -1274,6 +1275,8 @@
   border-color: var(--nc-jade-bright);
   background: rgba(18, 44, 48, 0.88);
   color: var(--nc-jade-bright);
+  /* R69-B9P (16781 R152 #3): Visually tighten space in "暗室 1" to match 宝库1/憩息1 while preserving r56:777 verbatim textContent */
+  word-spacing: -0.25em;
 }
 
 .nc-floor-chip--trap {
@@ -1894,6 +1897,15 @@
     rgba(14, 20, 34, 1) calc(100% - 3px),
     rgba(14, 20, 34, 1) 100%
   );
+}
+
+/* R69-B9P (16781 R152 #1 + [R170-R2-1]): Provide bottom scroll runway on .nc-target-popover--scrollable::after (stable at scroll bottom so scrollTop never bounces, reset before tab-switch re-measure) */
+.nc-target-popover--scrollable::after {
+  content: '';
+  display: block;
+  flex: 0 0 10px;
+  min-height: 10px;
+  pointer-events: none;
 }
 
 .nc-target-pop-title-group {
@@ -3638,10 +3650,11 @@
 
 .nc-bar-hp--low {
   background-color: var(--nc-danger-coral);
+  /* R69-B9P ([R170-1]): 0.34 -> 0.60 clears >= 3.04:1 across all 13 models on dangerCoral */
   background-image: repeating-linear-gradient(
     -45deg,
-    rgba(16, 21, 34, 0.34) 0px,
-    rgba(16, 21, 34, 0.34) 3px,
+    rgba(16, 21, 34, 0.60) 0px,
+    rgba(16, 21, 34, 0.60) 3px,
     transparent 3px,
     transparent 6px
   );
@@ -3655,10 +3668,11 @@
   width: 100%;
   height: 100%;
   background-color: var(--nc-jade-bright);
+  /* R69-B9P ([R170-1]): 0.28 -> 0.56 clears >= 3.30:1 across all 13 models on jadeBright */
   background-image: repeating-linear-gradient(
     135deg,
-    rgba(16, 21, 34, 0.28) 0px,
-    rgba(16, 21, 34, 0.28) 3px,
+    rgba(16, 21, 34, 0.56) 0px,
+    rgba(16, 21, 34, 0.56) 3px,
     transparent 3px,
     transparent 6px
   );
@@ -6370,6 +6384,7 @@
   font-size: var(--nc-fs-sm);
   color: var(--nc-text-primary);
   line-height: 1.4;
+  text-wrap: pretty;
 }
 
 .nc-coach-dismiss {
@@ -7897,6 +7912,7 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.45;
   color: var(--nc-text-primary);
+  text-wrap: pretty;
 }
 
 /* R69-B8N (16781 R128 Ugliest #3): Match 11-shrine-modal 3px jade/crimson left-rail surfaces & bold amber numeric anchors (preserves R13 standalone .nc-sanctuary-effect--upside/--downside baselines above) */
@@ -10933,9 +10949,15 @@
     max-height: 130px;
   }
 
-  /* R69-B9G ([R161-1]): Keep [T] popover safely clear of FOE_BACK_SLOTS[0] if an ultra-long >=32-char condition wraps .nc-binding-bottom to 2 rows at 720p */
+  /* R69-B9P (16781 R152 #1 + [R170-R2-1]): 24px bottom scroll runway at 720p mounted on --scrollable so scrolling 05b to bottom keeps runway mounted without bounce */
+  .nc-target-popover--scrollable::after {
+    flex: 0 0 24px;
+    min-height: 24px;
+  }
+
+  /* R69-B9G ([R161-1]) + R69-B9P (16781 R152 #4): Relax 720p long-condition [T] popover from 108px -> 130px (~15px clearance below FOE_BACK_SLOTS[0], 0px overflow on standard foe cards) */
   .nc-binding-bar:has(> .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden])) > .nc-target-popover {
-    max-height: 108px;
+    max-height: 130px;
   }
 
   .nc-target-pop-head {
@@ -11956,7 +11978,18 @@
     bottom: 144px;
   }
 
-  /* R69-B9N (16781 R151 #2): At 1280x720 (206px party slots), keep full 烬N+X% and 易伤N visible when no switch-forecast badge occupies the row (~82-88px spare room) while preserving r69-b8h/b9k/b9l rules above */
+  /* R69-B9N (16781 R151 #2) + R69-B9P (16781 R152 #2): Restore comfortable badge gap/padding & full 充能 N/M on 720p non-switch, non-overflow battle slots while keeping +N overflow & switch-badge slots compact */
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) {
+    gap: 2px 4px;
+  }
+
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-status-badge,
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-eot-badge {
+    padding: 0 3px;
+    letter-spacing: 0;
+  }
+
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-charge-ext,
   .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-ember-pct-ext,
   .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-vuln-label-ext {
     position: static;
@@ -13651,12 +13684,14 @@
   /* R69-B9E (16781 R142 Top #1): Keep 1920x1080 synergy multi-foe Boss [T] popover strictly <=216px FOE_BACK_SLOTS[0] clearance while reclaiming ~6px vertical slack so 族系机制 clears the 214px fold cleanly with 0px glyph slice */
   .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     padding: 4px 10px;
+    scroll-padding-top: 4px;
     gap: 2px;
   }
 
   /* R69-B9G ([R161-3] & 16781 R144 Top #2): Extend compact cadence to non-synergy 1080p multi-foe Boss [T] popovers, tighten status chips to keep 3-status Bosses on 1 row, and nudge Row-2+ clan line cleanly below the 214px fold (1.4px peek -> 0.0px) */
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     padding: 4px 10px;
+    scroll-padding-top: 4px;
     gap: 2px;
   }
 
@@ -14428,7 +14463,8 @@
   padding: 3px 10px;
   border-radius: var(--nc-radius);
   background: var(--nc-ink-deep);
-  border: 1px dashed var(--nc-amber-muted);
+  /* R69-B9P ([R170-4]): amber-muted (2.63:1) -> amber-primary (>= 4.66:1 across 13 models on bgPanel) */
+  border: 1px dashed var(--nc-amber-primary);
   font-size: var(--nc-fs-xs);
   font-weight: 700;
   color: var(--nc-amber-bright);
@@ -14474,7 +14510,8 @@
   padding: 3px 9px;
   border-radius: var(--nc-radius);
   background: var(--nc-ink-deep);
-  border: 1px solid var(--nc-amber-muted);
+  /* R69-B9P ([R170-4]): amber-muted (2.63:1) -> amber-primary (>= 4.66:1 across 13 models on bgPanel) */
+  border: 1px solid var(--nc-amber-primary);
   font-size: var(--nc-fs-xs);
   line-height: 1.3;
 }
@@ -14810,7 +14847,8 @@
 .nc-basecamp-remove-btn:hover:not(:disabled) {
   border-color: var(--nc-danger-coral);
   color: var(--nc-danger-coral);
-  background: rgba(230, 141, 128, 0.10);
+  /* R69-B9P ([R170-4]): Dark crimson surface clears >= 5.8:1 across all 13 models even over .nc-basecamp-slot--lead gold gradient */
+  background: rgba(42, 20, 28, 0.92);
 }
 
 .nc-basecamp-slot-empty-text {
@@ -16082,9 +16120,14 @@
     scroll-padding-block: 4px;
   }
 
-  /* R69-B9K (16781 R147 #5): Tighten 720p structured detail child line-height to 1.15 so 7-line 夜巡竹灯 has clean bottom breathing room while preserving parent 1.17 for r69-b9g */
+  /* R69-B9K (16781 R147 #5): Preserve 1.15 baseline on .nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line (r69-b9k:974) */
   .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line {
     line-height: 1.15;
+  }
+
+  /* R69-B9P (16781 R152 #5 / R153 #3): Tighten 720p structured detail child line-height to 1.12 (0px downside top-margin) so 6-line 夜巡竹灯 gains >= 6.4px bottom cushion inside locked 91px box */
+  .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line {
+    line-height: 1.12;
   }
 
   .nc-basecamp-shell > .nc-basecamp-harvest[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
@@ -16514,6 +16557,13 @@
   .nc-codex-skill-card {
     padding: 2px 7px;
     gap: 1px;
+  }
+}
+
+/* R69-B9P ([R170-5]): On wide-short desktop viewports (>=1361px x <=780px, e.g. 1440x720 / 1366x768), restore min(220px, 100%) search box width while keeping compact 24px filter bar */
+@media (min-width: 1361px) and (max-height: 780px) {
+  .nc-codex-search-input {
+    width: min(220px, 100%);
   }
 }
 

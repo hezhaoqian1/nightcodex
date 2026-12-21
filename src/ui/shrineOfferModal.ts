@@ -889,14 +889,18 @@ export function mountShrineOfferModal(
 
   backdrop.appendChild(dialog);
 
-  const readShrineCb = <K extends keyof ShrineOfferModalCallbacks>(
+  const callShrineCb = <K extends keyof ShrineOfferModalCallbacks>(
     key: K,
-  ): ShrineOfferModalCallbacks[K] | undefined => {
+    ...args: Parameters<NonNullable<ShrineOfferModalCallbacks[K]>>
+  ): void => {
+    let fn: unknown;
     try {
-      const fn = callbacks?.[key];
-      return typeof fn === 'function' ? fn : undefined;
+      fn = callbacks?.[key];
     } catch {
-      return undefined;
+      return;
+    }
+    if (typeof fn === 'function') {
+      Reflect.apply(fn, callbacks, args);
     }
   };
 
@@ -905,7 +909,7 @@ export function mountShrineOfferModal(
       return;
     }
     skipBtn.blur?.();
-    readShrineCb('onSkip')?.();
+    callShrineCb('onSkip');
   };
 
   function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -1278,7 +1282,7 @@ export function mountShrineOfferModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        readShrineCb('onUiSound')?.('focus');
+        callShrineCb('onUiSound', 'focus');
       }
       return;
     }
@@ -1298,7 +1302,7 @@ export function mountShrineOfferModal(
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
-          readShrineCb('onPick')?.(mappedOptionIndex);
+          callShrineCb('onPick', mappedOptionIndex);
         }
         return;
       }
@@ -1317,7 +1321,7 @@ export function mountShrineOfferModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        readShrineCb('onSkip')?.();
+        callShrineCb('onSkip');
       }
     }
   };
@@ -2028,7 +2032,7 @@ function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
             return;
           }
           card.blur?.();
-          readShrineCb('onPick')?.(optionIndex);
+          callShrineCb('onPick', optionIndex);
         };
         card.addEventListener('click', handlePick);
         nextListenerCleanups.push(() => {

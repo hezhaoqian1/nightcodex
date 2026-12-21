@@ -9503,10 +9503,10 @@ export function resolveExploreEmptyInteractWhisper(
 export const BATTLE_OUTRO_CONFIRM_GUARD_SEC = 0.22;
 export const BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC = 0.14;
 
-export type ExploreOutroConfirmAction = 'wait' | 'interact';
+export type ExploreOutroConfirmAction = 'dismiss' | 'interact';
 
 /**
- * Maps a confirm key (`Space` -> `'wait'`, `Enter`/`NumpadEnter` -> `'interact'`), with empty-code
+ * Maps a confirm key (`Space` -> `'dismiss'`, `Enter`/`NumpadEnter` -> `'interact'`), with empty-code
  * fallback to `event.key`, failing closed on all battle-only and hostile inputs.
  */
 export function resolveExploreConfirmOutroAction(
@@ -9515,7 +9515,7 @@ export function resolveExploreConfirmOutroAction(
 ): ExploreOutroConfirmAction | null {
   if (typeof code === 'string' && code.length > 0) {
     if (code === 'Space') {
-      return 'wait';
+      return 'dismiss';
     }
     if (code === 'Enter' || code === 'NumpadEnter') {
       return 'interact';
@@ -9524,13 +9524,387 @@ export function resolveExploreConfirmOutroAction(
   }
   if (typeof key === 'string' && key.length > 0) {
     if (key === ' ') {
-      return 'wait';
+      return 'dismiss';
     }
     if (key === 'Enter') {
       return 'interact';
     }
   }
   return null;
+}
+
+const MAX_INTERACT_FLOOR_THEME_NODES = 64;
+const MAX_INTERACT_PARTY_SCAN = 64;
+
+function readSafeArrayLenOnce(
+  raw: unknown,
+  cap: number,
+  rejectOverCap = false,
+): { readonly arr: readonly unknown[]; readonly scanLen: number; readonly exactLen: number } | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  try {
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const len = raw.length;
+    if (typeof len !== 'number' || !Number.isInteger(len) || len <= 0) {
+      return null;
+    }
+    if (rejectOverCap && len > cap) {
+      return null;
+    }
+    return { arr: raw, scanLen: len > cap ? cap : len, exactLen: len };
+  } catch {
+    return null;
+  }
+}
+
+function hasLivingExplorePartyMember(rawParty: unknown): boolean {
+  if (!isSafeNonArrayObject(rawParty)) {
+    return false;
+  }
+  const membersSnap = readSafeArrayLenOnce(
+    readSafeSceneProp(rawParty, 'members'),
+    MAX_INTERACT_PARTY_SCAN,
+    false,
+  );
+  if (membersSnap === null) {
+    return false;
+  }
+  for (let i = 0; i < membersSnap.scanLen; i += 1) {
+    const member = readOwnArrayElementSafe(membersSnap.arr, i);
+    if (!isSafeNonArrayObject(member)) {
+      continue;
+    }
+    const hp = readSafeSceneProp(member, 'hp');
+    if (typeof hp === 'number' && Number.isFinite(hp) && hp > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPendingModeIdSetOrFailed(state: object, pendingKey: string): boolean {
+  const rawPending = readSafeSceneProp(state, pendingKey);
+  if (rawPending === SCENE_PROP_READ_FAILED) {
+    return true;
+  }
+  return typeof rawPending === 'string' && rawPending.trim().length > 0;
+}
+
+function hasMatchingInteractPoiAtPos(
+  rawList: unknown,
+  px: number,
+  py: number,
+  flagKey: string,
+): boolean {
+  const snap = readSafeArrayLenOnce(rawList, MAX_EMPTY_INTERACT_NODES_SCAN, false);
+  if (snap === null) {
+    return false;
+  }
+  for (let i = 0; i < snap.scanLen; i += 1) {
+    const item = readOwnArrayElementSafe(snap.arr, i);
+    if (!isSafeNonArrayObject(item) || readSafeSceneProp(item, flagKey) !== false) {
+      continue;
+    }
+    const pos = readSafePointCoords(readSafeSceneProp(item, 'pos'));
+    if (pos !== null && pos.x === px && pos.y === py) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasMatchingFloorThemeNodeAtPos(
+  rawList: unknown,
+  px: number,
+  py: number,
+  wantState: 'dim' | 'unlit',
+): boolean {
+  const snap = readSafeArrayLenOnce(rawList, MAX_INTERACT_FLOOR_THEME_NODES, true);
+  if (snap === null) {
+    return false;
+  }
+  for (let i = 0; i < snap.scanLen; i += 1) {
+    const item = readOwnArrayElementSafe(snap.arr, i);
+    if (!isSafeNonArrayObject(item)) {
+      continue;
+    }
+    const id = readSafeSceneProp(item, 'id');
+    if (typeof id !== 'string' || id.length === 0) {
+      continue;
+    }
+    if (readSafeSceneProp(item, 'state') !== wantState) {
+      continue;
+    }
+    const rawPos = readSafeSceneProp(item, 'pos');
+    if (!isSafeNonArrayObject(rawPos)) {
+      continue;
+    }
+    const x = readSafeSceneProp(rawPos, 'x');
+    const y = readSafeSceneProp(rawPos, 'y');
+    if (
+      typeof x === 'number' &&
+      Number.isSafeInteger(x) &&
+      typeof y === 'number' &&
+      Number.isSafeInteger(y) &&
+      x === px &&
+      y === py
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Fail-closed check determining whether `{ type: 'interact' }` at the player's current
+ * explore position would activate a real, usable landmark (unlocked stairs, unclaimed shrine,
+ * unused sanctuary/altar, unopened vault, unresolved elite trial, claimable secret room,
+ * adjacent unrevealed cracked secret wall, dim 1F courtyard hearth, or unlit 2F stele brazier).
+ * Snapshots every mode flag, pending offer, array `.length`, and element strictly once (zero
+ * TOCTOU) and fails closed on dead party, malformed/revoked `stairsPos`, or hostile inputs.
+ */
+export function hasUsableExploreInteractTargetAtPlayer(
+  state: RunState | null | undefined,
+): boolean {
+  if (!isSafeNonArrayObject(state)) {
+    return false;
+  }
+  if (readSafeSceneProp(state, 'phase') !== 'explore') {
+    return false;
+  }
+  const battle = readSafeSceneProp(state, 'battle');
+  if (battle !== null && battle !== undefined) {
+    return false;
+  }
+  if (!hasLivingExplorePartyMember(readSafeSceneProp(state, 'party'))) {
+    return false;
+  }
+  const pendingShrine = readSafeSceneProp(state, 'pendingShrineOffer');
+  if (pendingShrine === SCENE_PROP_READ_FAILED || pendingShrine != null) {
+    return false;
+  }
+  const rewardMode = readSafeSceneProp(state, 'battleRewardMode');
+  if (rewardMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (rewardMode === true) {
+    const pendingReward = readSafeSceneProp(state, 'pendingBattleReward');
+    if (pendingReward === SCENE_PROP_READ_FAILED || pendingReward != null) {
+      return false;
+    }
+  }
+  const sanctuaryMode = readSafeSceneProp(state, 'sanctuaryMode');
+  if (sanctuaryMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (sanctuaryMode === true && isPendingModeIdSetOrFailed(state, 'pendingSanctuaryId')) {
+    return false;
+  }
+  const vaultMode = readSafeSceneProp(state, 'vaultMode');
+  if (vaultMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (vaultMode === true && isPendingModeIdSetOrFailed(state, 'pendingVaultId')) {
+    return false;
+  }
+  const altarMode = readSafeSceneProp(state, 'altarMode');
+  if (altarMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (altarMode === true && isPendingModeIdSetOrFailed(state, 'pendingAltarId')) {
+    return false;
+  }
+  const eliteTrialMode = readSafeSceneProp(state, 'eliteTrialMode');
+  if (eliteTrialMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (eliteTrialMode === true && isPendingModeIdSetOrFailed(state, 'pendingEliteTrialId')) {
+    return false;
+  }
+
+  const dungeon = readSafeSceneProp(state, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return false;
+  }
+  const playerPos = readSafePointCoords(readSafeSceneProp(dungeon, 'playerPos'));
+  if (playerPos === null) {
+    return false;
+  }
+  const px = playerPos.x;
+  const py = playerPos.y;
+  const rawStairsPos = readSafeSceneProp(dungeon, 'stairsPos');
+  if (rawStairsPos === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (rawStairsPos != null) {
+    const stairsPos = readSafePointCoords(rawStairsPos);
+    if (stairsPos === null) {
+      return false;
+    }
+    if (stairsPos.x === px && stairsPos.y === py) {
+      return readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
+    }
+  }
+  if (hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'shrines'), px, py, 'claimed')) {
+    return true;
+  }
+  if (
+    sanctuaryMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'sanctuaries'), px, py, 'used')
+  ) {
+    return true;
+  }
+  if (
+    vaultMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'vaults'), px, py, 'opened')
+  ) {
+    return true;
+  }
+  if (
+    altarMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'altars'), px, py, 'used')
+  ) {
+    return true;
+  }
+  if (
+    eliteTrialMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'eliteTrials'), px, py, 'resolved')
+  ) {
+    return true;
+  }
+  const secretRoomMode = readSafeSceneProp(state, 'secretRoomMode');
+  if (secretRoomMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (secretRoomMode === true) {
+    const srSnap = readSafeArrayLenOnce(
+      readSafeSceneProp(dungeon, 'secretRooms'),
+      MAX_EMPTY_INTERACT_NODES_SCAN,
+      false,
+    );
+    if (srSnap !== null) {
+      let gridLoaded = false;
+      let gridWidth = 0;
+      let gridHeight = 0;
+      let gridTiles: readonly unknown[] | null = null;
+      for (let i = 0; i < srSnap.scanLen; i += 1) {
+        const item = readOwnArrayElementSafe(srSnap.arr, i);
+        if (!isSafeNonArrayObject(item)) {
+          continue;
+        }
+        const id = readSafeSceneProp(item, 'id');
+        if (typeof id !== 'string' || id.trim().length === 0) {
+          continue;
+        }
+        const kind = readSafeSceneProp(item, 'kind');
+        if (kind !== 'relic_cache' && kind !== 'shrine_alcove' && kind !== 'lore_vault') {
+          continue;
+        }
+        const revealed = readSafeSceneProp(item, 'revealed');
+        if (typeof revealed !== 'boolean') {
+          continue;
+        }
+        if (readSafeSceneProp(item, 'claimed') !== false) {
+          continue;
+        }
+        const pos = readSafePointCoords(readSafeSceneProp(item, 'pos'));
+        const cw = readSafePointCoords(readSafeSceneProp(item, 'crackedWallPos'));
+        if (pos === null || cw === null) {
+          continue;
+        }
+        if (revealed) {
+          if (pos.x === px && pos.y === py) {
+            return true;
+          }
+          continue;
+        }
+        if (Math.abs(cw.x - px) + Math.abs(cw.y - py) !== 1) {
+          continue;
+        }
+        if (!gridLoaded) {
+          gridLoaded = true;
+          const rawW = readSafeSceneProp(dungeon, 'width');
+          const rawH = readSafeSceneProp(dungeon, 'height');
+          const width =
+            typeof rawW === 'number' &&
+            Number.isInteger(rawW) &&
+            rawW >= 3 &&
+            rawW <= MAX_EMPTY_INTERACT_GRID_DIM
+              ? rawW
+              : 0;
+          const height =
+            typeof rawH === 'number' &&
+            Number.isInteger(rawH) &&
+            rawH >= 3 &&
+            rawH <= MAX_EMPTY_INTERACT_GRID_DIM
+              ? rawH
+              : 0;
+          if (width > 0 && height > 0) {
+            const expectedCells = width * height;
+            const tilesSnap = readSafeArrayLenOnce(
+              readSafeSceneProp(dungeon, 'tiles'),
+              MAX_EMPTY_INTERACT_GRID_CELLS,
+              true,
+            );
+            if (tilesSnap !== null && tilesSnap.exactLen === expectedCells) {
+              gridWidth = width;
+              gridHeight = height;
+              gridTiles = tilesSnap.arr;
+            }
+          }
+        }
+        if (
+          gridTiles !== null &&
+          cw.x >= 1 &&
+          cw.x <= gridWidth - 2 &&
+          cw.y >= 1 &&
+          cw.y <= gridHeight - 2
+        ) {
+          const tileIdx = cw.y * gridWidth + cw.x;
+          if (readOwnArrayElementSafe(gridTiles, tileIdx) === 'wall') {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  const floorThemeMode = readSafeSceneProp(state, 'floorThemeMode');
+  if (floorThemeMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (floorThemeMode === true) {
+    const floorTheme = readSafeSceneProp(state, 'floorTheme');
+    if (isSafeNonArrayObject(floorTheme)) {
+      const ruleId = readSafeSceneProp(floorTheme, 'ruleId');
+      if (
+        ruleId === 'standard_lantern' &&
+        hasMatchingFloorThemeNodeAtPos(
+          readSafeSceneProp(floorTheme, 'courtyardHearths'),
+          px,
+          py,
+          'dim',
+        )
+      ) {
+        return true;
+      }
+      if (
+        ruleId === 'stele_mist' &&
+        hasMatchingFloorThemeNodeAtPos(
+          readSafeSceneProp(floorTheme, 'steleBraziers'),
+          px,
+          py,
+          'unlit',
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -9554,12 +9928,15 @@ export interface ExploreOutroConfirmGuardContext {
   readonly reducedMotion: boolean;
   readonly code: unknown;
   readonly key?: unknown;
+  readonly hasUsableInteractTarget?: boolean;
 }
 
 /**
  * Fail-closed guard determining whether a fresh non-repeat confirm press (`Space`/`Enter`/`NumpadEnter`)
- * has cleared the brief killing-blow impact beat and may cleanly fast-finish an active battle outro
- * and execute its explore action (`'wait'` or `'interact'`).
+ * has cleared the brief killing-blow impact beat and may cleanly fast-finish an active battle outro:
+ * - `Space` always resolves to `'dismiss'` (in-place dismiss, 0 ticks, preserves victory/pact whisper),
+ * - `Enter`/`NumpadEnter` resolves to `'interact'` only when `hasUsableInteractTarget === true`,
+ *   otherwise `'dismiss'` (in-place dismiss, avoiding empty/spent-tile whisper overwrites).
  */
 export function canFastFinishBattleOutroForExploreConfirm(
   ctx: ExploreOutroConfirmGuardContext,
@@ -9575,6 +9952,7 @@ export function canFastFinishBattleOutroForExploreConfirm(
   const hasActiveBattleOutro = readSafeSceneProp(ctx, 'hasActiveBattleOutro');
   const outroElapsedSec = readSafeSceneProp(ctx, 'outroElapsedSec');
   const reducedMotion = readSafeSceneProp(ctx, 'reducedMotion');
+  const hasUsableInteractTarget = readSafeSceneProp(ctx, 'hasUsableInteractTarget');
   if (
     isPreview !== false ||
     phase !== 'explore' ||
@@ -9585,7 +9963,8 @@ export function canFastFinishBattleOutroForExploreConfirm(
     typeof reducedMotion !== 'boolean' ||
     typeof outroElapsedSec !== 'number' ||
     !Number.isFinite(outroElapsedSec) ||
-    outroElapsedSec < 0
+    outroElapsedSec < 0 ||
+    (hasUsableInteractTarget !== undefined && typeof hasUsableInteractTarget !== 'boolean')
   ) {
     return null;
   }
@@ -9600,7 +9979,13 @@ export function canFastFinishBattleOutroForExploreConfirm(
   if (code === SCENE_PROP_READ_FAILED || key === SCENE_PROP_READ_FAILED) {
     return null;
   }
-  return resolveExploreConfirmOutroAction(code, key);
+  const confirmAction = resolveExploreConfirmOutroAction(code, key);
+  if (confirmAction === null) {
+    return null;
+  }
+  return confirmAction === 'interact' && hasUsableInteractTarget === true
+    ? 'interact'
+    : 'dismiss';
 }
 
 export interface ExploreOutroPointerDismissGuardContext {
@@ -9707,7 +10092,8 @@ export function advanceBattleOutroElapsedSec(prevElapsedSec: unknown, dtSec: num
 /**
  * Resolves the post-battle outro key decision in one single-pass helper call (strictly reading
  * every `ctx` property at most once — zero TOCTOU double-reads):
- * - `'wait'` / `'interact'` when a fresh confirm key clears the impact guard beat,
+ * - `'dismiss'` when `Space`, or `Enter`/`NumpadEnter` without a usable landmark, clears the impact guard beat,
+ * - `'interact'` when `Enter`/`NumpadEnter` with `hasUsableInteractTarget === true` clears the impact guard beat,
  * - `'block'` when the key is a battle-overlapping key or early confirm key that must be swallowed,
  * - `null` when the key is allowed to fall through (e.g. WASD/Arrows/`KeyE`/`Escape`) or on
  *   preview / inactive-outro / hostile-input fail-closed conditions.
@@ -9730,9 +10116,14 @@ export function resolveBattleOutroKeyDecision(
   const isAnyModalOrPendingChoiceOpen = readSafeSceneProp(ctx, 'isAnyModalOrPendingChoiceOpen');
   const outroElapsedSec = readSafeSceneProp(ctx, 'outroElapsedSec');
   const reducedMotion = readSafeSceneProp(ctx, 'reducedMotion');
+  const hasUsableInteractTarget = readSafeSceneProp(ctx, 'hasUsableInteractTarget');
   const code = readSafeSceneProp(ctx, 'code');
   const key = readSafeSceneProp(ctx, 'key');
-  if (code === SCENE_PROP_READ_FAILED || key === SCENE_PROP_READ_FAILED) {
+  if (
+    code === SCENE_PROP_READ_FAILED ||
+    key === SCENE_PROP_READ_FAILED ||
+    hasUsableInteractTarget === SCENE_PROP_READ_FAILED
+  ) {
     return null;
   }
   const confirmAction = resolveExploreConfirmOutroAction(code, key);
@@ -9745,13 +10136,16 @@ export function resolveBattleOutroKeyDecision(
     typeof reducedMotion === 'boolean' &&
     typeof outroElapsedSec === 'number' &&
     Number.isFinite(outroElapsedSec) &&
-    outroElapsedSec >= 0
+    outroElapsedSec >= 0 &&
+    (hasUsableInteractTarget === undefined || typeof hasUsableInteractTarget === 'boolean')
   ) {
     const guardSec = reducedMotion
       ? BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC
       : BATTLE_OUTRO_CONFIRM_GUARD_SEC;
     if (outroElapsedSec + 1e-6 >= guardSec) {
-      return confirmAction;
+      return confirmAction === 'interact' && hasUsableInteractTarget === true
+        ? 'interact'
+        : 'dismiss';
     }
   }
   if (confirmAction !== null) {
@@ -9836,6 +10230,7 @@ export function resolveBattleOutroKeyPress(
   code: unknown,
   key: unknown,
   isBlockedOutroKey: (c: string) => boolean,
+  hasUsableInteractTarget?: boolean,
 ): ExploreOutroConfirmAction | 'block' | null {
   return resolveBattleOutroKeyDecision(
     {
@@ -9849,6 +10244,7 @@ export function resolveBattleOutroKeyPress(
       reducedMotion,
       code,
       key,
+      ...(hasUsableInteractTarget !== undefined ? { hasUsableInteractTarget } : {}),
     },
     isBlockedOutroKey,
   );
