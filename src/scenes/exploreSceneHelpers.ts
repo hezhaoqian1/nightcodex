@@ -9470,6 +9470,37 @@ export function resolveExploreEmptyInteractWhisper(
     if (stairsPos === null || (stairsPos.x === playerPos.x && stairsPos.y === playerPos.y)) {
       return null;
     }
+  } else {
+    const rawW = readSafeSceneProp(dungeon, 'width');
+    const rawH = readSafeSceneProp(dungeon, 'height');
+    const rawTiles = readSafeSceneProp(dungeon, 'tiles');
+    if (
+      typeof rawW === 'number' &&
+      typeof rawH === 'number' &&
+      Number.isInteger(rawW) &&
+      Number.isInteger(rawH) &&
+      rawW > 0 &&
+      rawH > 0 &&
+      rawW <= 128 &&
+      rawH <= 128 &&
+      playerPos.x >= 0 &&
+      playerPos.x < rawW &&
+      playerPos.y >= 0 &&
+      playerPos.y < rawH &&
+      Array.isArray(rawTiles)
+    ) {
+      const idx = playerPos.y * rawW + playerPos.x;
+      try {
+        if (
+          Object.prototype.hasOwnProperty.call(rawTiles, idx) &&
+          rawTiles[idx] === 'stairs_down'
+        ) {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
   }
   const stairsUnlocked = readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
   const stairsRevealed = stairsUnlocked && isExploreStairsDiscovered(dungeon, stairsPos);
