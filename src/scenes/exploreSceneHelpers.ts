@@ -9499,10 +9499,10 @@ export function resolveExploreEmptyInteractWhisper(
 export const BATTLE_OUTRO_CONFIRM_GUARD_SEC = 0.22;
 export const BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC = 0.14;
 
-export type ExploreOutroConfirmAction = 'wait' | 'interact';
+export type ExploreOutroConfirmAction = 'dismiss' | 'interact';
 
 /**
- * Maps a confirm key (`Space` -> `'wait'`, `Enter`/`NumpadEnter` -> `'interact'`), with empty-code
+ * Maps a confirm key (`Space` -> `'dismiss'`, `Enter`/`NumpadEnter` -> `'interact'`), with empty-code
  * fallback to `event.key`, failing closed on all battle-only and hostile inputs.
  */
 export function resolveExploreConfirmOutroAction(
@@ -9511,7 +9511,7 @@ export function resolveExploreConfirmOutroAction(
 ): ExploreOutroConfirmAction | null {
   if (typeof code === 'string' && code.length > 0) {
     if (code === 'Space') {
-      return 'wait';
+      return 'dismiss';
     }
     if (code === 'Enter' || code === 'NumpadEnter') {
       return 'interact';
@@ -9520,13 +9520,219 @@ export function resolveExploreConfirmOutroAction(
   }
   if (typeof key === 'string' && key.length > 0) {
     if (key === ' ') {
-      return 'wait';
+      return 'dismiss';
     }
     if (key === 'Enter') {
       return 'interact';
     }
   }
   return null;
+}
+
+/**
+ * Fail-closed check determining whether `{ type: 'interact' }` at the player's current
+ * explore position would activate a real, usable landmark (unlocked stairs, unclaimed shrine,
+ * unused sanctuary/altar, unopened vault, unresolved elite trial, claimable secret room,
+ * adjacent unrevealed cracked secret wall, dim 1F courtyard hearth, or unlit 2F stele brazier).
+ * Returns `false` for empty ground, spent landmarks, locked stairs, pending offers, non-explore
+ * phases, or malformed/revoked-Proxy states (bounded scans, zero throws).
+ */
+export function hasUsableExploreInteractTargetAtPlayer(
+  state: RunState | null | undefined,
+): boolean {
+  if (!isSafeNonArrayObject(state)) {
+    return false;
+  }
+  if (readSafeSceneProp(state, 'phase') !== 'explore') {
+    return false;
+  }
+  const battle = readSafeSceneProp(state, 'battle');
+  if (battle !== null && battle !== undefined) {
+    return false;
+  }
+  if (hasAnyPendingExploreOfferForInteract(state as unknown as RunState)) {
+    return false;
+  }
+  const dungeon = readSafeSceneProp(state, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return false;
+  }
+  const playerPos = readSafePointCoords(readSafeSceneProp(dungeon, 'playerPos'));
+  if (playerPos === null) {
+    return false;
+  }
+  const px = playerPos.x;
+  const py = playerPos.y;
+  const rawStairsPos = readSafeSceneProp(dungeon, 'stairsPos');
+  if (rawStairsPos === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  const stairsPos = readSafePointCoords(rawStairsPos);
+  if (stairsPos !== null && stairsPos.x === px && stairsPos.y === py) {
+    return readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
+  }
+  if (
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'shrines'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'claimed') === false,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'sanctuaryMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'sanctuaries'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'used') === false,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'vaultMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'vaults'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'opened') === false,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'altarMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'altars'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'used') === false,
+    )
+  ) {
+    return true;
+  }
+  if (
+    readSafeSceneProp(state, 'eliteTrialMode') === true &&
+    hasMatchingPoiAtPos(
+      readSafeSceneProp(dungeon, 'eliteTrials'),
+      px,
+      py,
+      (n) => readSafeSceneProp(n, 'resolved') === false,
+    )
+  ) {
+    return true;
+  }
+  if (readSafeSceneProp(state, 'secretRoomMode') === true) {
+    const rawSecretRooms = readSafeSceneProp(dungeon, 'secretRooms');
+    if (
+      hasMatchingPoiAtPos(
+        rawSecretRooms,
+        px,
+        py,
+        (n) =>
+          readSafeSceneProp(n, 'revealed') === true &&
+          readSafeSceneProp(n, 'claimed') === false,
+      )
+    ) {
+      return true;
+    }
+    const secretRooms = readSafeBoundedArray(rawSecretRooms);
+    if (secretRooms !== null) {
+      const rawW = readSafeSceneProp(dungeon, 'width');
+      const rawH = readSafeSceneProp(dungeon, 'height');
+      const width =
+        typeof rawW === 'number' &&
+        Number.isInteger(rawW) &&
+        rawW >= 3 &&
+        rawW <= MAX_EMPTY_INTERACT_GRID_DIM
+          ? rawW
+          : 0;
+      const height =
+        typeof rawH === 'number' &&
+        Number.isInteger(rawH) &&
+        rawH >= 3 &&
+        rawH <= MAX_EMPTY_INTERACT_GRID_DIM
+          ? rawH
+          : 0;
+      const tiles =
+        width > 0 && height > 0
+          ? readSafeArrayWithLimit(
+              readSafeSceneProp(dungeon, 'tiles'),
+              MAX_EMPTY_INTERACT_GRID_CELLS,
+            )
+          : null;
+      if (tiles !== null) {
+        const scanCount = getSafeBoundedScanCount(secretRooms, MAX_EMPTY_INTERACT_NODES_SCAN);
+        for (let i = 0; i < scanCount; i += 1) {
+          const item = readOwnArrayElementSafe(secretRooms, i);
+          if (
+            !isSafeNonArrayObject(item) ||
+            readSafeSceneProp(item, 'revealed') !== false ||
+            readSafeSceneProp(item, 'claimed') !== false ||
+            readSafePointCoords(readSafeSceneProp(item, 'pos')) === null
+          ) {
+            continue;
+          }
+          const cw = readSafePointCoords(readSafeSceneProp(item, 'crackedWallPos'));
+          if (
+            cw === null ||
+            cw.x < 1 ||
+            cw.x > width - 2 ||
+            cw.y < 1 ||
+            cw.y > height - 2 ||
+            Math.abs(cw.x - px) + Math.abs(cw.y - py) !== 1
+          ) {
+            continue;
+          }
+          const tileIdx = cw.y * width + cw.x;
+          if (tileIdx >= 0 && tileIdx < tiles.limit) {
+            try {
+              if (
+                Object.prototype.hasOwnProperty.call(tiles.arr, tileIdx) &&
+                tiles.arr[tileIdx] === 'wall'
+              ) {
+                return true;
+              }
+            } catch {
+              continue;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (readSafeSceneProp(state, 'floorThemeMode') === true) {
+    const floorTheme = readSafeSceneProp(state, 'floorTheme');
+    if (isSafeNonArrayObject(floorTheme)) {
+      const ruleId = readSafeSceneProp(floorTheme, 'ruleId');
+      if (
+        ruleId === 'standard_lantern' &&
+        hasMatchingPoiAtPos(
+          readSafeSceneProp(floorTheme, 'courtyardHearths'),
+          px,
+          py,
+          (n) => readSafeSceneProp(n, 'state') === 'dim',
+        )
+      ) {
+        return true;
+      }
+      if (
+        ruleId === 'stele_mist' &&
+        hasMatchingPoiAtPos(
+          readSafeSceneProp(floorTheme, 'steleBraziers'),
+          px,
+          py,
+          (n) => readSafeSceneProp(n, 'state') === 'unlit',
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -9550,12 +9756,15 @@ export interface ExploreOutroConfirmGuardContext {
   readonly reducedMotion: boolean;
   readonly code: unknown;
   readonly key?: unknown;
+  readonly hasUsableInteractTarget?: boolean;
 }
 
 /**
  * Fail-closed guard determining whether a fresh non-repeat confirm press (`Space`/`Enter`/`NumpadEnter`)
- * has cleared the brief killing-blow impact beat and may cleanly fast-finish an active battle outro
- * and execute its explore action (`'wait'` or `'interact'`).
+ * has cleared the brief killing-blow impact beat and may cleanly fast-finish an active battle outro:
+ * - `Space` always resolves to `'dismiss'` (in-place dismiss, 0 ticks, preserves victory/pact whisper),
+ * - `Enter`/`NumpadEnter` resolves to `'interact'` only when `hasUsableInteractTarget === true`,
+ *   otherwise `'dismiss'` (in-place dismiss, avoiding empty/spent-tile whisper overwrites).
  */
 export function canFastFinishBattleOutroForExploreConfirm(
   ctx: ExploreOutroConfirmGuardContext,
@@ -9571,6 +9780,7 @@ export function canFastFinishBattleOutroForExploreConfirm(
   const hasActiveBattleOutro = readSafeSceneProp(ctx, 'hasActiveBattleOutro');
   const outroElapsedSec = readSafeSceneProp(ctx, 'outroElapsedSec');
   const reducedMotion = readSafeSceneProp(ctx, 'reducedMotion');
+  const hasUsableInteractTarget = readSafeSceneProp(ctx, 'hasUsableInteractTarget');
   if (
     isPreview !== false ||
     phase !== 'explore' ||
@@ -9581,7 +9791,8 @@ export function canFastFinishBattleOutroForExploreConfirm(
     typeof reducedMotion !== 'boolean' ||
     typeof outroElapsedSec !== 'number' ||
     !Number.isFinite(outroElapsedSec) ||
-    outroElapsedSec < 0
+    outroElapsedSec < 0 ||
+    (hasUsableInteractTarget !== undefined && typeof hasUsableInteractTarget !== 'boolean')
   ) {
     return null;
   }
@@ -9596,7 +9807,13 @@ export function canFastFinishBattleOutroForExploreConfirm(
   if (code === SCENE_PROP_READ_FAILED || key === SCENE_PROP_READ_FAILED) {
     return null;
   }
-  return resolveExploreConfirmOutroAction(code, key);
+  const confirmAction = resolveExploreConfirmOutroAction(code, key);
+  if (confirmAction === null) {
+    return null;
+  }
+  return confirmAction === 'interact' && hasUsableInteractTarget === true
+    ? 'interact'
+    : 'dismiss';
 }
 
 export interface ExploreOutroPointerDismissGuardContext {
@@ -9703,7 +9920,8 @@ export function advanceBattleOutroElapsedSec(prevElapsedSec: unknown, dtSec: num
 /**
  * Resolves the post-battle outro key decision in one single-pass helper call (strictly reading
  * every `ctx` property at most once — zero TOCTOU double-reads):
- * - `'wait'` / `'interact'` when a fresh confirm key clears the impact guard beat,
+ * - `'dismiss'` when `Space`, or `Enter`/`NumpadEnter` without a usable landmark, clears the impact guard beat,
+ * - `'interact'` when `Enter`/`NumpadEnter` with `hasUsableInteractTarget === true` clears the impact guard beat,
  * - `'block'` when the key is a battle-overlapping key or early confirm key that must be swallowed,
  * - `null` when the key is allowed to fall through (e.g. WASD/Arrows/`KeyE`/`Escape`) or on
  *   preview / inactive-outro / hostile-input fail-closed conditions.
@@ -9726,9 +9944,14 @@ export function resolveBattleOutroKeyDecision(
   const isAnyModalOrPendingChoiceOpen = readSafeSceneProp(ctx, 'isAnyModalOrPendingChoiceOpen');
   const outroElapsedSec = readSafeSceneProp(ctx, 'outroElapsedSec');
   const reducedMotion = readSafeSceneProp(ctx, 'reducedMotion');
+  const hasUsableInteractTarget = readSafeSceneProp(ctx, 'hasUsableInteractTarget');
   const code = readSafeSceneProp(ctx, 'code');
   const key = readSafeSceneProp(ctx, 'key');
-  if (code === SCENE_PROP_READ_FAILED || key === SCENE_PROP_READ_FAILED) {
+  if (
+    code === SCENE_PROP_READ_FAILED ||
+    key === SCENE_PROP_READ_FAILED ||
+    hasUsableInteractTarget === SCENE_PROP_READ_FAILED
+  ) {
     return null;
   }
   const confirmAction = resolveExploreConfirmOutroAction(code, key);
@@ -9741,13 +9964,16 @@ export function resolveBattleOutroKeyDecision(
     typeof reducedMotion === 'boolean' &&
     typeof outroElapsedSec === 'number' &&
     Number.isFinite(outroElapsedSec) &&
-    outroElapsedSec >= 0
+    outroElapsedSec >= 0 &&
+    (hasUsableInteractTarget === undefined || typeof hasUsableInteractTarget === 'boolean')
   ) {
     const guardSec = reducedMotion
       ? BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC
       : BATTLE_OUTRO_CONFIRM_GUARD_SEC;
     if (outroElapsedSec + 1e-6 >= guardSec) {
-      return confirmAction;
+      return confirmAction === 'interact' && hasUsableInteractTarget === true
+        ? 'interact'
+        : 'dismiss';
     }
   }
   if (confirmAction !== null) {
@@ -9832,6 +10058,7 @@ export function resolveBattleOutroKeyPress(
   code: unknown,
   key: unknown,
   isBlockedOutroKey: (c: string) => boolean,
+  hasUsableInteractTarget?: boolean,
 ): ExploreOutroConfirmAction | 'block' | null {
   return resolveBattleOutroKeyDecision(
     {
@@ -9845,6 +10072,7 @@ export function resolveBattleOutroKeyPress(
       reducedMotion,
       code,
       key,
+      ...(hasUsableInteractTarget !== undefined ? { hasUsableInteractTarget } : {}),
     },
     isBlockedOutroKey,
   );

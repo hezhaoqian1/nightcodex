@@ -45,6 +45,7 @@ import {
   canFastFinishBattleOutroForPointerClick,
   computeBaseBattleOutroDurationSec,
   computeCalmBattleOutroClampSec,
+  hasUsableExploreInteractTargetAtPlayer,
   resolveBattleOutroKeyDecision,
   resolveBattleOutroKeyPress,
   resolveExploreConfirmOutroAction,
@@ -506,12 +507,12 @@ describe('[R166-Play-OutroFeel] Pure battle-outro snappiness helpers', () => {
   });
 
   it('resolveExploreConfirmOutroAction & resolveExploreInteractKey handle canonical codes, empty-code fallbacks, and fail closed on battle-only/hostile keys', () => {
-    expect(resolveExploreConfirmOutroAction('Space')).toBe('wait');
+    expect(resolveExploreConfirmOutroAction('Space')).toBe('dismiss');
     expect(resolveExploreConfirmOutroAction('Enter')).toBe('interact');
     expect(resolveExploreConfirmOutroAction('NumpadEnter')).toBe('interact');
-    expect(resolveExploreConfirmOutroAction('', ' ')).toBe('wait');
+    expect(resolveExploreConfirmOutroAction('', ' ')).toBe('dismiss');
     expect(resolveExploreConfirmOutroAction(undefined, 'Enter')).toBe('interact');
-    expect(resolveExploreConfirmOutroAction(null, ' ')).toBe('wait');
+    expect(resolveExploreConfirmOutroAction(null, ' ')).toBe('dismiss');
 
     // Mismatched non-empty code must NOT fall back to key
     expect(resolveExploreConfirmOutroAction('KeyJ', ' ')).toBeNull();
@@ -567,19 +568,44 @@ describe('[R166-Play-OutroFeel] Pure battle-outro snappiness helpers', () => {
       reducedMotion: false,
       code: 'Enter',
       key: 'Enter',
+      hasUsableInteractTarget: true,
     };
 
-    // Unlocks crisply at >= 0.22s full / >= 0.14s reduced
+    // Unlocks crisply at >= 0.22s full / >= 0.14s reduced:
+    // - Enter/NumpadEnter -> 'interact' ONLY when hasUsableInteractTarget === true, else 'dismiss'
+    // - Space -> ALWAYS 'dismiss' (never 'wait' or 'interact')
     expect(canFastFinishBattleOutroForExploreConfirm(baseCtx)).toBe('interact');
     expect(
       canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, code: 'NumpadEnter', key: 'Enter' }),
     ).toBe('interact');
     expect(
+      canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, hasUsableInteractTarget: false }),
+    ).toBe('dismiss');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, hasUsableInteractTarget: undefined }),
+    ).toBe('dismiss');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({
+        ...baseCtx,
+        code: 'NumpadEnter',
+        key: 'Enter',
+        hasUsableInteractTarget: false,
+      }),
+    ).toBe('dismiss');
+    expect(
       canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, code: 'Space', key: ' ' }),
-    ).toBe('wait');
+    ).toBe('dismiss');
     expect(
       canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, code: '', key: ' ' }),
-    ).toBe('wait');
+    ).toBe('dismiss');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({
+        ...baseCtx,
+        code: 'Space',
+        key: ' ',
+        hasUsableInteractTarget: false,
+      }),
+    ).toBe('dismiss');
     expect(
       canFastFinishBattleOutroForExploreConfirm({
         ...baseCtx,
@@ -587,6 +613,14 @@ describe('[R166-Play-OutroFeel] Pure battle-outro snappiness helpers', () => {
         outroElapsedSec: BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC,
       }),
     ).toBe('interact');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({
+        ...baseCtx,
+        reducedMotion: true,
+        outroElapsedSec: BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC,
+        hasUsableInteractTarget: false,
+      }),
+    ).toBe('dismiss');
 
     // Strictly blocked BEFORE impact beat elapses
     for (const earlyFull of [0, 0.05, 0.14, 0.219]) {
@@ -664,6 +698,23 @@ describe('[R166-Play-OutroFeel] Pure battle-outro snappiness helpers', () => {
         ).toBeNull();
       }
     }
+    // Hostile non-boolean hasUsableInteractTarget must fail closed (never coerce truthy to 'interact')
+    for (const badInteractFlag of [1, 'yes', 0, '', null, {}]) {
+      expect(
+        canFastFinishBattleOutroForExploreConfirm({
+          ...baseCtx,
+          hasUsableInteractTarget: badInteractFlag as unknown as boolean,
+        }),
+        `confirm guard must reject hasUsableInteractTarget=${String(badInteractFlag)}`,
+      ).toBeNull();
+    }
+    const throwingInteractCtx = {
+      ...baseCtx,
+      get hasUsableInteractTarget(): boolean {
+        throw new Error('boom interact');
+      },
+    };
+    expect(canFastFinishBattleOutroForExploreConfirm(throwingInteractCtx)).toBeNull();
     expect(canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, phase: 'battle' })).toBeNull();
     expect(canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, phase: 'victory' })).toBeNull();
     expect(canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, phase: 'gameover' })).toBeNull();
@@ -722,6 +773,334 @@ describe('[R166-Play-OutroFeel] Pure battle-outro snappiness helpers', () => {
     rev.revoke();
     expect(canFastFinishBattleOutroForPointerClick(rev.proxy)).toBe(false);
   });
+
+  it('[R169-Play-Core-1] hasUsableExploreInteractTargetAtPlayer distinguishes usable landmarks from empty/spent/locked tiles and fails closed on hostile/revoked inputs', () => {
+    const baseRun = createRun(16901, {
+      starterParty: [{ speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      sanctuaryMode: true,
+      vaultMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      secretRoomMode: true,
+      floorThemeMode: true,
+    });
+    const px = 4;
+    const py = 4;
+    const emptyDungeon = {
+      ...baseRun.dungeon,
+      playerPos: { x: px, y: py },
+      stairsPos: { x: 1, y: 1 },
+      stairsUnlocked: true,
+      shrines: [],
+      sanctuaries: [],
+      vaults: [],
+      altars: [],
+      eliteTrials: [],
+      secretRooms: [],
+    };
+    const emptyState: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      battle: null,
+      dungeon: emptyDungeon,
+      floorTheme: undefined,
+    };
+
+    // Empty ground -> false
+    expect(hasUsableExploreInteractTargetAtPlayer(emptyState)).toBe(false);
+
+    // Unlocked stairs -> true; locked stairs -> false (even if shrine shares tile, sim short-circuits on stairs)
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        dungeon: { ...emptyDungeon, stairsPos: { x: px, y: py }, stairsUnlocked: true },
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        dungeon: {
+          ...emptyDungeon,
+          stairsPos: { x: px, y: py },
+          stairsUnlocked: false,
+          shrines: [{ id: 'sh_1', pos: { x: px, y: py }, claimed: false }],
+        },
+      }),
+    ).toBe(false);
+
+    // Shrine: unclaimed -> true, claimed -> false
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        dungeon: { ...emptyDungeon, shrines: [{ id: 'sh_1', pos: { x: px, y: py }, claimed: false }] },
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        dungeon: { ...emptyDungeon, shrines: [{ id: 'sh_1', pos: { x: px, y: py }, claimed: true }] },
+      }),
+    ).toBe(false);
+
+    // Sanctuary / Vault / Altar / EliteTrial: usable only when mode enabled AND unspent
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        sanctuaryMode: true,
+        dungeon: { ...emptyDungeon, sanctuaries: [{ id: 'sc_1', pos: { x: px, y: py }, used: false }] },
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        sanctuaryMode: false,
+        dungeon: { ...emptyDungeon, sanctuaries: [{ id: 'sc_1', pos: { x: px, y: py }, used: false }] },
+      }),
+    ).toBe(false);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        sanctuaryMode: true,
+        dungeon: { ...emptyDungeon, sanctuaries: [{ id: 'sc_1', pos: { x: px, y: py }, used: true }] },
+      }),
+    ).toBe(false);
+
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        vaultMode: true,
+        dungeon: { ...emptyDungeon, vaults: [{ id: 'v_1', pos: { x: px, y: py }, opened: false, alertRadius: 4 }] },
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        vaultMode: true,
+        dungeon: { ...emptyDungeon, vaults: [{ id: 'v_1', pos: { x: px, y: py }, opened: true, alertRadius: 4 }] },
+      }),
+    ).toBe(false);
+
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        altarMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          altars: [{ id: 'al_1', pos: { x: px, y: py }, kind: 'vitality_pact', used: false, hpCostPct: 20 }],
+        },
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        altarMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          altars: [{ id: 'al_1', pos: { x: px, y: py }, kind: 'vitality_pact', used: true, hpCostPct: 20 }],
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        eliteTrialMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          eliteTrials: [
+            {
+              id: 'et_1',
+              pos: { x: px, y: py },
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              resolved: false,
+            },
+          ],
+        },
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        eliteTrialMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          eliteTrials: [
+            {
+              id: 'et_1',
+              pos: { x: px, y: py },
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              resolved: true,
+            },
+          ],
+        },
+      }),
+    ).toBe(false);
+
+    // Secret room: revealed & unclaimed interior -> true; claimed -> false; adjacent unrevealed wall -> true
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        secretRoomMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          secretRooms: [
+            {
+              id: 'sr_1',
+              crackedWallPos: { x: px + 1, y: py },
+              pos: { x: px, y: py },
+              chamberTiles: [{ x: px, y: py }],
+              kind: 'relic_cache',
+              revealed: true,
+              claimed: false,
+            },
+          ],
+        },
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        secretRoomMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          secretRooms: [
+            {
+              id: 'sr_1',
+              crackedWallPos: { x: px + 1, y: py },
+              pos: { x: px, y: py },
+              chamberTiles: [{ x: px, y: py }],
+              kind: 'relic_cache',
+              revealed: true,
+              claimed: true,
+            },
+          ],
+        },
+      }),
+    ).toBe(false);
+    const wallTiles = [...emptyDungeon.tiles];
+    wallTiles[py * emptyDungeon.width + (px + 1)] = 'wall';
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        secretRoomMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          tiles: wallTiles,
+          secretRooms: [
+            {
+              id: 'sr_2',
+              crackedWallPos: { x: px + 1, y: py },
+              pos: { x: px + 2, y: py },
+              chamberTiles: [{ x: px + 2, y: py }],
+              kind: 'relic_cache',
+              revealed: false,
+              claimed: false,
+            },
+          ],
+        },
+      }),
+    ).toBe(true);
+
+    // Floor theme: 1F dim hearth -> true, kindled -> false; 2F unlit brazier -> true, lit -> false
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 1,
+          courtyardHearths: [{ id: 'h_1', pos: { x: px, y: py }, state: 'dim' }],
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 1,
+          courtyardHearths: [{ id: 'h_1', pos: { x: px, y: py }, state: 'kindled' }],
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: 1,
+          steleBraziers: [{ id: 'b_1', pos: { x: px, y: py }, state: 'unlit' }],
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: 1,
+          steleBraziers: [{ id: 'b_1', pos: { x: px, y: py }, state: 'lit' }],
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+
+    // Pending offer / wrong phase / active battle -> false
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        pendingShrineOffer: { shrineId: 'sh_1', relicIds: [CONTENT_PACK.relics[0]!.id] },
+        dungeon: { ...emptyDungeon, stairsPos: { x: px, y: py }, stairsUnlocked: true },
+      }),
+    ).toBe(false);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        phase: 'battle',
+        dungeon: { ...emptyDungeon, stairsPos: { x: px, y: py }, stairsUnlocked: true },
+      }),
+    ).toBe(false);
+
+    // Hostile / null / revoked Proxy / throwing getter / sparse array -> fail closed (false), zero throws
+    expect(hasUsableExploreInteractTargetAtPlayer(null)).toBe(false);
+    expect(hasUsableExploreInteractTargetAtPlayer(undefined)).toBe(false);
+    expect(hasUsableExploreInteractTargetAtPlayer([] as unknown as RunState)).toBe(false);
+    const revState = Proxy.revocable(emptyState, {});
+    revState.revoke();
+    expect(() => hasUsableExploreInteractTargetAtPlayer(revState.proxy)).not.toThrow();
+    expect(hasUsableExploreInteractTargetAtPlayer(revState.proxy)).toBe(false);
+    const throwingDungeonState = {
+      ...emptyState,
+      get dungeon() {
+        throw new Error('boom dungeon');
+      },
+    } as unknown as RunState;
+    expect(hasUsableExploreInteractTargetAtPlayer(throwingDungeonState)).toBe(false);
+    const throwingStairsState = {
+      ...emptyState,
+      dungeon: {
+        ...emptyDungeon,
+        get stairsPos() {
+          throw new Error('boom stairs');
+        },
+        shrines: [{ id: 'sh_1', pos: { x: px, y: py }, claimed: false }],
+      },
+    } as unknown as RunState;
+    expect(hasUsableExploreInteractTargetAtPlayer(throwingStairsState)).toBe(false);
+    const sparseShrines = new Array(10_000_000);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        dungeon: { ...emptyDungeon, shrines: sparseShrines },
+      }),
+    ).toBe(false);
+  });
 });
 
 // =============================================================================
@@ -729,7 +1108,7 @@ describe('[R166-Play-OutroFeel] Pure battle-outro snappiness helpers', () => {
 // =============================================================================
 
 describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input feel', () => {
-  it('blocks Space/Enter/NumpadEnter during the 220ms (140ms reduced) killing-blow anti-bleed beat, then cleanly fast-finishes & executes wait/interact while keeping battle-only keys & repeats strictly blocked', () => {
+  it('blocks Space/Enter/NumpadEnter during the 220ms (140ms reduced) killing-blow anti-bleed beat, then cleanly dismisses in place (0 ticks, whisper preserved) on Space or empty/spent Enter while allowing Enter on usable landmarks and keeping battle-only keys & repeats strictly blocked', () => {
     installTestEnv('?seed=16602');
     const uiContainer = new FakeEl('div');
     const scene = new ExploreScene({
@@ -738,19 +1117,35 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
 
     try {
       scene.create();
-      const lethal3 = makeLethalBattleState(16602, { partyCount: 3 });
+      const baseLethal3 = makeLethalBattleState(16602, { partyCount: 3 });
+      // Ensure player tile is empty explore ground (not accidentally overlapping a landmark)
+      const lethal3: RunState = {
+        ...baseLethal3,
+        dungeon: {
+          ...baseLethal3.dungeon,
+          shrines: [],
+          sanctuaries: [],
+          vaults: [],
+          altars: [],
+          eliteTrials: [],
+          secretRooms: [],
+          stairsPos: { x: 0, y: 0 },
+        },
+        floorTheme: undefined,
+      };
 
-      // Part A: Full motion — blocked at 0ms & 150ms, unlocked at 250ms (>= 220ms) for Space / Enter / NumpadEnter / empty-code
+      // Part A: Full motion on empty ground — blocked at 0ms & 150ms, unlocked at 250ms (>= 220ms)
+      // Space / Enter / NumpadEnter / empty-code ALL dismiss IN PLACE (0 ticks, 0 dispatch, whisper preserved!)
       const confirmCases: ReadonlyArray<{
         readonly label: string;
         readonly makeEv: () => ReturnType<typeof makeKey>;
-        readonly expectedAction: 'wait' | 'interact';
+        readonly postDismissNormalAction: 'wait' | 'interact';
       }> = [
-        { label: 'Space -> wait', makeEv: () => makeKey('Space', { key: ' ' }), expectedAction: 'wait' },
-        { label: 'empty-code Space -> wait', makeEv: () => makeKey('', { key: ' ' }), expectedAction: 'wait' },
-        { label: 'Enter -> interact', makeEv: () => makeKey('Enter', { key: 'Enter' }), expectedAction: 'interact' },
-        { label: 'NumpadEnter -> interact', makeEv: () => makeKey('NumpadEnter', { key: 'Enter' }), expectedAction: 'interact' },
-        { label: 'empty-code Enter -> interact', makeEv: () => makeKey('', { key: 'Enter' }), expectedAction: 'interact' },
+        { label: 'Space -> dismiss in place', makeEv: () => makeKey('Space', { key: ' ' }), postDismissNormalAction: 'wait' },
+        { label: 'empty-code Space -> dismiss in place', makeEv: () => makeKey('', { key: ' ' }), postDismissNormalAction: 'wait' },
+        { label: 'Enter (empty tile) -> dismiss in place', makeEv: () => makeKey('Enter', { key: 'Enter' }), postDismissNormalAction: 'interact' },
+        { label: 'NumpadEnter (empty tile) -> dismiss in place', makeEv: () => makeKey('NumpadEnter', { key: 'Enter' }), postDismissNormalAction: 'interact' },
+        { label: 'empty-code Enter (empty tile) -> dismiss in place', makeEv: () => makeKey('', { key: 'Enter' }), postDismissNormalAction: 'interact' },
       ];
 
       for (const tc of confirmCases) {
@@ -764,6 +1159,9 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
         expect(scene.battleOutroRemainingSec).toBeCloseTo(0.74, 4);
         expect(scene.battleOutroElapsedSec).toBe(0);
         const tickAtKill = scene.runState!.tick;
+        const hashAtKill = stateHash(scene.runState!);
+        const whisperAtKill = scene.currentVm.latestEventLine ?? '';
+        expect(whisperAtKill.length, `${tc.label} has victory whisper`).toBeGreaterThan(0);
 
         // 1. At 0ms and 150ms (< 220ms): confirm key MUST stay blocked (anti-bleed)
         const early0 = tc.makeEv();
@@ -817,7 +1215,8 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
           expect(scene.runState!.tick).toBe(tickAtKill);
         }
 
-        // Fresh confirm key at 250ms cleanly fast-finishes outro, flushes boss victory ceremony, restores minimap, & executes!
+        // Fresh confirm key at 250ms cleanly dismisses outro IN PLACE:
+        // 0 ticks consumed, 0 dispatch, victory whisper preserved, boss victory ceremony flushed, minimap restored!
         let victoryFlushed = false;
         scene.pendingBossCeremonies.push({
           isVictoryCeremony: true,
@@ -827,17 +1226,14 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
           },
         });
         const minimapPanel = uiContainer.findByClass('nc-minimap-panel');
+        const whisperBar = uiContainer.findByClass('nc-whisper-bar');
         expect(minimapPanel?.hidden).toBe(true);
 
         const dispatchSpy = vi.spyOn(scene, 'dispatch');
         const fresh = tc.makeEv();
         scene.onKeyDown(fresh.event);
         expect(fresh.isDefaultPrevented(), `${tc.label} @250ms preventDefault`).toBe(true);
-        expect(dispatchSpy, `${tc.label} dispatches exact explore action`).toHaveBeenCalledWith(
-          { type: tc.expectedAction },
-          false,
-          0,
-        );
+        expect(dispatchSpy, `${tc.label} does NOT dispatch wait/interact during outro`).not.toHaveBeenCalled();
         dispatchSpy.mockRestore();
         expect(scene.battleOutroRemainingSec, `${tc.label} @250ms clears outro`).toBe(0);
         expect(scene.battleOutroElapsedSec, `${tc.label} @250ms resets elapsed`).toBe(0);
@@ -845,10 +1241,34 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
         expect(victoryFlushed, `${tc.label} @250ms flushes victory ceremony`).toBe(true);
         expect(scene.canInteractWithExploreStage()).toBe(true);
         expect(minimapPanel?.hidden).toBe(false);
-        expect(scene.runState!.tick).toBe(tickAtKill + 1);
+        expect(scene.runState!.tick, `${tc.label} consumes 0 explore ticks`).toBe(tickAtKill);
+        expect(stateHash(scene.runState!), `${tc.label} preserves exact stateHash`).toBe(hashAtKill);
+        expect(scene.currentVm.latestEventLine, `${tc.label} preserves victory whisper`).toBe(whisperAtKill);
+        expect(scene.currentVm.latestEventLine ?? '', `${tc.label} no wait overwrite`).not.toContain('原地敛息等待');
+        expect(scene.currentVm.latestEventLine ?? '', `${tc.label} no empty-interact overwrite`).not.toContain('无可交互地标');
+        if (whisperBar) {
+          expect(whisperBar.textContent, `${tc.label} DOM whisper bar preserved`).toBe(whisperAtKill);
+        }
+
+        // Subsequent press AFTER outro dismissed behaves normally in explore (Space -> wait, Enter -> interact)
+        if (fresh.event.code.length > 0) {
+          const postSpy = vi.spyOn(scene, 'dispatch');
+          const afterEv = tc.makeEv();
+          scene.onKeyDown(afterEv.event);
+          expect(postSpy, `${tc.label} normal explore after dismiss`).toHaveBeenCalledWith(
+            { type: tc.postDismissNormalAction },
+            false,
+          );
+          postSpy.mockRestore();
+          expect(scene.runState!.tick).toBe(tickAtKill + 1);
+        }
       }
 
-      // Part B: Standing on stairs — Enter at 0ms does NOT descend, Enter at 250ms fast-finishes outro AND descends floor!
+      // Part B: Standing on usable landmark (unlocked stairs / unclaimed shrine) vs spent landmark:
+      // - Enter/NumpadEnter at 0ms does NOT descend/interact
+      // - Enter/NumpadEnter at 250ms fast-finishes outro AND descends/interacts
+      // - Space at 250ms even on unlocked stairs STILL dismisses in place (0 ticks, does NOT descend or wait!)
+      // - Enter at 250ms on claimed (spent) shrine dismisses in place (0 ticks, whisper preserved!)
       {
         const lethalOnStairs = makeLethalBattleState(16602, { onStairs: true });
         scene.reducedMotion = false;
@@ -865,6 +1285,61 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
         scene.onKeyDown(makeKey('Enter', { key: 'Enter' }).event);
         expect(scene.battleOutroRemainingSec).toBe(0);
         expect(scene.runState!.floor).toBe(floorAtKill + 1);
+
+        // Space on unlocked stairs after 250ms dismisses in place WITHOUT descending or waiting
+        scene.runState = lethalOnStairs;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        const tickOnStairs = scene.runState!.tick;
+        const floorOnStairs = scene.runState!.floor;
+        const whisperOnStairs = scene.currentVm.latestEventLine ?? '';
+        advanceMs(scene, 250, 2500);
+        scene.onKeyDown(makeKey('Space', { key: ' ' }).event);
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.runState!.floor).toBe(floorOnStairs);
+        expect(scene.runState!.tick).toBe(tickOnStairs);
+        expect(scene.currentVm.latestEventLine).toBe(whisperOnStairs);
+
+        // Unclaimed shrine: Enter at 250ms activates shrine; claimed (spent) shrine: Enter dismisses in place
+        const px = lethal3.dungeon.playerPos.x;
+        const py = lethal3.dungeon.playerPos.y;
+        const lethalOnUnclaimedShrine: RunState = {
+          ...lethal3,
+          shrineChoiceMode: true,
+          dungeon: {
+            ...lethal3.dungeon,
+            shrines: [{ id: 'sh_r169', pos: { x: px, y: py }, claimed: false }],
+          },
+        };
+        scene.runState = lethalOnUnclaimedShrine;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        advanceMs(scene, 250, 2700);
+        scene.onKeyDown(makeKey('NumpadEnter', { key: 'Enter' }).event);
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(
+          scene.runState!.pendingShrineOffer !== null ||
+            scene.runState!.dungeon.shrines.some((s) => s.id === 'sh_r169' && s.claimed),
+        ).toBe(true);
+
+        const lethalOnClaimedShrine: RunState = {
+          ...lethal3,
+          dungeon: {
+            ...lethal3.dungeon,
+            shrines: [{ id: 'sh_r169_spent', pos: { x: px, y: py }, claimed: true }],
+          },
+        };
+        scene.runState = lethalOnClaimedShrine;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        const spentTick = scene.runState!.tick;
+        const spentWhisper = scene.currentVm.latestEventLine ?? '';
+        advanceMs(scene, 250, 2900);
+        scene.onKeyDown(makeKey('Enter', { key: 'Enter' }).event);
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.runState!.tick).toBe(spentTick);
+        expect(scene.currentVm.latestEventLine).toBe(spentWhisper);
+        expect(scene.currentVm.latestEventLine ?? '').not.toContain('古迹已启闭');
       }
 
       // Part C: Reduced motion unlocks confirm fast-finish at 150ms (>= 140ms) while still blocking at 100ms
@@ -877,6 +1352,7 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
         expect(scene.battleOutroRemainingSec).toBeGreaterThanOrEqual(0.42);
         expect(scene.battleOutroRemainingSec).toBeLessThanOrEqual(0.5);
         const tickAtKill = scene.runState!.tick;
+        const whisperAtKill = scene.currentVm.latestEventLine ?? '';
 
         const t100 = advanceMs(scene, 100, 3000);
         scene.onKeyDown(makeKey('Space', { key: ' ' }).event);
@@ -887,10 +1363,11 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
         scene.onKeyDown(makeKey('Space', { key: ' ' }).event);
         expect(scene.battleOutroRemainingSec).toBe(0);
         expect(scene.battleOutroElapsedSec).toBe(0);
-        expect(scene.runState!.tick).toBe(tickAtKill + 1);
+        expect(scene.runState!.tick).toBe(tickAtKill);
+        expect(scene.currentVm.latestEventLine).toBe(whisperAtKill);
       }
 
-      // Part D: Extended staged-pact outro (1.18s) also unlocks at 250ms and clears boundOutroUnitIds
+      // Part D: Extended staged-pact outro (1.18s) also unlocks at 250ms, clears boundOutroUnitIds, consumes 0 ticks & preserves pact whisper
       {
         scene.reducedMotion = false;
         scene.reducedStimulus = false;
@@ -900,13 +1377,15 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
         scene.battleOutroRemainingSec = 1.18;
         scene.boundOutroUnitIds.add('foe_pacted_9');
         const tickAtKill = scene.runState!.tick;
+        const whisperAtKill = scene.currentVm.latestEventLine ?? '';
 
         advanceMs(scene, 250, 4000);
         scene.onKeyDown(makeKey('Space', { key: ' ' }).event);
         expect(scene.battleOutroRemainingSec).toBe(0);
         expect(scene.battleOutroView).toBeNull();
         expect(scene.boundOutroUnitIds.size).toBe(0);
-        expect(scene.runState!.tick).toBe(tickAtKill + 1);
+        expect(scene.runState!.tick).toBe(tickAtKill);
+        expect(scene.currentVm.latestEventLine).toBe(whisperAtKill);
       }
     } finally {
       scene.dispose();
@@ -1320,9 +1799,10 @@ describe('[R166-Play-OutroFeel] R2 Red-Team hardening (692b0bb1)', () => {
   });
 
   it('[P1-2] resolveBattleOutroKeyDecision & resolveBattleOutroKeyPress read ctx fields strictly once (no TOCTOU), fail closed on isPreview/hasActiveBattleOutro/read-errors, and guard non-function/throwing isBlockedOutroKey', () => {
-    // 1. Single-read TOCTOU guard: code & key must each be read strictly ONCE
+    // 1. Single-read TOCTOU guard: code, key & hasUsableInteractTarget must each be read strictly ONCE
     let codeReads = 0;
     let keyReads = 0;
+    let interactTargetReads = 0;
     const toctouCtx = {
       isPreview: false,
       phase: 'explore' as const,
@@ -1332,6 +1812,10 @@ describe('[R166-Play-OutroFeel] R2 Red-Team hardening (692b0bb1)', () => {
       hasActiveBattleOutro: true,
       outroElapsedSec: 0.3,
       reducedMotion: false,
+      get hasUsableInteractTarget() {
+        interactTargetReads += 1;
+        return interactTargetReads === 1 ? false : true;
+      },
       get code() {
         codeReads += 1;
         return codeReads === 1 ? 'KeyJ' : 'Space';
@@ -1345,6 +1829,35 @@ describe('[R166-Play-OutroFeel] R2 Red-Team hardening (692b0bb1)', () => {
     expect(toctouRes).toBe('block');
     expect(codeReads).toBe(1);
     expect(keyReads).toBe(1);
+    expect(interactTargetReads).toBe(1);
+
+    let enterInteractReads = 0;
+    const toctouEnterCtx = {
+      isPreview: false,
+      phase: 'explore' as const,
+      isRepeat: false,
+      isBattleEntranceLocked: false,
+      isAnyModalOrPendingChoiceOpen: false,
+      hasActiveBattleOutro: true,
+      outroElapsedSec: 0.3,
+      reducedMotion: false,
+      code: 'Enter',
+      key: 'Enter',
+      get hasUsableInteractTarget() {
+        enterInteractReads += 1;
+        return enterInteractReads === 1 ? false : true;
+      },
+    };
+    expect(resolveBattleOutroKeyDecision(toctouEnterCtx, isBattleOutroBlockedKey)).toBe('dismiss');
+    expect(enterInteractReads).toBe(1);
+
+    const throwingInteractDecisionCtx = {
+      ...toctouEnterCtx,
+      get hasUsableInteractTarget(): boolean {
+        throw new Error('boom hasUsableInteractTarget');
+      },
+    };
+    expect(resolveBattleOutroKeyDecision(throwingInteractDecisionCtx, isBattleOutroBlockedKey)).toBeNull();
 
     // 2. Fail closed (null) when isPreview !== false or hasActiveBattleOutro !== true
     const baseCtx = {
@@ -1519,5 +2032,129 @@ describe('[R166-Play-OutroFeel] R2 Red-Team hardening (692b0bb1)', () => {
         1 as unknown as boolean,
       ),
     ).toBe(0.42);
+  });
+
+  it('[R169-Play-Core-1] live 16780 regression: Space during battle victory/pact outro gives adjacent chasing enemies 0 free steps and preserves victory/pact whisper verbatim', () => {
+    installTestEnv('?seed=20270302');
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR166Access;
+
+    try {
+      scene.create();
+      const baseLethal = makeLethalBattleState(20270302, { partyCount: 3 });
+      // Place a chasing elite 2 tiles away so any accidental `{ type: 'wait' }` would let it step closer
+      const { width, height, tiles, playerPos } = baseLethal.dungeon;
+      let chaserPos: Point | null = null;
+      for (const delta of [
+        { x: 2, y: 0 },
+        { x: -2, y: 0 },
+        { x: 0, y: 2 },
+        { x: 0, y: -2 },
+        { x: 1, y: 1 },
+        { x: -1, y: -1 },
+      ]) {
+        const cx = playerPos.x + delta.x;
+        const cy = playerPos.y + delta.y;
+        if (cx >= 1 && cy >= 1 && cx < width - 1 && cy < height - 1 && tiles[cy * width + cx] !== 'wall') {
+          chaserPos = { x: cx, y: cy };
+          break;
+        }
+      }
+      expect(chaserPos).not.toBeNull();
+      const lethalWithChaser: RunState = {
+        ...baseLethal,
+        dungeon: {
+          ...baseLethal.dungeon,
+          shrines: [],
+          sanctuaries: [],
+          vaults: [],
+          altars: [],
+          eliteTrials: [],
+          secretRooms: [],
+          stairsPos: { x: 0, y: 0 },
+          encounters: [
+            ...baseLethal.dungeon.encounters,
+            {
+              id: 'enc_roamer_r169',
+              speciesId: 'ember_candle',
+              pos: chaserPos!,
+              tier: 'elite',
+              aiState: 'chasing',
+              aggroRadius: 8,
+              resolved: false,
+            },
+          ],
+        },
+        floorTheme: undefined,
+      };
+
+      // 1. Victory outro + Space at 250ms: 0 free chaser step, 0 ticks, victory whisper intact
+      scene.runState = lethalWithChaser;
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+      expect(scene.runState!.phase).toBe('explore');
+      expect(scene.battleOutroRemainingSec).toBeGreaterThan(0.5);
+
+      const tickAfterKill = scene.runState!.tick;
+      const hashAfterKill = stateHash(scene.runState!);
+      const victoryWhisper = scene.currentVm.latestEventLine ?? '';
+      expect(victoryWhisper.length).toBeGreaterThan(0);
+      const chaserBefore = scene.runState!.dungeon.encounters.find((e) => e.id === 'enc_roamer_r169')!.pos;
+
+      advanceMs(scene, 250, 5000);
+      const spaceEv = makeKey('Space', { key: ' ' });
+      scene.onKeyDown(spaceEv.event);
+      expect(spaceEv.isDefaultPrevented()).toBe(true);
+      expect(scene.battleOutroRemainingSec).toBe(0);
+      expect(scene.runState!.tick).toBe(tickAfterKill);
+      expect(stateHash(scene.runState!)).toBe(hashAfterKill);
+      const chaserAfter = scene.runState!.dungeon.encounters.find((e) => e.id === 'enc_roamer_r169')!.pos;
+      expect(chaserAfter).toEqual(chaserBefore);
+      expect(scene.currentVm.latestEventLine).toBe(victoryWhisper);
+      expect(scene.currentVm.latestEventLine ?? '').not.toContain('原地敛息等待');
+
+      // 2. Pact victory outro + Space & Enter (empty tile) at 250ms: pact whisper preserved verbatim
+      for (const dismissKey of [
+        { code: 'Space', key: ' ' },
+        { code: 'Enter', key: 'Enter' },
+      ] as const) {
+        scene.runState = {
+          ...lethalWithChaser,
+          phase: 'explore',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'pact_resolved',
+              speciesId: 'corrode_moss',
+              succeeded: true,
+              chanceBp: 9000,
+              enraged: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'explore' },
+          ],
+        };
+        scene.battleOutroView = { turn: 2 } as unknown as BattleView;
+        scene.battleOutroRemainingSec = 0.82;
+        scene.battleOutroElapsedSec = 0;
+        scene.refreshViewModel();
+        const pactWhisper = scene.currentVm.latestEventLine ?? '';
+        expect(pactWhisper).toContain('结契成功');
+        const pactTick = scene.runState!.tick;
+
+        advanceMs(scene, 250, 6000);
+        const ev = makeKey(dismissKey.code, { key: dismissKey.key });
+        scene.onKeyDown(ev.event);
+        expect(ev.isDefaultPrevented()).toBe(true);
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.runState!.tick).toBe(pactTick);
+        expect(scene.currentVm.latestEventLine).toBe(pactWhisper);
+        expect(scene.currentVm.latestEventLine ?? '').not.toContain('原地敛息等待');
+        expect(scene.currentVm.latestEventLine ?? '').not.toContain('无可交互地标');
+      }
+    } finally {
+      scene.dispose();
+    }
   });
 });
