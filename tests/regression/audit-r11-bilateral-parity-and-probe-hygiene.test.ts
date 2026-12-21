@@ -27274,7 +27274,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
 
     // 3. [R76-4][P2], @mon-core [R164-5][P2] & [R77-3d][P1]: deterministic structural + linear-scaling ReDoS check (no brittle <80ms flake!)
     const runTsSrcForR68 = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/run.ts'), 'utf8');
-    const rule6LineMatch = /const shotsPerfMetricRe =\s*[\r\n]+\s*(\/[^\r\n]+\/);/.exec(runTsSrcForR68);
+    const rule6LineMatch = /const shotsPerfMetricRe =\s*[\r\n]+\s*(\/[^\r\n]+\/[a-z]*);/.exec(runTsSrcForR68);
     expect(rule6LineMatch).not.toBeNull();
     expect(rule6LineMatch![1]).not.toMatch(/\\s\*\\`\?\\s\*/);
     const t4kStart = performance.now();
@@ -27654,11 +27654,12 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
             'Closed in-battle drawer with real visible item + hidden empty placeholder must be 0-FP',
           ).toEqual([]);
 
-          // Case 1C (True positive): If ALL real `.nc-battle-log-item` nodes are hidden inside `drawerBody`
-          // while `.nc-battle-log-empty` is visible and count says 14/36, stale count MUST be caught!
+          // Case 1C (True positive, [R79-2]): Remove artificial .nc-battle-log-empty sibling so the DOM
+          // matches real src/ui/hud.ts (groups & empty placeholder are mutually exclusive). Hiding ALL
+          // real `.nc-battle-log-item` nodes inside the visible `.nc-battle-log-group` with stale 14/36
+          // MUST still be caught!
+          hiddenEmptyEl.remove();
           countEl.textContent = '最近 14/36 条 · [Esc] 关闭';
-          hiddenEmptyEl.hidden = false;
-          hiddenEmptyEl.style.display = 'block';
           for (const itEl of bodyEl.querySelectorAll('.nc-battle-log-item')) {
             itEl.style.display = 'none';
           }
@@ -27666,7 +27667,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
             probe
               .readUiLayoutOverflows()
               .some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14),
-            'Hidden items (even inside visible .nc-battle-log-group) + visible empty placeholder + stale 14/36 must be caught',
+            'Hidden items inside real .nc-battle-log-group (without artificial .nc-battle-log-empty sibling) + stale 14/36 must be caught',
           ).toBe(true);
         } finally {
           hud.destroy();
@@ -27679,95 +27680,228 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       }
     }
 
-    // 2. [R77-2][Class 1 · P1]: `stepShadowWithSceneMirrors` MUST clear `declinedEliteTrialKeys` on BOTH
-    //    `input.type === 'restart'` (matching ExploreScene.launchHubRun:12028) AND `floor_descended`
-    //    (matching ExploreScene.clearTransientFloorAndBattleRefs:24655)!
+    // 2. [R77-2][Class 1 · P1] & [R79-6][Class 2 · P2]: `stepShadowWithSceneMirrors` MUST clear
+    //    `declinedEliteTrialKeys` on BOTH `input.type === 'restart'` AND `floor_descended`, verified
+    //    bilaterally against a REAL `ExploreScene` instance (`ExploreScene.launchHubRun:12028` &
+    //    `ExploreScene.clearTransientFloorAndBattleRefs:14576 -> 24655`)!
     {
-      const declined = new Set<string>();
-      let st = createShadowRun(77, 5);
-      const m = new BattleUiMirror();
-      const recent: string[] = [];
-      let steps = 0;
-      let battles = 0;
-      for (let i = 0; i < 60 && declined.size === 0; i += 1) {
-        const pk = `${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`;
-        const pl =
-          st.phase === 'battle'
-            ? decideBattleAction(st, m)
-            : decideExploreAction(st, {
-                stepsOnFloor: steps,
-                battlesOnFloor: battles,
-                avoidEncounters: recent.filter((k) => k === pk).length < 2,
-              });
-        const prevPhase = st.phase;
-        st = stepShadowWithSceneMirrors(st, pl.simInput, declined).nextState;
-        if (prevPhase !== 'battle' && st.phase === 'battle') { battles += 1; m.reset(); }
-        else if (prevPhase === 'battle' && st.phase === 'explore') m.reset();
-        if (st.phase === 'explore') { steps += 1; recent.push(`${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`); if (recent.length > 8) recent.shift(); }
-      }
-      expect(declined.size).toBeGreaterThanOrEqual(1);
-      // 2a. Same-seed restart MUST clear `declined` so stepping onto the same 1F Elite Trial re-opens it (not auto-suppressed)!
-      const priorDeclinedKey = [...declined][0]!;
-      const restarted = stepShadowWithSceneMirrors(st, { type: 'restart', seed: 77 }, declined);
-      expect(declined.size, 'restart must clear declinedEliteTrialKeys').toBe(0);
-      expect(restarted.nextState.floor).toBe(1);
-      const restartedTrial = restarted.nextState.dungeon.eliteTrials?.[0];
-      expect(restartedTrial).toBeDefined();
-      expect(priorDeclinedKey).toContain(restartedTrial!.id);
-      const adjCandidates: ReadonlyArray<{ readonly dx: number; readonly dy: number; readonly dir: 'left' | 'right' | 'up' | 'down' }> = [
-        { dx: -1, dy: 0, dir: 'right' },
-        { dx: 1, dy: 0, dir: 'left' },
-        { dx: 0, dy: -1, dir: 'down' },
-        { dx: 0, dy: 1, dir: 'up' },
-      ];
-      const adjToTrial = adjCandidates.find((c) => {
-        const nx = restartedTrial!.pos.x + c.dx;
-        const ny = restartedTrial!.pos.y + c.dy;
-        const floor = restarted.nextState.dungeon;
-        if (nx < 0 || ny < 0 || nx >= floor.width || ny >= floor.height) return false;
-        const tile = floor.tiles[ny * floor.width + nx];
-        return tile !== undefined && tile !== 'wall';
-      });
-      expect(adjToTrial).toBeDefined();
-      const adjRestartedState: RunState = {
-        ...restarted.nextState,
-        dungeon: {
-          ...restarted.nextState.dungeon,
-          playerPos: {
-            x: restartedTrial!.pos.x + adjToTrial!.dx,
-            y: restartedTrial!.pos.y + adjToTrial!.dy,
+      const bootRealSceneForR69 = (seed: number) => {
+        const storageMap = new Map<string, string>();
+        const storage: StorageLike = {
+          getItem: (k) => storageMap.get(k) ?? null,
+          setItem: (k, v) => { storageMap.set(k, v); },
+          removeItem: (k) => { storageMap.delete(k); },
+        };
+        class MiniSceneEl {
+          public readonly tagName: string;
+          public _className = '';
+          public hidden = false;
+          public disabled = false;
+          public title = '';
+          public type = '';
+          public value = '';
+          public tabIndex = -1;
+          public style: Record<string, string> = {};
+          public dataset: Record<string, string> = {};
+          public children: MiniSceneEl[] = [];
+          public parentNode: MiniSceneEl | null = null;
+          private _text = '';
+          private readonly attrs = new Map<string, string>();
+          private readonly listeners = new Map<string, Array<(ev?: unknown) => void>>();
+          constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+          get className() { return this._className; }
+          set className(val: string) { this._className = val; }
+          get parentElement() { return this.parentNode; }
+          get isConnected() {
+            let cur: MiniSceneEl | null = this;
+            while (cur) { if (cur.tagName === 'BODY' || cur.tagName === 'HOST') return true; cur = cur.parentNode; }
+            return false;
+          }
+          get textContent(): string { return this.children.length === 0 ? this._text : this._text + this.children.map((c) => c.textContent).join(''); }
+          set textContent(val: string) { this._text = val; for (const c of this.children) c.parentNode = null; this.children = []; }
+          public readonly classList = {
+            add: (...ts: string[]) => { const s = new Set(this._className.split(/\s+/).filter(Boolean)); for (const t of ts) if (t) s.add(t); this._className = [...s].join(' '); },
+            remove: (...ts: string[]) => { const s = new Set(this._className.split(/\s+/).filter(Boolean)); for (const t of ts) s.delete(t); this._className = [...s].join(' '); },
+            toggle: (t: string, f?: boolean) => { const s = new Set(this._className.split(/\s+/).filter(Boolean)); const n = f ?? !s.has(t); if (n) s.add(t); else s.delete(t); this._className = [...s].join(' '); return n; },
+            contains: (t: string) => this._className.split(/\s+/).filter(Boolean).includes(t),
+          };
+          appendChild(ch: MiniSceneEl) { ch.parentNode = this; this.children.push(ch); return ch; }
+          append(...ns: Array<MiniSceneEl | string>) { for (const n of ns) { if (typeof n === 'string') this._text += n; else this.appendChild(n); } }
+          removeChild(ch: MiniSceneEl) { const i = this.children.indexOf(ch); if (i >= 0) { this.children.splice(i, 1); ch.parentNode = null; } return ch; }
+          replaceChildren(...ns: MiniSceneEl[]) { for (const c of this.children) c.parentNode = null; this.children = []; for (const n of ns) this.appendChild(n); }
+          remove() { this.parentNode?.removeChild(this); }
+          contains(t: unknown): boolean { return t === this || this.children.some((c) => c.contains(t)); }
+          setAttribute(k: string, v: string) { this.attrs.set(k, String(v)); }
+          getAttribute(k: string) { return this.attrs.get(k) ?? null; }
+          removeAttribute(k: string) { this.attrs.delete(k); }
+          addEventListener(type: string, fn: (ev?: unknown) => void) { const l = this.listeners.get(type) ?? []; l.push(fn); this.listeners.set(type, l); }
+          removeEventListener(type: string, fn: (ev?: unknown) => void) { const l = this.listeners.get(type); if (!l) return; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); }
+          focus() {}
+          getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+          getContext(): null { return null; }
+        }
+        const prevWin = (globalThis as { window?: unknown }).window;
+        const prevDoc = (globalThis as { document?: unknown }).document;
+        const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+        const body = new MiniSceneEl('body');
+        const host = new MiniSceneEl('host');
+        body.appendChild(host);
+        const docObj = { body, documentElement: body, activeElement: body as unknown, createElement: (t: string) => new MiniSceneEl(t), querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, removeEventListener: () => {} };
+        const winObj = {
+          location: { search: `?new=1&seed=${seed}&floors=5` },
+          localStorage: storage,
+          document: docObj,
+          innerWidth: 1280,
+          innerHeight: 720,
+          devicePixelRatio: 1,
+          matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {} }),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          setTimeout: globalThis.setTimeout.bind(globalThis),
+          clearTimeout: globalThis.clearTimeout.bind(globalThis),
+          requestAnimationFrame: () => 1,
+          cancelAnimationFrame: () => {},
+        };
+        Object.defineProperty(globalThis, 'window', { value: winObj, configurable: true, writable: true });
+        Object.defineProperty(globalThis, 'document', { value: docObj, configurable: true, writable: true });
+        Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
+        const scene = new ExploreScene({ uiContainer: host as unknown as HTMLElement }) as unknown as {
+          runState: RunState | null;
+          declinedEliteTrialKeys: Set<string>;
+          create(): void;
+          dispose(): void;
+          dispatch(input: Input): void;
+        };
+        scene.create();
+        return {
+          scene,
+          cleanup: () => {
+            try { scene.dispose(); } catch { /* best effort */ }
+            if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+            else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true, writable: true });
+            if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+            else Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true, writable: true });
+            if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+            else Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true, writable: true });
           },
-          encounters: [],
-        },
+        };
       };
-      const stepOntoRestartedTrial = stepShadowWithSceneMirrors(
-        adjRestartedState,
-        { type: 'move', dir: adjToTrial!.dir },
-        declined,
-      );
-      expect(stepOntoRestartedTrial.autoSuppressedEliteTrial).toBe(false);
-      expect(stepOntoRestartedTrial.nextState.pendingEliteTrialId).toBe(restartedTrial!.id);
 
-      // 2b. `floor_descended` MUST clear `declinedEliteTrialKeys` (matching ExploreScene:14576 -> 24655)!
-      const floorDeclined = new Set<string>(['1:stale_trial:5,5']);
-      const baseFloorState = createShadowRun(42, 5);
-      const stairsPos = baseFloorState.dungeon.stairsPos;
-      const onStairsState: RunState = {
-        ...baseFloorState,
-        dungeon: {
-          ...baseFloorState.dungeon,
-          playerPos: { x: stairsPos.x, y: stairsPos.y },
-          encounters: [],
-        },
-      };
-      const descendedRes = stepShadowWithSceneMirrors(
-        onStairsState,
-        { type: 'interact' },
-        floorDeclined,
-      );
-      expect(descendedRes.nextState.floor).toBe(2);
-      expect(descendedRes.stepEvents.some((ev) => ev.type === 'floor_descended')).toBe(true);
-      expect(floorDeclined.size, 'floor_descended must clear declinedEliteTrialKeys').toBe(0);
+      // 2a. Bilateral `restart` vs REAL ExploreScene.dispatch
+      const restartHarness = bootRealSceneForR69(77);
+      try {
+        const declined = new Set<string>();
+        let st = createShadowRun(77, 5);
+        expect(stateHash(restartHarness.scene.runState!)).toBe(stateHash(st));
+        const m = new BattleUiMirror();
+        const recent: string[] = [];
+        let steps = 0;
+        let battles = 0;
+        for (let i = 0; i < 60 && declined.size === 0; i += 1) {
+          const pk = `${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`;
+          const pl =
+            st.phase === 'battle'
+              ? decideBattleAction(st, m)
+              : decideExploreAction(st, {
+                  stepsOnFloor: steps,
+                  battlesOnFloor: battles,
+                  avoidEncounters: recent.filter((k) => k === pk).length < 2,
+                });
+          const prevPhase = st.phase;
+          restartHarness.scene.dispatch(pl.simInput);
+          st = stepShadowWithSceneMirrors(st, pl.simInput, declined).nextState;
+          expect(stateHash(st)).toBe(stateHash(restartHarness.scene.runState!));
+          if (prevPhase !== 'battle' && st.phase === 'battle') { battles += 1; m.reset(); }
+          else if (prevPhase === 'battle' && st.phase === 'explore') m.reset();
+          if (st.phase === 'explore') { steps += 1; recent.push(`${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`); if (recent.length > 8) recent.shift(); }
+        }
+        expect(declined.size).toBeGreaterThanOrEqual(1);
+        expect(restartHarness.scene.declinedEliteTrialKeys.size).toBe(declined.size);
+        const priorDeclinedKey = [...declined][0]!;
+        restartHarness.scene.dispatch({ type: 'restart', seed: 77 });
+        const restarted = stepShadowWithSceneMirrors(st, { type: 'restart', seed: 77 }, declined);
+        expect(declined.size, 'shadow restart must clear declinedEliteTrialKeys').toBe(0);
+        expect(restartHarness.scene.declinedEliteTrialKeys.size, 'real ExploreScene restart must clear declinedEliteTrialKeys').toBe(0);
+        expect(restarted.nextState.floor).toBe(1);
+        expect(restartHarness.scene.runState!.floor).toBe(1);
+        // Place BOTH real ExploreScene and shadow adjacent to the restarted 1F Elite Trial -> stepping onto it MUST re-open on BOTH!
+        const restartedTrial = restarted.nextState.dungeon.eliteTrials?.[0];
+        expect(restartedTrial).toBeDefined();
+        expect(priorDeclinedKey).toContain(restartedTrial!.id);
+        const adjCandidates: ReadonlyArray<{ readonly dx: number; readonly dy: number; readonly dir: 'left' | 'right' | 'up' | 'down' }> = [
+          { dx: -1, dy: 0, dir: 'right' },
+          { dx: 1, dy: 0, dir: 'left' },
+          { dx: 0, dy: -1, dir: 'down' },
+          { dx: 0, dy: 1, dir: 'up' },
+        ];
+        const adjToTrial = adjCandidates.find((c) => {
+          const nx = restartedTrial!.pos.x + c.dx;
+          const ny = restartedTrial!.pos.y + c.dy;
+          const floor = restarted.nextState.dungeon;
+          if (nx < 0 || ny < 0 || nx >= floor.width || ny >= floor.height) return false;
+          const tile = floor.tiles[ny * floor.width + nx];
+          return tile !== undefined && tile !== 'wall';
+        });
+        expect(adjToTrial).toBeDefined();
+        const adjRestartedState: RunState = {
+          ...restarted.nextState,
+          dungeon: {
+            ...restarted.nextState.dungeon,
+            playerPos: {
+              x: restartedTrial!.pos.x + adjToTrial!.dx,
+              y: restartedTrial!.pos.y + adjToTrial!.dy,
+            },
+            encounters: [],
+          },
+        };
+        restartHarness.scene.runState = adjRestartedState;
+        restartHarness.scene.dispatch({ type: 'move', dir: adjToTrial!.dir });
+        const stepOntoRestartedTrial = stepShadowWithSceneMirrors(
+          adjRestartedState,
+          { type: 'move', dir: adjToTrial!.dir },
+          declined,
+        );
+        expect(stepOntoRestartedTrial.autoSuppressedEliteTrial).toBe(false);
+        expect(stepOntoRestartedTrial.nextState.pendingEliteTrialId).toBe(restartedTrial!.id);
+        expect(restartHarness.scene.runState!.pendingEliteTrialId).toBe(restartedTrial!.id);
+        expect(stateHash(stepOntoRestartedTrial.nextState)).toBe(stateHash(restartHarness.scene.runState!));
+      } finally {
+        restartHarness.cleanup();
+      }
+
+      // 2b. Bilateral `floor_descended` vs REAL ExploreScene.dispatch
+      const floorHarness = bootRealSceneForR69(42);
+      try {
+        const floorDeclined = new Set<string>(['1:stale_trial:5,5']);
+        floorHarness.scene.declinedEliteTrialKeys.add('1:stale_trial:5,5');
+        const baseFloorState = createShadowRun(42, 5);
+        const stairsPos = baseFloorState.dungeon.stairsPos;
+        const onStairsState: RunState = {
+          ...baseFloorState,
+          dungeon: {
+            ...baseFloorState.dungeon,
+            playerPos: { x: stairsPos.x, y: stairsPos.y },
+            encounters: [],
+          },
+        };
+        floorHarness.scene.runState = onStairsState;
+        floorHarness.scene.dispatch({ type: 'interact' });
+        const descendedRes = stepShadowWithSceneMirrors(
+          onStairsState,
+          { type: 'interact' },
+          floorDeclined,
+        );
+        expect(descendedRes.nextState.floor).toBe(2);
+        expect(descendedRes.stepEvents.some((ev) => ev.type === 'floor_descended')).toBe(true);
+        expect(floorDeclined.size, 'shadow floor_descended must clear declinedEliteTrialKeys').toBe(0);
+        expect(
+          floorHarness.scene.declinedEliteTrialKeys.size,
+          'real ExploreScene floor_descended must clear declinedEliteTrialKeys',
+        ).toBe(0);
+        expect(stateHash(descendedRes.nextState)).toBe(stateHash(floorHarness.scene.runState!));
+      } finally {
+        floorHarness.cleanup();
+      }
     }
 
     // 3. [R77-4][Class 3 · P1]: Crash-free `[null]`/sparse `aggregateProbeTelemetry` + sparse-hole & cross-field event sum/max validation!
@@ -28088,12 +28222,12 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           const empty = append(bodyEl, mk(['nc-battle-log-empty'], { text: '暂无战斗记录' }));
           empties.push(empty);
         } else if (mode === 'visible-group-hidden-item') {
+          // [R79-2]: Authentic hud.ts DOM — visible .nc-battle-log-group wrapping hidden .nc-battle-log-item
+          // with NO artificial .nc-battle-log-empty sibling!
           const group = append(bodyEl, mk(['nc-battle-log-group'], { display: 'block' }));
           const hiddenItem = append(group, mk(['nc-battle-log-item'], { hidden: true, text: 'T1' }));
-          const empty = append(bodyEl, mk(['nc-battle-log-empty'], { text: '暂无战斗记录' }));
           groups.push(group);
           items.push(hiddenItem);
-          empties.push(empty);
         } else {
           // visibility:hidden inherited from drawer onto real item + hidden empty -> MUST stay 0-FP!
           const group = append(bodyEl, mk(['nc-battle-log-group'], { display: 'block' }));
@@ -28107,6 +28241,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           if (sel.includes('.nc-battle-log-empty')) return empties;
           if (sel.includes('.nc-battle-log-item') && sel.includes('.nc-battle-log-group')) return [...items, ...groups];
           if (sel.includes('.nc-battle-log-item')) return items;
+          if (sel.includes('.nc-battle-log-group')) return groups;
           return [];
         };
         drawer.querySelector = (sel: string) =>
@@ -28555,5 +28690,327 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r70PlaytestMd, diskShotsR70, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #60 (R71): Red-Team Retro-Audit R79 all 6 closures ([R79-1..6]) — 0-FP reloadSegments droppedFramesVsMedian cross-bucket/monotonic rollup, .nc-battle-log-group hidden-item bodyEmpty without .nc-battle-log-empty, motion=both single-preset/non-array/missing-run2 fail-closed, aggregateProbeTelemetry battleEntries [null]/sparse/non-array & LongTask tight lower bounds, Rule 6 case-insensitive/Unicode/bold & PLAYTEST.md Batch 13L-13M sync', () => {
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+
+    // 1. [R79-1][Class 3 · P1]: Genuine `aggregateProbeTelemetry` 2-segment runs with frames in the
+    //    `(1.5 * minMedian, 1.5 * maxMedian]` band (including identical 2dp rounded medians 16.67/16.67/16.67!)
+    //    MUST NOT false-positive in `validateRunPerfBudget`, while forged cross-bucket/monotonic rollups STILL fail!
+    {
+      const mkGenuineSeg = (deltas: readonly number[]): ProbeTelemetrySegment => {
+        // Build genuine raw segment summary matching probe.ts percentileSorted / summarizeRawFrames 1:1
+        const sorted = [...deltas].sort((a, b) => a - b);
+        const pct = (q: number) =>
+          sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1))]!;
+        const medRaw = pct(0.5);
+        const r2 = (v: number) => Math.round(v * 100) / 100;
+        const max = sorted[sorted.length - 1]!;
+        const dropThresh = medRaw * 1.5;
+        const fp: FramePacingSummary = {
+          totalFrames: sorted.length,
+          medianMs: r2(medRaw),
+          effectiveHz: Math.max(1, Math.round(1000 / medRaw)),
+          maxFrameMs: r2(max),
+          p95Ms: r2(pct(0.95)),
+          p99Ms: r2(pct(0.99)),
+          over20ms: sorted.filter((d) => d > 20).length,
+          over33ms: sorted.filter((d) => d > 33.3).length,
+          over50ms: sorted.filter((d) => d > 50).length,
+          droppedFramesVsMedian: sorted.filter((d) => d > dropThresh).length,
+          maxExcessOverMedianMs: r2(Math.max(0, max - medRaw)),
+          bootFrames: 0,
+          bootMaxFrameMs: 0,
+        };
+        return {
+          errors: [],
+          warnings: [],
+          framePacing: fp,
+          longTasks: cleanLt,
+          battleEntries: [],
+          rawFrames: { gameplayFrameDeltas: [...deltas], bootFrameDeltas: [] },
+          resumeTimeoutCount: 0,
+        };
+      };
+
+      // Case 1A: pre=16.65 (drop=1 @ 25.0ms), post=16.74 (drop=0), merged=16.74 (drop=0) -> 0 FP!
+      const preA = mkGenuineSeg([...Array.from({ length: 99 }, () => 16.65), 25.0]);
+      const postA = mkGenuineSeg(Array.from({ length: 101 }, () => 16.74));
+      const aggA = aggregateProbeTelemetry([preA, postA]);
+      expect(preA.framePacing.droppedFramesVsMedian).toBe(1);
+      expect(aggA.framePacing.droppedFramesVsMedian).toBe(0);
+      expect(
+        validateRunPerfBudget(
+          {
+            runLabel: 'r79-genuine-band-a',
+            framePacing: aggA.framePacing,
+            longTasks: aggA.longTasks,
+            reloadSegments: {
+              preReload: toReloadSegmentMetrics(preA),
+              postReload: toReloadSegmentMetrics(postA),
+            },
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        ),
+      ).toEqual([]);
+
+      // Case 1B: Identical 2dp rounded medians (16.67/16.67/16.67) with 25.005ms boundary frame -> 0 FP!
+      const preB = mkGenuineSeg([...Array.from({ length: 99 }, () => 16.666), 25.005]);
+      const postB = mkGenuineSeg(Array.from({ length: 101 }, () => 16.674));
+      const aggB = aggregateProbeTelemetry([preB, postB]);
+      expect(preB.framePacing.medianMs).toBe(16.67);
+      expect(postB.framePacing.medianMs).toBe(16.67);
+      expect(aggB.framePacing.medianMs).toBe(16.67);
+      expect(preB.framePacing.droppedFramesVsMedian).toBe(1);
+      expect(aggB.framePacing.droppedFramesVsMedian).toBe(0);
+      expect(
+        validateRunPerfBudget(
+          {
+            runLabel: 'r79-genuine-band-b',
+            framePacing: aggB.framePacing,
+            longTasks: aggB.longTasks,
+            reloadSegments: {
+              preReload: toReloadSegmentMetrics(preB),
+              postReload: toReloadSegmentMetrics(postB),
+            },
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        ),
+      ).toEqual([]);
+
+      // Case 1C: Forged cross-bucket & directional-monotonic droppedFramesVsMedian MUST STILL FAIL!
+      expect(
+        validateRunPerfBudget(
+          {
+            runLabel: 'r79-forged-cross-bucket',
+            framePacing: { ...aggA.framePacing, over20ms: 1 },
+            longTasks: aggA.longTasks,
+            reloadSegments: {
+              preReload: { ...toReloadSegmentMetrics(preA), droppedFramesVsMedian: 3 },
+              postReload: toReloadSegmentMetrics(postA),
+            },
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        ).some((e) => /inconsistent reloadSegments rollup/.test(e)),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          {
+            runLabel: 'r79-forged-monotonic-up',
+            framePacing: { ...aggA.framePacing, medianMs: 16.78, droppedFramesVsMedian: 2, over20ms: 2 },
+            longTasks: aggA.longTasks,
+            reloadSegments: {
+              preReload: toReloadSegmentMetrics(preA),
+              postReload: toReloadSegmentMetrics(postA),
+            },
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        ).some((e) => /inconsistent reloadSegments rollup/.test(e)),
+      ).toBe(true);
+    }
+
+    // 2. [R79-3][Class 3 · P1]: `motion=both` single-preset, corrupt non-array `battleEntries`, and missing `run2` preset MUST fail closed!
+    {
+      const mkEntry = (dur: number, exp: number) => ({
+        battleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_ink',
+        expectedTotalMs: exp,
+        expectedInputUnlockMs: exp,
+        hudVisibleMs: 30,
+        entranceDurationMs: dur,
+        frameCount: 30,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        p95FrameMs: 16.8,
+        maxFrameMs: 33.4,
+        framesOver20ms: 1,
+        framesOver33ms: 1,
+        framesOver50ms: 0,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 16.7,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+      });
+      const n1 = { seed: 42, runLabel: 'n-s42', motion: 'normal' as const, battleEntries: [mkEntry(850, 850)] };
+      const n2 = { seed: 77, runLabel: 'n-s77', motion: 'normal' as const, battleEntries: [mkEntry(850, 850)] };
+      const u1 = { seed: 42, runLabel: 'u-s42', motion: 'ui-reduced' as const, battleEntries: [mkEntry(420, 420)] };
+
+      // 2a. Single preset under motion=both
+      expect(
+        validateBattleEntries([n1, n2], 'both', { requireCanonical60Hz: true }).some((e) =>
+          /missing paired motion preset/.test(e),
+        ),
+      ).toBe(true);
+      // 2b. Corrupt non-array battleEntries on ui-reduced under campaign motion=both
+      expect(
+        validateCampaignCrossMotionBattleEntries(
+          [
+            { run1: n1, run2: null },
+            { run1: { ...u1, battleEntries: null as unknown as typeof u1.battleEntries }, run2: null },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        ).some((e) => /invalid battleEntries/.test(e)),
+      ).toBe(true);
+      // 2c. Missing run2 on ui-reduced while normal has run2
+      expect(
+        validateCampaignCrossMotionBattleEntries(
+          [
+            { run1: n1, run2: n2 },
+            { run1: u1, run2: null },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        ).some((e) => /motion=both \(run2\):.*missing paired motion preset/.test(e)),
+      ).toBe(true);
+    }
+
+    // 3. [R79-4][Class 3 · P1]: `aggregateProbeTelemetry` crash-free on [null]/sparse/non-array `battleEntries` + tight LongTask lower bounds!
+    {
+      const baseSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: {
+          totalFrames: 2,
+          medianMs: 16.7,
+          effectiveHz: 60,
+          p95Ms: 25.0,
+          p99Ms: 25.0,
+          maxFrameMs: 25.0,
+          over20ms: 1,
+          over33ms: 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 8.3,
+          bootFrames: 0,
+          bootMaxFrameMs: 0,
+        },
+        longTasks: cleanLt,
+        battleEntries: [],
+        rawFrames: { gameplayFrameDeltas: [16.7, 25.0], bootFrameDeltas: [] },
+        resumeTimeoutCount: 0,
+      };
+      const nullBeSeg = { ...baseSeg, battleEntries: [null] as unknown as ProbeTelemetrySegment['battleEntries'] };
+      const nonArrBeSeg = { ...baseSeg, battleEntries: 'corrupt' as unknown as ProbeTelemetrySegment['battleEntries'] };
+      const sparseBeArr = new Array(1) as unknown as ProbeTelemetrySegment['battleEntries'];
+      const sparseBeSeg = { ...baseSeg, battleEntries: sparseBeArr };
+
+      let agg1: ReturnType<typeof aggregateProbeTelemetry> | null = null;
+      let agg2: ReturnType<typeof aggregateProbeTelemetry> | null = null;
+      let agg3: ReturnType<typeof aggregateProbeTelemetry> | null = null;
+      let agg4: ReturnType<typeof aggregateProbeTelemetry> | null = null;
+      expect(() => {
+        agg1 = aggregateProbeTelemetry([nullBeSeg]);
+        agg2 = aggregateProbeTelemetry([nullBeSeg, baseSeg]);
+        agg3 = aggregateProbeTelemetry([nonArrBeSeg]);
+        agg4 = aggregateProbeTelemetry([sparseBeSeg]);
+      }).not.toThrow();
+      expect(Number.isNaN(agg1!.framePacing.maxFrameMs)).toBe(true);
+      expect(Number.isNaN(agg2!.framePacing.maxFrameMs)).toBe(true);
+      expect(Number.isNaN(agg3!.framePacing.maxFrameMs)).toBe(true);
+      expect(Number.isNaN(agg4!.framePacing.maxFrameMs)).toBe(true);
+
+      // 3b. Impossible LongTask totals (`count=2, max=60, total=60` without events & `count=2, max=100, total=105, events=[50]`)
+      const impossibleNoEventsLt: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 2,
+        gameplayMaxMs: 60,
+        gameplayTotalMs: 60, // 2nd LT must be >= 50ms => total must be >= 110ms!
+        totalCount: 2,
+        maxDurationMs: 60,
+      };
+      expect(Number.isNaN(aggregateProbeTelemetry([{ ...baseSeg, longTasks: impossibleNoEventsLt }]).longTasks.totalCount)).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r79-lt-noev-lowtotal', framePacing: baseSeg.framePacing, longTasks: impossibleNoEventsLt },
+          undefined,
+          { requireCanonical60Hz: true },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+
+      const impossiblePartialMinLt: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 2,
+        gameplayMaxMs: 100,
+        gameplayTotalMs: 105, // observed event=50 < max(100), so unobserved event MUST be 100 => total >= 150!
+        totalCount: 2,
+        maxDurationMs: 100,
+        gameplayEvents: [
+          { startTimeMs: 100, durationMs: 50, name: 'self', floor: 1, step: 1, screen: 'explore', lastKey: null, msSinceLastKey: null, whisper: null },
+        ],
+      };
+      expect(Number.isNaN(aggregateProbeTelemetry([{ ...baseSeg, longTasks: impossiblePartialMinLt }]).longTasks.totalCount)).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r79-lt-partial-lowtotal', framePacing: baseSeg.framePacing, longTasks: impossiblePartialMinLt },
+          undefined,
+          { requireCanonical60Hz: true },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+    }
+
+    // 4. [R79-5][Class 3 · P2]: Rule 6 case-insensitive, Unicode `≤`/`≥`/`：`/`＝`, and Markdown bold `**...**`!
+    const r79Rule6Bypasses = [
+      '- `r134-vis`: `vis_exit=0`\n',
+      '- `SHOTS=ON` (`r134-vis`): `MAX=50.1ms`, `P99=16.8ms`\n',
+      '- `shots=ON` (`r134-vis`): `bMax ≤ 33.4ms`、`max ≤ 50.0ms`\n',
+      '- `shots=ON` (`r134-vis`): `maxFrameMs`：**50.1ms**，`over50ms`：**1**\n',
+      '- `shots=ON` (`r134-vis`): **`0`** 局内 LongTask、**`0`** 慢帧\n',
+      '- `shots=ON` (`r134-vis`): **`0`** 帧 `>50ms`\n',
+      '- `shots=ON` (`r134-vis`): max=**50.1ms**\n',
+    ];
+    for (const line of r79Rule6Bypasses) {
+      expect(
+        auditPlaytestDocSyntax(line, []).some((e) =>
+          /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+        ),
+        `R79 Rule 6 bypass MUST fail: ${line.trim()}`,
+      ).toBe(true);
+    }
+    const r79RedosStart = performance.now();
+    expect(auditPlaytestDocSyntax(`- \`r135-vis\` ${'*'.repeat(16000)}${' '.repeat(16000)}x\n`, [])).toEqual([]);
+    expect(performance.now() - r79RedosStart).toBeLessThan(250);
+
+    // 5. Batch 13L-13N full-truth PLAYTEST.md sync (`b74643d7`, `66eae199`, `917` tests, `r135-clean`, `r135-vis`, `r136-clean`, `r136-vis`, `Visual QA Inspector R136`, `[QA-UI-R69B9M-TargetPopoverAutoSnap]`)
+    const r71PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r71PlaytestMd).toContain('b74643d7');
+    expect(r71PlaytestMd).toContain('66eae199');
+    expect(r71PlaytestMd).toContain('f87da5cb');
+    expect(r71PlaytestMd).toContain('r135-clean');
+    expect(r71PlaytestMd).toContain('r135-vis');
+    expect(r71PlaytestMd).toContain('r136-clean');
+    expect(r71PlaytestMd).toContain('r136-vis');
+    expect(r71PlaytestMd).toContain('Visual QA Inspector R136');
+    expect(r71PlaytestMd).toContain('QA-UI-R69B9M-TargetPopoverAutoSnap');
+    expect(r71PlaytestMd).toContain('#60');
+    const r71TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r71PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r71TestFileCount).toBeGreaterThanOrEqual(917);
+    const diskShotsR71 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r71PlaytestMd, diskShotsR71, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
