@@ -554,26 +554,37 @@ function buildSkillsForSpecies(
 }
 
 function rollAffixesForBeast(dataset: CodexDataset, rng: SeededRng): readonly AffixDef[] {
-  if (dataset.affixes.length === 0) {
+  const affixes = dataset.affixes;
+  const len = affixes.length;
+  if (len === 0) {
     return [];
   }
-  const count = rng.next() < 0.45 && dataset.affixes.length >= 2 ? 2 : 1;
-  const chosen: AffixDef[] = [];
-  const used = new Set<string>();
-  for (let i = 0; i < count; i += 1) {
-    const pool = dataset.affixes.filter((a) => !used.has(a.id));
-    if (pool.length === 0) {
-      break;
-    }
-    const picked = rng.pickWeighted(pool, (a) => {
-      if (a.rarity === 'common') return 5;
-      if (a.rarity === 'uncommon') return 3;
-      return 1.5;
-    });
-    used.add(picked.id);
-    chosen.push(picked);
+  const count = rng.next() < 0.45 && len >= 2 ? 2 : 1;
+  const first = rng.pickWeighted(affixes, (a) => {
+    if (a.rarity === 'common') return 5;
+    if (a.rarity === 'uncommon') return 3;
+    return 1.5;
+  });
+  if (count === 1) {
+    return [first];
   }
-  return chosen;
+  const firstId = first.id;
+  const secondPool: AffixDef[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const a = affixes[i]!;
+    if (a.id !== firstId) {
+      secondPool.push(a);
+    }
+  }
+  if (secondPool.length === 0) {
+    return [first];
+  }
+  const second = rng.pickWeighted(secondPool, (a) => {
+    if (a.rarity === 'common') return 5;
+    if (a.rarity === 'uncommon') return 3;
+    return 1.5;
+  });
+  return [first, second];
 }
 
 function createPlayerUnit(
@@ -764,6 +775,50 @@ interface DatasetIndex {
 }
 
 let canonicalDatasetIndex: DatasetIndex | undefined;
+let canonicalWorkingDataset: CodexDataset | undefined;
+
+function clonePlainData<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const arr = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      arr[i] = clonePlainData(value[i]);
+    }
+    return arr as unknown as T;
+  }
+  const obj: Record<string, unknown> = {};
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!;
+    obj[k] = clonePlainData((value as Record<string, unknown>)[k]);
+  }
+  return obj as T;
+}
+
+function isFullCanonicalDataset(dataset: CodexDataset): boolean {
+  return (
+    dataset === CODEX_DATASET ||
+    (dataset.species === CODEX_DATASET.species &&
+      dataset.skills === CODEX_DATASET.skills &&
+      dataset.relics === CODEX_DATASET.relics &&
+      dataset.affixes === CODEX_DATASET.affixes &&
+      dataset.encounters === CODEX_DATASET.encounters)
+  );
+}
+
+/**
+ * Private non-exported unfrozen working copy of `CODEX_DATASET` so hot-loop reads inside
+ * `sim.ts` stay on V8 fast-mode Maps/PACKED_ELEMENTS while exported `CODEX_DATASET` in
+ * `src/data/**` remains 100% deeply frozen and immutable (`[R166-2-data]`).
+ */
+function getCanonicalWorkingDataset(): CodexDataset {
+  if (canonicalWorkingDataset === undefined) {
+    canonicalWorkingDataset = clonePlainData(CODEX_DATASET);
+  }
+  return canonicalWorkingDataset;
+}
 
 function buildFloorEncounterBuckets(
   dataset: CodexDataset,
@@ -839,7 +894,7 @@ function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
     return buildDatasetIndex(dataset);
   }
   if (canonicalDatasetIndex === undefined) {
-    canonicalDatasetIndex = buildDatasetIndex(CODEX_DATASET);
+    canonicalDatasetIndex = buildDatasetIndex(getCanonicalWorkingDataset());
   }
   return canonicalDatasetIndex;
 }
@@ -893,7 +948,7 @@ function draftStartingSquad(
   const targetSize = Math.min(3, dataset.species.length);
 
   for (let i = 0; i < targetSize; i += 1) {
-    const pool = dataset.species.filter((sp) => !used.has(sp.id));
+    const pool = i === 0 ? dataset.species : dataset.species.filter((sp) => !used.has(sp.id));
     if (pool.length === 0) {
       break;
     }
@@ -2220,8 +2275,11 @@ export function simulateRun(
   assertValidDatasetObject(dataset);
   const validSeed = normalizeValidSeed(seed);
   validateSimRunOptions(options);
+  const workingDataset = isFullCanonicalDataset(dataset)
+    ? getCanonicalWorkingDataset()
+    : dataset;
   const index = getDatasetIndex(dataset);
-  return simulateRunWithIndex(dataset, validSeed, options, index);
+  return simulateRunWithIndex(workingDataset, validSeed, options, index);
 }
 
 function simulateRunWithIndex(
@@ -3004,12 +3062,15 @@ export function runBatchSimulation(
   for (let i = 0; i < seeds.length; i += 1) {
     normalizedSeeds.push(normalizeValidSeed(seeds[i]!, `seeds[${String(i)}]`));
   }
+  const workingDataset = isFullCanonicalDataset(dataset)
+    ? getCanonicalWorkingDataset()
+    : dataset;
   const index = getDatasetIndex(dataset);
-  const acc = createBatchSimulationAccumulator(dataset, options);
+  const acc = createBatchSimulationAccumulator(workingDataset, options);
   const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
 
   for (const seed of normalizedSeeds) {
-    acc.addRun(simulateRunWithIndex(dataset, seed, batchRunOptions, index));
+    acc.addRun(simulateRunWithIndex(workingDataset, seed, batchRunOptions, index));
   }
 
   return acc.buildReport();

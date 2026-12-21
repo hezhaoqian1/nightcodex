@@ -7,6 +7,29 @@
  *   throwing mutator traps, and immunity to `Map.prototype.{set,delete,clear}.call(...)` bypasses.
  */
 
+const MAP_SIZE_GETTER = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+const SET_SIZE_GETTER = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+
+function isGenuineMapOrSet(obj: object): boolean {
+  if (MAP_SIZE_GETTER !== undefined) {
+    try {
+      MAP_SIZE_GETTER.call(obj);
+      return true;
+    } catch {
+      // Not a genuine Map with [[MapData]] internal slot
+    }
+  }
+  if (SET_SIZE_GETTER !== undefined) {
+    try {
+      SET_SIZE_GETTER.call(obj);
+      return true;
+    } catch {
+      // Not a genuine Set with [[SetData]] internal slot
+    }
+  }
+  return false;
+}
+
 function deepFreezeDataInternal<T>(value: T, visited: WeakSet<object>): T {
   const stack: unknown[] = [value];
 
@@ -21,16 +44,8 @@ function deepFreezeDataInternal<T>(value: T, visited: WeakSet<object>): T {
     }
     visited.add(obj);
 
-    let skipObject = false;
-    try {
-      if (ArrayBuffer.isView(obj) || obj instanceof Map || obj instanceof Set) {
-        skipObject = true;
-      }
-    } catch {
-      // Revoked Proxy or hostile Symbol.hasInstance trap: fail closed without throwing.
-      continue;
-    }
-    if (skipObject) {
+    // Unspoofable internal-slot checks (never invoke getPrototypeOf or Symbol.hasInstance)
+    if (ArrayBuffer.isView(obj) || isGenuineMapOrSet(obj)) {
       continue;
     }
 

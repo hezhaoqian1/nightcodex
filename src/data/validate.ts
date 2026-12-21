@@ -35,21 +35,20 @@ export const ELEMENT_WEAKNESS: Readonly<Record<Element, Element>> = deepFreezeDa
 });
 
 export function getElementMultiplier(attacker: Element, defender: Element): number {
-  if (
-    typeof attacker !== 'string' ||
-    typeof defender !== 'string' ||
-    !Object.prototype.hasOwnProperty.call(ELEMENT_COUNTER, attacker) ||
-    !Object.prototype.hasOwnProperty.call(ELEMENT_COUNTER, defender)
-  ) {
-    return 1.0;
+  switch (attacker) {
+    case 'metal':
+      return defender === 'wood' ? 1.35 : defender === 'fire' ? 0.75 : 1.0;
+    case 'wood':
+      return defender === 'earth' ? 1.35 : defender === 'metal' ? 0.75 : 1.0;
+    case 'earth':
+      return defender === 'water' ? 1.35 : defender === 'wood' ? 0.75 : 1.0;
+    case 'water':
+      return defender === 'fire' ? 1.35 : defender === 'earth' ? 0.75 : 1.0;
+    case 'fire':
+      return defender === 'metal' ? 1.35 : defender === 'water' ? 0.75 : 1.0;
+    default:
+      return 1.0;
   }
-  if (ELEMENT_COUNTER[attacker] === defender) {
-    return 1.35;
-  }
-  if (ELEMENT_COUNTER[defender] === attacker) {
-    return 0.75;
-  }
-  return 1.0;
 }
 
 export const CLAN_SUFFIX: Readonly<Record<ClanId, string>> = deepFreezeData({
@@ -192,6 +191,12 @@ function isRecord<T>(value: T): value is NonNullable<T> {
   }
 }
 
+const SNAPSHOT_THREW_SENTINEL: unique symbol = Symbol('SNAPSHOT_THREW');
+const SNAPSHOT_TYPED_ARRAY_SENTINEL: unique symbol = Symbol('SNAPSHOT_TYPED_ARRAY');
+const SNAPSHOT_SPARSE_ARRAYS = new WeakSet<object>();
+const SNAPSHOT_THREW_ARRAYS = new WeakSet<object>();
+const SNAPSHOT_PRECOMPUTED_DISPLAY = new WeakMap<object, string>();
+
 function safeDisplay(value: unknown): string {
   if (typeof value === 'string') {
     return value;
@@ -205,8 +210,14 @@ function safeDisplay(value: unknown): string {
   ) {
     return String(value);
   }
+  if (value === SNAPSHOT_TYPED_ARRAY_SENTINEL) {
+    return '[TypedArray]';
+  }
   if (typeof value === 'symbol') {
     return value.toString();
+  }
+  if (typeof value === 'object' && SNAPSHOT_PRECOMPUTED_DISPLAY.has(value)) {
+    return SNAPSHOT_PRECOMPUTED_DISPLAY.get(value)!;
   }
   if (safeIsArray(value)) {
     return '[Array]';
@@ -224,10 +235,6 @@ function safeDisplay(value: unknown): string {
     }
   }
 }
-
-const SNAPSHOT_THREW_SENTINEL: unique symbol = Symbol('SNAPSHOT_THREW');
-const SNAPSHOT_SPARSE_ARRAYS = new WeakSet<object>();
-const SNAPSHOT_THREW_ARRAYS = new WeakSet<object>();
 
 type DenseArraySnapshot<T> =
   | { readonly ok: true; readonly items: readonly T[] }
@@ -379,9 +386,25 @@ function snapshotDatasetForValidation(
           }
           elemPairs.push({ idx: i, val: elem, elemPath });
         }
-        // Any extra enumerable expando keys beyond dense [0..len-1] are still captured once for string scan
-        for (let k = keys.length - 1; k >= len; k -= 1) {
-          const key = keys[k]!;
+        // Capture both enumerable and non-enumerable expando keys beyond dense [0..len-1] once for string scan
+        let allArrNames: string[];
+        try {
+          allArrNames = Object.getOwnPropertyNames(obj);
+        } catch {
+          allArrNames = keys;
+        }
+        const extraKeys: string[] = [];
+        for (let k = 0; k < allArrNames.length; k += 1) {
+          const name = allArrNames[k]!;
+          if (name === 'length') continue;
+          if (ARRAY_INDEX_KEY_RE.test(name)) {
+            const idx = Number(name);
+            if (idx >= 0 && idx < len) continue;
+          }
+          extraKeys.push(name);
+        }
+        for (let k = extraKeys.length - 1; k >= 0; k -= 1) {
+          const key = extraKeys[k]!;
           const nextPath = path.length > 0 ? `${path}.${key}` : key;
           let expandoVal: unknown;
           try {
@@ -398,17 +421,19 @@ function snapshotDatasetForValidation(
             },
           });
         }
-        if (!readFailed) {
-          for (let i = elemPairs.length - 1; i >= 0; i -= 1) {
-            const pair = elemPairs[i]!;
-            stack.push({
-              raw: pair.val,
-              path: pair.elemPath,
-              assign: (snapped) => {
+        for (let i = elemPairs.length - 1; i >= 0; i -= 1) {
+          const pair = elemPairs[i]!;
+          stack.push({
+            raw: pair.val,
+            path: pair.elemPath,
+            assign: (snapped) => {
+              if (readFailed) {
+                extraScanItems.push({ value: snapped, path: pair.elemPath });
+              } else {
                 clone[pair.idx] = snapped;
-              },
-            });
-          }
+              }
+            },
+          });
         }
         continue;
       }
@@ -419,8 +444,15 @@ function snapshotDatasetForValidation(
       SNAPSHOT_SPARSE_ARRAYS.add(sparseClone);
       seen.set(obj, sparseClone);
       assign(sparseClone);
-      for (let k = keys.length - 1; k >= 0; k -= 1) {
-        const key = keys[k]!;
+      let sparseNames: string[];
+      try {
+        sparseNames = Object.getOwnPropertyNames(obj);
+      } catch {
+        sparseNames = keys;
+      }
+      for (let k = sparseNames.length - 1; k >= 0; k -= 1) {
+        const key = sparseNames[k]!;
+        if (key === 'length') continue;
         const nextPath = ARRAY_INDEX_KEY_RE.test(key)
           ? `${path}[${key}]`
           : path.length > 0
@@ -444,67 +476,66 @@ function snapshotDatasetForValidation(
       continue;
     }
 
-    // Special exotic/binary objects (TypedArrays, Date, RegExp, Map, Set): skip own-index expansion
-    let isExotic = false;
-    try {
-      if (
-        ArrayBuffer.isView(obj) ||
-        obj instanceof Date ||
-        obj instanceof RegExp ||
-        obj instanceof Map ||
-        obj instanceof Set
-      ) {
-        isExotic = true;
-      }
-    } catch {
-      addError('INVALID_ENTRY', path, `Failed to inspect object at ${path || '<root>'}.`);
-      assign(SNAPSHOT_THREW_SENTINEL);
-      continue;
-    }
-    if (isExotic) {
-      seen.set(obj, obj);
-      assign(obj);
+    // [R121-1][R121-2] Only genuine internal-slot ArrayBufferView (TypedArray/DataView) skips index expansion;
+    // fail closed with INVALID_ENTRY and a non-record sentinel (never the live object) to prevent both
+    // O(N) DoS and unscanned expando/TOCTOU smuggling.
+    if (ArrayBuffer.isView(obj)) {
+      addError('INVALID_ENTRY', path || '<root>', `TypedArray/DataView value is not permitted at ${path || '<root>'}.`);
+      seen.set(obj, SNAPSHOT_TYPED_ARRAY_SENTINEL);
+      assign(SNAPSHOT_TYPED_ARRAY_SENTINEL);
       continue;
     }
 
     let proto: object | null;
-    let ownKeys: string[];
-    let ownSyms: symbol[];
+    let reflectedKeys: (string | symbol)[];
     try {
       proto = Object.getPrototypeOf(obj);
-      ownKeys = Object.getOwnPropertyNames(obj);
-      ownSyms = Object.getOwnPropertySymbols(obj);
+      reflectedKeys = Reflect.ownKeys(obj);
     } catch {
       addError('INVALID_ENTRY', path, `Failed to enumerate object keys at ${path || '<root>'}.`);
       assign(SNAPSHOT_THREW_SENTINEL);
       continue;
     }
 
+    const ownKeys: string[] = [];
+    let hasCustomDisplaySym = false;
+    for (let i = 0; i < reflectedKeys.length; i += 1) {
+      const k = reflectedKeys[i]!;
+      if (typeof k === 'string') {
+        ownKeys.push(k);
+      } else if (k === Symbol.toPrimitive || k === Symbol.toStringTag) {
+        hasCustomDisplaySym = true;
+      }
+    }
+
     const clone: Record<PropertyKey, unknown> = proto === null ? Object.create(null) : {};
     seen.set(obj, clone);
     assign(clone);
 
-    // Preserve own Symbol descriptors (e.g. Symbol.toPrimitive / Symbol.toStringTag) without invoking getters
-    for (let s = 0; s < ownSyms.length; s += 1) {
-      const sym = ownSyms[s]!;
+    // [R121-4] Precompute display string ONCE at snapshot time for Symbol display traps
+    // (never copy live Symbol getters onto clone, and never invoke own toString() on live obj).
+    const ownEnumMap = new Map<string, boolean>();
+    for (let k = 0; k < ownKeys.length; k += 1) {
+      const key = ownKeys[k]!;
       try {
-        const desc = Object.getOwnPropertyDescriptor(obj, sym);
-        if (desc !== undefined) {
-          Object.defineProperty(clone, sym, desc);
-        }
+        const desc = Object.getOwnPropertyDescriptor(obj, key);
+        ownEnumMap.set(key, desc?.enumerable === true);
       } catch {
-        // Ignore hostile symbol descriptor traps
+        ownEnumMap.set(key, true);
       }
     }
+    if (hasCustomDisplaySym) {
+      SNAPSHOT_PRECOMPUTED_DISPLAY.set(clone, safeDisplay(obj));
+    }
 
-    // Collect own + inherited non-Object.prototype string keys once
-    const allKeys: string[] = [];
+    // Collect own + inherited non-Object.prototype string keys once, preserving own enumerability
+    const allKeys: Array<{ readonly key: string; readonly enumerable: boolean }> = [];
     const seenKeys = new Set<string>();
     for (let k = 0; k < ownKeys.length; k += 1) {
       const key = ownKeys[k]!;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
-        allKeys.push(key);
+        allKeys.push({ key, enumerable: ownEnumMap.get(key) === true });
       }
     }
     let curProto = proto;
@@ -519,17 +550,24 @@ function snapshotDatasetForValidation(
           const key = pKeys[k]!;
           if (key !== 'constructor' && !seenKeys.has(key)) {
             seenKeys.add(key);
-            allKeys.push(key);
+            // Inherited properties are non-enumerable on own-key iteration (Object.entries/Object.keys)
+            // while still accessible via property read and scanned for FORBIDDEN_TERM.
+            allKeys.push({ key, enumerable: false });
           }
         }
         curProto = Object.getPrototypeOf(curProto);
       } catch {
+        addError('INVALID_ENTRY', path || '<root>', `Failed to inspect prototype chain at ${path || '<root>'}.`);
         break;
       }
     }
+    // [R121-3] Fail closed if prototype chain exceeded max depth or hit a cycle
+    if (curProto !== null && curProto !== Object.prototype) {
+      addError('INVALID_ENTRY', path || '<root>', `Prototype chain exceeded maximum depth at ${path || '<root>'}.`);
+    }
 
     for (let k = allKeys.length - 1; k >= 0; k -= 1) {
-      const key = allKeys[k]!;
+      const { key, enumerable } = allKeys[k]!;
       const nextPath = path.length > 0 ? `${path}.${key}` : key;
       let val: unknown;
       try {
@@ -550,7 +588,7 @@ function snapshotDatasetForValidation(
         assign: (snapped) => {
           Object.defineProperty(clone, key, {
             value: snapped,
-            enumerable: true,
+            enumerable,
             writable: true,
             configurable: true,
           });
@@ -734,9 +772,12 @@ function scanStringsRecursively(
         }
         continue;
       }
+      if (ArrayBuffer.isView(value)) {
+        continue;
+      }
       let keys: string[];
       try {
-        keys = Object.keys(value);
+        keys = Object.getOwnPropertyNames(value);
       } catch {
         addError('INVALID_ENTRY', path, `Failed to enumerate object keys at ${path}.`);
         continue;

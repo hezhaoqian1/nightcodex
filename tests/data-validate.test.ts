@@ -9532,4 +9532,228 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
       expect(res.ok).toBe(true);
     }
   });
+
+  it('[R121-1..5] closes exotic-prototype TOCTOU bypass, TypedArray O(N) DoS, >16 proto-depth fail-open, Symbol getter multi-read & non-enum statMods regression, and immutable.ts Map.prototype spoof / hostile getPrototypeOf', () => {
+    const cloneBase = () => ({
+      species: CODEX_DATASET.species.map((s) => ({ ...s })),
+      skills: CODEX_DATASET.skills.map((s) => ({ ...s })),
+      relics: CODEX_DATASET.relics.map((r) => ({ ...r, benefit: { ...r.benefit }, drawback: { ...r.drawback } })),
+      affixes: CODEX_DATASET.affixes.map((a) => ({ ...a })),
+      encounters: CODEX_DATASET.encounters.map((e) => ({ ...e })),
+    });
+    const forbiddenName = ['\u7cbe', '\u7075', '\u7403', '\u8680', '\u517d'].join('');
+
+    // 1. [R121-1][P1] Exotic prototypes & genuine built-in instances (Date/RegExp/Map/Set/Uint8Array/Proxy-Date)
+    // must NEVER bypass single-read snapshot or FORBIDDEN_TERM
+    for (const [label, makeCarrier, expectOkWhenValidFirst] of [
+      ['Object.create(Date.prototype)', () => Object.create(Date.prototype) as Record<string, unknown>, true],
+      ['Object.create(RegExp.prototype)', () => Object.create(RegExp.prototype) as Record<string, unknown>, false],
+      ['Object.create(Map.prototype)', () => Object.create(Map.prototype) as Record<string, unknown>, false],
+      ['Object.create(Set.prototype)', () => Object.create(Set.prototype) as Record<string, unknown>, false],
+      ['new Date()', () => new Date() as unknown as Record<string, unknown>, true],
+      ['new RegExp("a")', () => new RegExp('a') as unknown as Record<string, unknown>, true],
+      ['new Map()', () => new Map() as unknown as Record<string, unknown>, true],
+      ['new Set()', () => new Set() as unknown as Record<string, unknown>, true],
+    ] as const) {
+      const ds = cloneBase();
+      const orig = ds.species[0]!;
+      const sp = Object.assign(makeCarrier(), orig);
+      let nameReads = 0;
+      Object.defineProperty(sp, 'name', {
+        enumerable: true,
+        get() {
+          nameReads += 1;
+          return nameReads === 1 ? orig.name : forbiddenName;
+        },
+      });
+      ds.species[0] = sp as unknown as CodexDataset['species'][number];
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(nameReads, `[R121-1] ${label} species[0].name must be read strictly ONCE`).toBe(1);
+      expect(res.ok, `[R121-1] ${label} expected ok=${String(expectOkWhenValidFirst)}`).toBe(expectOkWhenValidFirst);
+
+      // Reverse flip: forbidden on read #1 must be caught (zero bypass)
+      const dsRev = cloneBase();
+      const spRev = Object.assign(makeCarrier(), orig);
+      let revReads = 0;
+      Object.defineProperty(spRev, 'name', {
+        enumerable: true,
+        get() {
+          revReads += 1;
+          return revReads === 1 ? forbiddenName : orig.name;
+        },
+      });
+      dsRev.species[0] = spRev as unknown as CodexDataset['species'][number];
+      const resRev = validateDataset(dsRev as unknown as CodexDataset);
+      expect(revReads, `[R121-1] ${label} reverse-flip species[0].name must be read strictly ONCE`).toBe(1);
+      expect(resRev.ok).toBe(false);
+      expect(resRev.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+    }
+    // Proxy spoofing Date.prototype
+    {
+      const ds = cloneBase();
+      const orig = ds.species[0]!;
+      let nameReads = 0;
+      const target = { ...orig };
+      Object.defineProperty(target, 'name', {
+        enumerable: true,
+        get() {
+          nameReads += 1;
+          return nameReads === 1 ? orig.name : forbiddenName;
+        },
+      });
+      ds.species[0] = new Proxy(target, {
+        getPrototypeOf: () => Date.prototype,
+      }) as unknown as CodexDataset['species'][number];
+      validateDataset(ds as unknown as CodexDataset);
+      expect(nameReads, '[R121-1] Proxy spoofing Date.prototype must be read strictly ONCE').toBe(1);
+    }
+    // Root dataset inheriting Date.prototype with flipping species getter
+    {
+      const base = cloneBase();
+      let spReads = 0;
+      const evilRoot = Object.assign(Object.create(Date.prototype) as Record<string, unknown>, {
+        skills: base.skills,
+        relics: base.relics,
+        affixes: base.affixes,
+        encounters: base.encounters,
+      });
+      Object.defineProperty(evilRoot, 'species', {
+        enumerable: true,
+        get() {
+          spReads += 1;
+          return spReads === 1 ? [] : base.species;
+        },
+      });
+      validateDataset(evilRoot as unknown as CodexDataset);
+      expect(spReads, '[R121-1] Date-prototype root species getter must be read strictly ONCE').toBe(1);
+    }
+    // Uint8Array(0) used as a species entry must fail closed (not treated as valid record)
+    {
+      const ds = cloneBase();
+      const u8 = new Uint8Array(0) as unknown as Record<string, unknown>;
+      Object.assign(u8, ds.species[0]!);
+      ds.species[0] = u8 as unknown as CodexDataset['species'][number];
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok, '[R121-1] TypedArray cannot masquerade as species record').toBe(false);
+    }
+
+    // 2. [R121-2][P2] TypedArray payload (5,000,000 bytes) must fail closed in < 100ms (zero O(N) scan DoS, zero expando smuggling)
+    {
+      const ds = cloneBase();
+      const hugeBuf = new Uint8Array(5_000_000) as unknown as Record<string, unknown>;
+      hugeBuf.evil = forbiddenName;
+      (ds.species[0] as unknown as Record<string, unknown>).buf = hugeBuf;
+      const t0 = performance.now();
+      const res = validateDataset(ds as unknown as CodexDataset);
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs, '[R121-2] 5M Uint8Array must not trigger O(N) scan DoS (< 100ms)').toBeLessThan(100);
+      expect(res.ok, '[R121-2] TypedArray payload must fail closed (preventing unscanned expando smuggling)').toBe(false);
+      expect(res.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    }
+
+    // 3. [R121-3][P2] Prototype chain depth >= 17 must fail closed (never silently drop inherited invalid fields)
+    {
+      const ds = cloneBase();
+      let deepProto: object = { startingShield: -999, playstyleTip: forbiddenName };
+      for (let d = 0; d < 17; d += 1) {
+        deepProto = Object.create(deepProto);
+      }
+      const spCopy = { ...ds.species[0]! } as Record<string, unknown>;
+      delete spCopy.startingShield;
+      delete spCopy.playstyleTip;
+      const deepSp = Object.assign(Object.create(deepProto) as Record<string, unknown>, spCopy);
+      ds.species[0] = deepSp as unknown as CodexDataset['species'][number];
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok, '[R121-3] >16 prototype depth must fail closed').toBe(false);
+      expect(res.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    }
+
+    // 4. [R121-4][P2] Live Symbol getter must not be re-read > 1x & non-enumerable/class-prototype affix.statMods must stay valid
+    {
+      const ds = cloneBase();
+      let tagReads = 0;
+      let primReads = 0;
+      const symObj = {
+        get [Symbol.toStringTag]() {
+          tagReads += 1;
+          return `Tag${String(tagReads)}`;
+        },
+        get [Symbol.toPrimitive]() {
+          primReads += 1;
+          return () => {
+            throw new Error('no-prim');
+          };
+        },
+      };
+      ds.species[0] = {
+        ...ds.species[0]!,
+        element: symObj as unknown as CodexDataset['species'][number]['element'],
+        bondCondition: {
+          type: 'element_counter_hit',
+          element: 'bogus_elem' as unknown as CodexDataset['species'][number]['element'],
+          description: 'desc',
+        },
+      };
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok).toBe(false);
+      expect(tagReads, '[R121-4] Symbol.toStringTag getter must be read <= 1x').toBeLessThanOrEqual(1);
+      expect(primReads, '[R121-4] Symbol.toPrimitive getter must be read <= 1x').toBeLessThanOrEqual(1);
+    }
+    {
+      const ds = cloneBase();
+      const origMods = { ...ds.affixes[0]!.statMods };
+      Object.defineProperty(origMods, '_meta', { value: 'v1', enumerable: false });
+      ds.affixes[0] = { ...ds.affixes[0]!, statMods: origMods };
+      class StatModsHolder {
+        helper() {
+          return 1;
+        }
+      }
+      const classMods = Object.assign(new StatModsHolder(), ds.affixes[1]!.statMods);
+      ds.affixes[1] = {
+        ...ds.affixes[1]!,
+        statMods: classMods as unknown as CodexDataset['affixes'][number]['statMods'],
+      };
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok, '[R121-4] non-enumerable metadata and class prototype methods on affix.statMods must remain valid').toBe(true);
+    }
+
+    // 5. [R121-5][P2] deepFreezeData must freeze Map.prototype/Set.prototype spoofs and hostile getPrototypeOf Proxies
+    {
+      const childMap = { mutable: 1 };
+      const spoofMap = Object.assign(Object.create(Map.prototype) as Record<string, unknown>, { child: childMap });
+      deepFreezeData({ a: spoofMap });
+      expect(Object.isFrozen(spoofMap), '[R121-5] Object.create(Map.prototype) spoof must be frozen').toBe(true);
+      expect(Object.isFrozen(childMap), '[R121-5] child of Map.prototype spoof must be frozen').toBe(true);
+
+      const childSet = { mutable: 2 };
+      const spoofSet = Object.assign(Object.create(Set.prototype) as Record<string, unknown>, { child: childSet });
+      deepFreezeData({ a: spoofSet });
+      expect(Object.isFrozen(spoofSet), '[R121-5] Object.create(Set.prototype) spoof must be frozen').toBe(true);
+      expect(Object.isFrozen(childSet), '[R121-5] child of Set.prototype spoof must be frozen').toBe(true);
+
+      const inner = { mutable: 3 };
+      const hostileProtoProxy = new Proxy({ inner }, {
+        getPrototypeOf() {
+          throw new Error('gp');
+        },
+      });
+      deepFreezeData(hostileProtoProxy);
+      expect(Object.isFrozen(hostileProtoProxy), '[R121-5] hostile getPrototypeOf Proxy must still be frozen').toBe(true);
+      expect(Object.isFrozen(inner), '[R121-5] child of hostile getPrototypeOf Proxy must still be frozen').toBe(true);
+    }
+
+    // 6. getElementMultiplier fast-path parity across all 25 element pairs + hostile prototype/primitive keys
+    for (const atk of ELEMENTS) {
+      for (const def of ELEMENTS) {
+        const expected =
+          ELEMENT_COUNTER[atk] === def ? 1.35 : ELEMENT_WEAKNESS[atk] === def ? 0.75 : 1.0;
+        expect(getElementMultiplier(atk, def)).toBe(expected);
+      }
+    }
+    for (const hostile of ['__proto__', 'constructor', 'toString', '', null, undefined, 0, Symbol('e'), 1n]) {
+      expect(getElementMultiplier(hostile as unknown as (typeof ELEMENTS)[number], 'wood')).toBe(1.0);
+      expect(getElementMultiplier('metal', hostile as unknown as (typeof ELEMENTS)[number])).toBe(1.0);
+    }
+  });
 });
