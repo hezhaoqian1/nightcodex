@@ -23,14 +23,35 @@ import {
 } from '../src/sim/battle/statuses';
 import { createRun, step } from '../src/sim/index';
 import { runStandaloneBattleTrace } from '../tools/balance/sim';
+import { createImmutableReadonlyMap, deepFreezeData } from '../src/data/immutable';
+import * as dataIndex from '../src/data/index';
 import {
+  AFFIXES,
+  AFFIXES_BY_ID,
+  CLANS,
+  CLAN_SUFFIX,
   CODEX_DATASET,
   ELEMENTS,
   ELEMENT_COUNTER,
   ELEMENT_WEAKNESS,
+  ENCOUNTERS,
+  ENCOUNTERS_BY_ID,
+  RARITIES,
+  RELICS,
+  RELICS_BY_ID,
+  ROLES,
+  ROWS,
   SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
   SANCTUARY_DIFFICULTIES,
   SANCTUARY_UNLOCK_RULES,
+  SKILLS,
+  SKILLS_BY_ID,
+  SKILL_TARGETS,
+  SKILL_TRIGGERS,
+  SPECIES,
+  SPECIES_BY_ID,
+  STAT_BUDGET_BOUNDS,
+  STATUS_IDS,
   computeStatBudget,
   findForbiddenTerm,
   getElementMultiplier,
@@ -40,6 +61,22 @@ import {
   type SkillDef,
   type SpeciesDef,
 } from '../src/data/index';
+import { AFFIXES as DIRECT_AFFIXES } from '../src/data/affixes';
+import { ENCOUNTERS as DIRECT_ENCOUNTERS } from '../src/data/encounters';
+import { RELICS as DIRECT_RELICS } from '../src/data/relics';
+import { SKILLS as DIRECT_SKILLS } from '../src/data/skills';
+import { SPECIES as DIRECT_SPECIES } from '../src/data/species';
+import {
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS as DIRECT_STARTERS,
+  SANCTUARY_DIFFICULTIES as DIRECT_DIFFICULTIES,
+  SANCTUARY_UNLOCK_RULES as DIRECT_UNLOCK_RULES,
+} from '../src/data/unlocks';
+import {
+  CLAN_SUFFIX as DIRECT_CLAN_SUFFIX,
+  ELEMENT_COUNTER as DIRECT_ELEMENT_COUNTER,
+  ELEMENT_WEAKNESS as DIRECT_ELEMENT_WEAKNESS,
+  STAT_BUDGET_BOUNDS as DIRECT_STAT_BUDGET_BOUNDS,
+} from '../src/data/validate';
 
 function cloneDataset(base: CodexDataset): {
   species: SpeciesDef[];
@@ -8610,6 +8647,766 @@ describe('CodexDataset static validation', () => {
           `[R94-B6 + R97 P1-3] Common guard pair ${commonGuards[i]!.id} <-> ${commonGuards[j]!.id} L1 (${String(l1)}) must be >= 6`,
         ).toBeGreaterThanOrEqual(6);
       }
+    }
+  });
+});
+
+describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutability', () => {
+  function assertDeeplyFrozen(value: unknown, path: string, seen: WeakSet<object> = new WeakSet()): void {
+    if (value === null || typeof value !== 'object') {
+      return;
+    }
+    const obj = value as object;
+    if (seen.has(obj)) {
+      return;
+    }
+    seen.add(obj);
+    expect(Object.isFrozen(obj), `${path} must be frozen`).toBe(true);
+    if (obj instanceof Map || obj instanceof Set || ArrayBuffer.isView(obj)) {
+      return;
+    }
+    for (const key of Reflect.ownKeys(obj)) {
+      if (Array.isArray(obj) && key === 'length') {
+        continue;
+      }
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (desc !== undefined && 'value' in desc) {
+        assertDeeplyFrozen(desc.value, `${path}.${String(key)}`, seen);
+      }
+    }
+  }
+
+  it('deep-freezes all exported data singletons at their defining modules and rejects strict-mode top-level & nested mutations', () => {
+    // 1. Direct module imports match index re-exports by reference
+    expect(DIRECT_SPECIES).toBe(SPECIES);
+    expect(DIRECT_SKILLS).toBe(SKILLS);
+    expect(DIRECT_RELICS).toBe(RELICS);
+    expect(DIRECT_AFFIXES).toBe(AFFIXES);
+    expect(DIRECT_ENCOUNTERS).toBe(ENCOUNTERS);
+    expect(DIRECT_STARTERS).toBe(SANCTUARY_DEFAULT_STARTER_SPECIES_IDS);
+    expect(DIRECT_DIFFICULTIES).toBe(SANCTUARY_DIFFICULTIES);
+    expect(DIRECT_UNLOCK_RULES).toBe(SANCTUARY_UNLOCK_RULES);
+    expect(DIRECT_ELEMENT_COUNTER).toBe(ELEMENT_COUNTER);
+    expect(DIRECT_ELEMENT_WEAKNESS).toBe(ELEMENT_WEAKNESS);
+    expect(DIRECT_CLAN_SUFFIX).toBe(CLAN_SUFFIX);
+    expect(DIRECT_STAT_BUDGET_BOUNDS).toBe(STAT_BUDGET_BOUNDS);
+
+    // 2. Recursive deep-freeze verification across every named singleton and every non-primitive index export
+    const namedSingletons: ReadonlyArray<readonly [string, unknown]> = [
+      ['SPECIES', SPECIES],
+      ['SKILLS', SKILLS],
+      ['RELICS', RELICS],
+      ['AFFIXES', AFFIXES],
+      ['ENCOUNTERS', ENCOUNTERS],
+      ['CODEX_DATASET', CODEX_DATASET],
+      ['SANCTUARY_DEFAULT_STARTER_SPECIES_IDS', SANCTUARY_DEFAULT_STARTER_SPECIES_IDS],
+      ['SANCTUARY_DIFFICULTIES', SANCTUARY_DIFFICULTIES],
+      ['SANCTUARY_UNLOCK_RULES', SANCTUARY_UNLOCK_RULES],
+      ['ELEMENT_COUNTER', ELEMENT_COUNTER],
+      ['ELEMENT_WEAKNESS', ELEMENT_WEAKNESS],
+      ['CLAN_SUFFIX', CLAN_SUFFIX],
+      ['STAT_BUDGET_BOUNDS', STAT_BUDGET_BOUNDS],
+      ['ELEMENTS', ELEMENTS],
+      ['CLANS', CLANS],
+      ['RARITIES', RARITIES],
+      ['ROWS', ROWS],
+      ['ROLES', ROLES],
+      ['STATUS_IDS', STATUS_IDS],
+      ['SKILL_TRIGGERS', SKILL_TRIGGERS],
+      ['SKILL_TARGETS', SKILL_TARGETS],
+      ['CONTENT_PACK', CONTENT_PACK],
+    ];
+    for (const [name, target] of namedSingletons) {
+      assertDeeplyFrozen(target, name);
+    }
+
+    const unfrozenExports: string[] = [];
+    for (const [exportName, exportVal] of Object.entries(dataIndex)) {
+      if (exportVal !== null && typeof exportVal === 'object' && !Object.isFrozen(exportVal)) {
+        unfrozenExports.push(exportName);
+      }
+    }
+    expect(unfrozenExports, 'Every non-primitive export in src/data/index.ts must be frozen').toEqual([]);
+
+    // 3. Strict-mode mutation attempts throw TypeError (top-level + nested objects & arrays)
+    const rareSpecies = SPECIES.find((s) => s.bondCondition !== undefined)!;
+    const statusSkill = SKILLS.find((sk) => sk.effects.some((e) => e.status !== undefined))!;
+    const statusEffect = statusSkill.effects.find((e) => e.status !== undefined)!;
+    const detonateSkill = SKILLS.find((sk) => sk.effects.some((e) => e.detonate !== undefined))!;
+    const detonateEffect = detonateSkill.effects.find((e) => e.detonate !== undefined)!;
+    const pctAffix = AFFIXES.find((a) => a.statPctMods !== undefined)!;
+
+    expect(() => {
+      (SPECIES as unknown as unknown[]).push(SPECIES[0]);
+    }, 'SPECIES.push must throw').toThrow(TypeError);
+    expect(() => {
+      (SPECIES[0] as { name: string }).name = '篡改';
+    }, 'SPECIES[0].name write must throw').toThrow(TypeError);
+    expect(() => {
+      (SPECIES[0]!.stats as { hp: number }).hp = 999;
+    }, 'SPECIES[0].stats.hp write must throw').toThrow(TypeError);
+    expect(() => {
+      (SPECIES[0]!.skillIds as unknown as string[])[0] = 'hacked';
+    }, 'SPECIES[0].skillIds[0] write must throw').toThrow(TypeError);
+    expect(() => {
+      (SPECIES[0]!.weaknessTags as unknown as string[]).push('hacked');
+    }, 'SPECIES[0].weaknessTags.push must throw').toThrow(TypeError);
+    expect(() => {
+      (rareSpecies.bondCondition as { description: string }).description = 'hacked';
+    }, 'rareSpecies.bondCondition.description write must throw').toThrow(TypeError);
+
+    expect(() => {
+      (SKILLS as unknown as unknown[]).push(SKILLS[0]);
+    }, 'SKILLS.push must throw').toThrow(TypeError);
+    expect(() => {
+      (SKILLS[0]!.cost as { type: string }).type = 'hacked';
+    }, 'SKILLS[0].cost.type write must throw').toThrow(TypeError);
+    expect(() => {
+      (SKILLS[0]!.effects as unknown as unknown[]).push({});
+    }, 'SKILLS[0].effects.push must throw').toThrow(TypeError);
+    expect(() => {
+      (statusEffect.status as { stacks: number }).stacks = 99;
+    }, 'statusEffect.status.stacks write must throw').toThrow(TypeError);
+    expect(() => {
+      (detonateEffect.detonate as { powerPerStack: number }).powerPerStack = 99;
+    }, 'detonateEffect.detonate.powerPerStack write must throw').toThrow(TypeError);
+    expect(() => {
+      (SKILLS[0]!.tags as unknown as string[]).push('hacked');
+    }, 'SKILLS[0].tags.push must throw').toThrow(TypeError);
+
+    expect(() => {
+      (RELICS as unknown as unknown[]).push(RELICS[0]);
+    }, 'RELICS.push must throw').toThrow(TypeError);
+    expect(() => {
+      (RELICS[0]!.synergyTags as unknown as string[]).push('hacked');
+    }, 'RELICS[0].synergyTags.push must throw').toThrow(TypeError);
+    expect(() => {
+      (RELICS[0]!.benefit as { value: number }).value = 999;
+    }, 'RELICS[0].benefit.value write must throw').toThrow(TypeError);
+    expect(() => {
+      (RELICS[0]!.drawback as { value: number }).value = 999;
+    }, 'RELICS[0].drawback.value write must throw').toThrow(TypeError);
+
+    expect(() => {
+      (AFFIXES as unknown as unknown[]).push(AFFIXES[0]);
+    }, 'AFFIXES.push must throw').toThrow(TypeError);
+    expect(() => {
+      (AFFIXES[0]!.statMods as { spd: number }).spd = 999;
+    }, 'AFFIXES[0].statMods.spd write must throw').toThrow(TypeError);
+    expect(() => {
+      (pctAffix.statPctMods as { hp: number }).hp = 999;
+    }, 'pctAffix.statPctMods.hp write must throw').toThrow(TypeError);
+
+    expect(() => {
+      (ENCOUNTERS as unknown as unknown[]).push(ENCOUNTERS[0]);
+    }, 'ENCOUNTERS.push must throw').toThrow(TypeError);
+    expect(() => {
+      (ENCOUNTERS[0]!.enemies as unknown as unknown[]).push({});
+    }, 'ENCOUNTERS[0].enemies.push must throw').toThrow(TypeError);
+    expect(() => {
+      (ENCOUNTERS[0]!.enemies[0] as { levelScale: number }).levelScale = 99;
+    }, 'ENCOUNTERS[0].enemies[0].levelScale write must throw').toThrow(TypeError);
+
+    expect(() => {
+      (CODEX_DATASET as { species: unknown }).species = [];
+    }, 'CODEX_DATASET.species write must throw').toThrow(TypeError);
+    expect(() => {
+      (CODEX_DATASET as unknown as Record<string, unknown>)['__injected__'] = 1;
+    }, 'CODEX_DATASET property addition must throw').toThrow(TypeError);
+
+    expect(() => {
+      (SANCTUARY_DEFAULT_STARTER_SPECIES_IDS as unknown as string[]).push('hacked');
+    }, 'SANCTUARY_DEFAULT_STARTER_SPECIES_IDS.push must throw').toThrow(TypeError);
+    expect(() => {
+      (SANCTUARY_DIFFICULTIES as unknown as unknown[]).push({});
+    }, 'SANCTUARY_DIFFICULTIES.push must throw').toThrow(TypeError);
+    expect(() => {
+      (SANCTUARY_DIFFICULTIES[0] as { enemyScaleBp: number }).enemyScaleBp = 99999;
+    }, 'SANCTUARY_DIFFICULTIES[0].enemyScaleBp write must throw').toThrow(TypeError);
+    expect(() => {
+      (SANCTUARY_UNLOCK_RULES as unknown as unknown[]).push({});
+    }, 'SANCTUARY_UNLOCK_RULES.push must throw').toThrow(TypeError);
+    expect(() => {
+      (SANCTUARY_UNLOCK_RULES[0]!.reward as { kind: string }).kind = 'hacked';
+    }, 'SANCTUARY_UNLOCK_RULES[0].reward.kind write must throw').toThrow(TypeError);
+    expect(() => {
+      (SANCTUARY_UNLOCK_RULES[0]!.condition as { kind: string }).kind = 'hacked';
+    }, 'SANCTUARY_UNLOCK_RULES[0].condition.kind write must throw').toThrow(TypeError);
+
+    expect(() => {
+      (ELEMENT_COUNTER as Record<string, string>)['metal'] = 'fire';
+    }, 'ELEMENT_COUNTER.metal write must throw').toThrow(TypeError);
+    expect(() => {
+      (ELEMENT_WEAKNESS as Record<string, string>)['wood'] = 'fire';
+    }, 'ELEMENT_WEAKNESS.wood write must throw').toThrow(TypeError);
+    expect(() => {
+      (CLAN_SUFFIX as Record<string, string>)['corrode'] = 'hacked';
+    }, 'CLAN_SUFFIX.corrode write must throw').toThrow(TypeError);
+    expect(() => {
+      (STAT_BUDGET_BOUNDS as Record<string, unknown>)['common'] = [0, 0];
+    }, 'STAT_BUDGET_BOUNDS.common write must throw').toThrow(TypeError);
+    expect(() => {
+      (STAT_BUDGET_BOUNDS.common as unknown as number[])[0] = 0;
+    }, 'STAT_BUDGET_BOUNDS.common[0] write must throw').toThrow(TypeError);
+    expect(() => {
+      (ELEMENTS as unknown as string[]).push('void');
+    }, 'ELEMENTS.push must throw').toThrow(TypeError);
+  });
+
+  it('freezes all 5 *_BY_ID ReadonlyMaps with slotless Map.prototype protection while preserving full read/iteration/forEach APIs', () => {
+    const mapProtoExt = Map.prototype as unknown as {
+      getOrInsert?: (this: Map<unknown, unknown>, k: unknown, v: unknown) => unknown;
+      getOrInsertComputed?: (this: Map<unknown, unknown>, k: unknown, cb: (k: unknown) => unknown) => unknown;
+    };
+
+    const lookupMaps: ReadonlyArray<
+      readonly [string, ReadonlyMap<string, { readonly id: string }>, readonly { readonly id: string }[]]
+    > = [
+      ['SPECIES_BY_ID', SPECIES_BY_ID, SPECIES],
+      ['SKILLS_BY_ID', SKILLS_BY_ID, SKILLS],
+      ['RELICS_BY_ID', RELICS_BY_ID, RELICS],
+      ['AFFIXES_BY_ID', AFFIXES_BY_ID, AFFIXES],
+      ['ENCOUNTERS_BY_ID', ENCOUNTERS_BY_ID, ENCOUNTERS],
+    ];
+
+    for (const [name, mapObj, sourceItems] of lookupMaps) {
+      const baseline = sourceItems.map((item) => [item.id, item] as const);
+      const firstKey = baseline[0]![0];
+      const firstVal = baseline[0]![1];
+
+      expect(mapObj instanceof Map, `${name} instanceof Map`).toBe(true);
+      expect(Object.isFrozen(mapObj), `${name} must be frozen`).toBe(true);
+      expect(Object.prototype.toString.call(mapObj), `${name} toStringTag`).toBe('[object ReadonlyMap]');
+      expect(mapObj[Symbol.iterator], `${name}[Symbol.iterator] must alias entries`).toBe(mapObj.entries);
+
+      // Descriptor checks
+      const sizeDesc = Object.getOwnPropertyDescriptor(mapObj, 'size');
+      expect(sizeDesc?.configurable, `${name}.size must be non-configurable`).toBe(false);
+      expect(sizeDesc?.enumerable, `${name}.size must be non-enumerable`).toBe(false);
+      expect(typeof sizeDesc?.get, `${name}.size must be a getter`).toBe('function');
+
+      const tagDesc = Object.getOwnPropertyDescriptor(mapObj, Symbol.toStringTag);
+      expect(tagDesc?.value, `${name}[Symbol.toStringTag]`).toBe('ReadonlyMap');
+      expect(tagDesc?.writable, `${name}[Symbol.toStringTag] non-writable`).toBe(false);
+      expect(tagDesc?.configurable, `${name}[Symbol.toStringTag] non-configurable`).toBe(false);
+
+      for (const prop of [
+        'get',
+        'has',
+        'keys',
+        'values',
+        'entries',
+        'forEach',
+        'set',
+        'delete',
+        'clear',
+        'getOrInsert',
+        'getOrInsertComputed',
+        Symbol.iterator,
+      ] as const) {
+        const desc = Object.getOwnPropertyDescriptor(mapObj, prop);
+        expect(desc?.writable, `${name}.${String(prop)} must be non-writable`).toBe(false);
+        expect(desc?.configurable, `${name}.${String(prop)} must be non-configurable`).toBe(false);
+        expect(desc?.enumerable, `${name}.${String(prop)} must be non-enumerable`).toBe(false);
+      }
+
+      // Read API parity
+      expect(mapObj.size, `${name}.size`).toBe(baseline.length);
+      expect(mapObj.has(firstKey), `${name}.has(firstKey)`).toBe(true);
+      expect(mapObj.has('__nonexistent__'), `${name}.has(missing)`).toBe(false);
+      expect(mapObj.get(firstKey), `${name}.get(firstKey)`).toBe(firstVal);
+      expect(mapObj.get('__nonexistent__'), `${name}.get(missing)`).toBeUndefined();
+      expect([...mapObj.keys()], `${name}.keys()`).toEqual(baseline.map(([k]) => k));
+      expect([...mapObj.values()], `${name}.values()`).toEqual(baseline.map(([, v]) => v));
+      expect([...mapObj.entries()], `${name}.entries()`).toEqual(baseline);
+      expect([...mapObj], `${name}[Symbol.iterator]()`).toEqual(baseline);
+
+      // forEach passes exposed frozen Map as 3rd arg (NEVER private backing) and preserves thisArg
+      const thisMarker = { tag: name };
+      const visited: Array<readonly [string, { readonly id: string }]> = [];
+      mapObj.forEach(function (this: unknown, value, key, mapArg) {
+        expect(this).toBe(thisMarker);
+        expect(mapArg).toBe(mapObj);
+        if (visited.length === 0) {
+          expect(() => (mapArg as Map<string, unknown>).clear()).toThrow(TypeError);
+        }
+        visited.push([key, value] as const);
+      }, thisMarker);
+      expect(visited).toEqual(baseline);
+
+      // Direct mutators MUST throw TypeError
+      const mutable = mapObj as Map<string, unknown> & {
+        getOrInsert: (k: string, v: unknown) => unknown;
+        getOrInsertComputed: (k: string, cb: (k: string) => unknown) => unknown;
+      };
+      expect(() => mutable.set('__evil__', firstVal), `${name}.set must throw`).toThrow(TypeError);
+      expect(() => mutable.delete(firstKey), `${name}.delete must throw`).toThrow(TypeError);
+      expect(() => mutable.clear(), `${name}.clear must throw`).toThrow(TypeError);
+      expect(() => mutable.getOrInsert('__evil__', firstVal), `${name}.getOrInsert must throw`).toThrow(
+        TypeError,
+      );
+      let callbackInvoked = false;
+      expect(
+        () =>
+          mutable.getOrInsertComputed('__evil__', () => {
+            callbackInvoked = true;
+            return firstVal;
+          }),
+        `${name}.getOrInsertComputed must throw`,
+      ).toThrow(TypeError);
+      expect(callbackInvoked, `${name}.getOrInsertComputed must throw before invoking callback`).toBe(false);
+
+      expect(() => {
+        (mapObj as unknown as Record<string, unknown>)['get'] = () => undefined;
+      }, `${name} own-property overwrite must throw`).toThrow(TypeError);
+      expect(() => {
+        (mapObj as unknown as Record<string, unknown>)['__injected__'] = 1;
+      }, `${name} own-property addition must throw`).toThrow(TypeError);
+
+      // Prototype slot-bypass attacks MUST throw TypeError (slotless Map) and leave entries untouched
+      expect(
+        () => Map.prototype.set.call(mapObj, 'x', {}),
+        `${name} rejects Map.prototype.set.call`,
+      ).toThrow(TypeError);
+      expect(
+        () => Map.prototype.delete.call(mapObj, firstKey),
+        `${name} rejects Map.prototype.delete.call`,
+      ).toThrow(TypeError);
+      expect(
+        () => Map.prototype.clear.call(mapObj),
+        `${name} rejects Map.prototype.clear.call`,
+      ).toThrow(TypeError);
+      expect(
+        () => Map.prototype.get.call(mapObj, firstKey),
+        `${name} has no [[MapData]] slot (Map.prototype.get.call throws)`,
+      ).toThrow(TypeError);
+      if (typeof mapProtoExt.getOrInsert === 'function') {
+        expect(
+          () => mapProtoExt.getOrInsert!.call(mapObj as unknown as Map<unknown, unknown>, 'x', {}),
+          `${name} rejects Map.prototype.getOrInsert.call`,
+        ).toThrow(TypeError);
+      }
+      if (typeof mapProtoExt.getOrInsertComputed === 'function') {
+        expect(
+          () =>
+            mapProtoExt.getOrInsertComputed!.call(
+              mapObj as unknown as Map<unknown, unknown>,
+              'x',
+              () => ({}),
+            ),
+          `${name} rejects Map.prototype.getOrInsertComputed.call`,
+        ).toThrow(TypeError);
+      }
+
+      // Verify state is 100% intact after all attacks
+      expect(mapObj.size, `${name}.size intact after attacks`).toBe(baseline.length);
+      expect(mapObj.has(firstKey), `${name}.has(firstKey) intact after attacks`).toBe(true);
+      expect(mapObj.get(firstKey), `${name}.get(firstKey) intact after attacks`).toBe(firstVal);
+      expect(mapObj.has('x'), `${name} has no 'x' after prototype attack`).toBe(false);
+      expect(mapObj.has('__evil__'), `${name} has no '__evil__' after direct attack`).toBe(false);
+      expect([...mapObj], `${name} entries intact after attacks`).toEqual(baseline);
+      assertDeeplyFrozen(mapObj.get(firstKey), `${name}.get(${firstKey})`);
+    }
+  });
+
+  it('hardens deepFreezeData and createImmutableReadonlyMap edge cases (cycles, shallow-frozen parents, TypedArrays, accessors, object keys, cloning, zero leaks)', () => {
+    // 1. Primitives & functions pass through unchanged
+    expect(deepFreezeData(null)).toBeNull();
+    expect(deepFreezeData(undefined)).toBeUndefined();
+    expect(deepFreezeData(42)).toBe(42);
+    expect(deepFreezeData('nightcodex')).toBe('nightcodex');
+    const fn = () => 1;
+    expect(deepFreezeData(fn)).toBe(fn);
+
+    // 2. Cycle-safe recursive freezing
+    type CyclicNode = { label: string; self?: CyclicNode; list: unknown[] };
+    const cyclic: CyclicNode = { label: 'root', list: [] };
+    cyclic.self = cyclic;
+    cyclic.list.push(cyclic);
+    expect(deepFreezeData(cyclic)).toBe(cyclic);
+    expect(Object.isFrozen(cyclic)).toBe(true);
+    expect(Object.isFrozen(cyclic.list)).toBe(true);
+
+    // 3. Shallowly-frozen outer object still freezes unfrozen nested child
+    const nested = { count: 1 };
+    const shallow = Object.freeze({ nested });
+    deepFreezeData(shallow);
+    expect(Object.isFrozen(nested)).toBe(true);
+
+    // 4. Null-prototype object, symbol property, non-enumerable data property, and getter safety
+    const sym = Symbol('hidden');
+    let getterCalls = 0;
+    const tricky = Object.create(null) as Record<PropertyKey, unknown>;
+    tricky['plain'] = { ok: true };
+    Object.defineProperty(tricky, 'nonEnum', {
+      value: { secret: 7 },
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+    tricky[sym] = { tagged: true };
+    Object.defineProperty(tricky, 'bomb', {
+      get() {
+        getterCalls += 1;
+        throw new Error('getter must not be invoked by deepFreezeData');
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    deepFreezeData(tricky);
+    expect(getterCalls).toBe(0);
+    expect(Object.isFrozen(tricky)).toBe(true);
+    expect(Object.isFrozen(tricky['plain'] as object)).toBe(true);
+    expect(Object.isFrozen(tricky['nonEnum'] as object)).toBe(true);
+    expect(Object.isFrozen(tricky[sym] as object)).toBe(true);
+
+    // 5. TypedArray / native Map / Set passthrough does not throw
+    const bytes = new Uint8Array([1, 2, 3]);
+    expect(deepFreezeData(bytes)).toBe(bytes);
+    const rawMap = new Map([['a', 1]]);
+    expect(deepFreezeData(rawMap)).toBe(rawMap);
+    const rawSet = new Set(['a']);
+    expect(deepFreezeData(rawSet)).toBe(rawSet);
+
+    // 6. createImmutableReadonlyMap freezes object keys + nested values, supports empty & duplicate keys, and safe cloning
+    const objKey = { id: 'k1' };
+    const objVal = { nested: [1, 2] };
+    const customMap = createImmutableReadonlyMap([
+      [objKey, { nested: [0] }],
+      [objKey, objVal],
+    ]);
+    expect(customMap.size).toBe(1);
+    expect(customMap.get(objKey)).toBe(objVal);
+    expect(Object.isFrozen(objKey)).toBe(true);
+    expect(Object.isFrozen(objVal)).toBe(true);
+    expect(Object.isFrozen(objVal.nested)).toBe(true);
+    expect(Object.keys(customMap)).toEqual([]);
+
+    const cloned = new Map(customMap);
+    cloned.clear();
+    expect(customMap.size).toBe(1);
+    expect(customMap.get(objKey)).toBe(objVal);
+
+    const emptyMap = createImmutableReadonlyMap<string, number>([]);
+    expect(emptyMap.size).toBe(0);
+    expect(() => emptyMap.forEach(null as unknown as () => void)).toThrow(TypeError);
+
+    // 7. Zero globalThis leaks, zero forbidden terms, zero stray star symbols
+    const globalsBefore = new Set(Object.getOwnPropertyNames(globalThis));
+    expect(SPECIES_BY_ID.size).toBe(SPECIES.length);
+    expect(SKILLS_BY_ID.size).toBe(SKILLS.length);
+    expect(RELICS_BY_ID.size).toBe(RELICS.length);
+    expect(AFFIXES_BY_ID.size).toBe(AFFIXES.length);
+    expect(ENCOUNTERS_BY_ID.size).toBe(ENCOUNTERS.length);
+    const globalsAfter = Object.getOwnPropertyNames(globalThis);
+    expect(globalsAfter.filter((k) => !globalsBefore.has(k))).toEqual([]);
+
+    const immutableSrc = readFileSync(resolve(process.cwd(), 'src/data/immutable.ts'), 'utf8');
+    expect(findForbiddenTerm(immutableSrc)).toBeNull();
+    expect(immutableSrc.includes('\u2605')).toBe(false);
+  });
+
+  it('[R162-8-data][R115-3][R116-3] fails closed on revoked Proxy root/nested/mid-call collections, computeStatBudget, Symbol findForbiddenTerm, and enc.floorMax TOCTOU DoS', () => {
+    const revRoot = Proxy.revocable({}, {});
+    revRoot.revoke();
+    const rootRes = validateDataset(revRoot.proxy as unknown as CodexDataset);
+    expect(rootRes.ok).toBe(false);
+    expect(rootRes.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    expect(rootRes.summary.speciesCount).toBe(0);
+
+    const revArr = Proxy.revocable([] as unknown[], {});
+    revArr.revoke();
+    const revEntry = Proxy.revocable({}, {});
+    revEntry.revoke();
+    const revStrArr = Proxy.revocable(['echo'] as string[], {});
+    revStrArr.revoke();
+
+    const validSpecies = CODEX_DATASET.species[0]!;
+    const validSkill = CODEX_DATASET.skills[0]!;
+    const validRelic = CODEX_DATASET.relics[0]!;
+    const nestedHostile = {
+      species: [revEntry.proxy, { ...validSpecies, skillIds: revStrArr.proxy }],
+      skills: [revEntry.proxy, { ...validSkill, effects: revArr.proxy }],
+      relics: [revEntry.proxy, { ...validRelic, synergyTags: revStrArr.proxy }],
+      affixes: revArr.proxy,
+      encounters: [revEntry.proxy],
+    } as unknown as CodexDataset;
+    let nestedRes: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      nestedRes = validateDataset(nestedHostile);
+    }).not.toThrow();
+    expect(nestedRes!.ok).toBe(false);
+    expect(nestedRes!.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+
+    expect(() => findForbiddenTerm(Symbol('s') as unknown as string)).not.toThrow();
+    expect(findForbiddenTerm(Symbol('s') as unknown as string)).toBeNull();
+
+    const revStats = Proxy.revocable({ hp: 100, atk: 15, def: 12, spd: 12 }, {});
+    revStats.revoke();
+    expect(() => computeStatBudget(revStats.proxy as unknown as Parameters<typeof computeStatBudget>[0])).not.toThrow();
+    expect(Number.isNaN(computeStatBudget(revStats.proxy as unknown as Parameters<typeof computeStatBudget>[0]))).toBe(true);
+
+    let lenReads = 0;
+    const revColl = Proxy.revocable([CODEX_DATASET.skills[0]!], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          lenReads += 1;
+          if (lenReads >= 3) {
+            revColl.revoke();
+            throw new TypeError("Cannot perform 'get' on a proxy that has been revoked");
+          }
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const midRevokeDs = {
+      species: [],
+      skills: revColl.proxy,
+      relics: [],
+      affixes: [],
+      encounters: [],
+    } as unknown as CodexDataset;
+    expect(() => validateDataset(midRevokeDs)).not.toThrow();
+    expect(validateDataset(midRevokeDs).ok).toBe(false);
+
+    // [R116-3] Hostile getter TOCTOU on enc.floorMax must never bypass MAX_VALID_FLOOR or cause CPU/memory DoS
+    let floorMaxReads = 0;
+    const toctouEnc = { ...CODEX_DATASET.encounters[0]! };
+    Object.defineProperty(toctouEnc, 'floorMax', {
+      enumerable: true,
+      get() {
+        floorMaxReads += 1;
+        return floorMaxReads <= 1 ? 1 : 5_000_000;
+      },
+    });
+    const t0 = performance.now();
+    const toctouRes = validateDataset({
+      ...CODEX_DATASET,
+      encounters: [toctouEnc, ...CODEX_DATASET.encounters.slice(1)],
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(floorMaxReads, '[R116-3] enc.floorMax must be read <= 2 times total (single encounter-loop snapshot)').toBeLessThanOrEqual(2);
+    expect(toctouRes.summary.maxFloor, '[R116-3] maxFloor must remain bounded <= 100').toBeLessThanOrEqual(100);
+    expect(toctouRes.errors.some((e) => e.code === 'INVALID_FLOOR_RANGE'), '[R116-3] out-of-range floorMax must emit INVALID_FLOOR_RANGE').toBe(true);
+    expect(elapsedMs, '[R116-3] TOCTOU encounter must validate fast (< 250ms)').toBeLessThan(250);
+  });
+
+  it('[R117-1/2/3] blocks plain-getter & Proxy length TOCTOU DoS / empty-array bypasses / negative-length bypasses / sp.stats NaN budget bypass', () => {
+    const cloneBase = () => ({
+      species: CODEX_DATASET.species.map((s) => ({ ...s })),
+      skills: CODEX_DATASET.skills.map((s) => ({ ...s })),
+      relics: CODEX_DATASET.relics.map((r) => ({ ...r })),
+      affixes: CODEX_DATASET.affixes.map((a) => ({ ...a })),
+      encounters: CODEX_DATASET.encounters.map((e) => ({ ...e })),
+    });
+
+    // 1. [R117-1] Plain-getter TOCTOU on skill.effects (sparse array DoS & empty bypass)
+    {
+      const ds = cloneBase();
+      let reads = 0;
+      const orig = ds.skills[0]!.effects;
+      Object.defineProperty(ds.skills[0]!, 'effects', {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads <= 1 ? orig : new Array(500_000);
+        },
+      });
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(reads, '[R117-1] skill.effects must be read <= 2 times total (scanStrings + single snapshot)').toBeLessThanOrEqual(2);
+      expect(res.errors.length, '[R117-1] skill.effects getter TOCTOU must never emit 500k errors').toBeLessThan(100);
+    }
+
+    // 2. [R117-1] Plain-getter TOCTOU on enc.enemies (sparse DoS & filter re-read bypass)
+    {
+      const ds = cloneBase();
+      let reads = 0;
+      const orig = ds.encounters[0]!.enemies;
+      Object.defineProperty(ds.encounters[0]!, 'enemies', {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads <= 1 ? orig : new Array(500_000);
+        },
+      });
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(reads, '[R117-1] enc.enemies must be read <= 2 times total (scanStrings + single snapshot)').toBeLessThanOrEqual(2);
+      expect(res.errors.length, '[R117-1] enc.enemies getter TOCTOU must never emit 500k errors').toBeLessThan(100);
+    }
+
+    // 3. [R117-1] Plain-getter TOCTOU on sp.skillIds (custom iterable hijack)
+    {
+      const ds = cloneBase();
+      let reads = 0;
+      let customEntriesCalled = false;
+      const orig = ds.species[0]!.skillIds;
+      Object.defineProperty(ds.species[0]!, 'skillIds', {
+        enumerable: true,
+        get() {
+          reads += 1;
+          if (reads <= 2) return orig;
+          return {
+            0: orig[0],
+            1: orig[1],
+            2: orig[2],
+            length: 3,
+            entries() {
+              customEntriesCalled = true;
+              return [
+                [0, orig[0]],
+                [1, orig[1]],
+                [2, orig[2]],
+              ].values();
+            },
+          };
+        },
+      });
+      validateDataset(ds as unknown as CodexDataset);
+      expect(customEntriesCalled, '[R117-1] sp.skillIds must never re-read into an attacker custom .entries()').toBe(false);
+      expect(reads, '[R117-1] sp.skillIds must be read <= 2 times total').toBeLessThanOrEqual(2);
+    }
+
+    // 4. [R117-2] Proxy length TOCTOU on readCollection (skills)
+    {
+      let lenReads = 0;
+      const evilSkills = new Proxy([] as unknown[], {
+        get(t, p, rec) {
+          if (p === 'length') {
+            lenReads += 1;
+            return lenReads <= 1 ? 0 : 500_000;
+          }
+          return Reflect.get(t, p, rec);
+        },
+      });
+      const res = validateDataset({
+        species: [],
+        skills: evilSkills,
+        relics: [],
+        affixes: [],
+        encounters: [],
+      } as unknown as CodexDataset);
+      expect(res.summary.skillCount, '[R117-2] readCollection must read length once').toBe(0);
+      expect(res.errors.length, '[R117-2] readCollection must not emit 500k errors').toBeLessThan(100);
+    }
+
+    // 5. [R117-2] Proxy length TOCTOU on hasOnlyNonEmptyStrings & negative/NaN length bypass on all 5 mandatory arrays
+    {
+      const ds = cloneBase();
+      const evilNeg = new Proxy([] as unknown[], {
+        get(t, p, rec) {
+          return p === 'length' ? -1 : Reflect.get(t, p, rec);
+        },
+      });
+      const evilNaN = new Proxy([] as unknown[], {
+        get(t, p, rec) {
+          return p === 'length' ? Number.NaN : Reflect.get(t, p, rec);
+        },
+      });
+      (ds.skills[0] as Record<string, unknown>).tags = evilNeg;
+      (ds.skills[0] as Record<string, unknown>).effects = evilNeg;
+      (ds.species[0] as Record<string, unknown>).weaknessTags = evilNaN;
+      (ds.relics[0] as Record<string, unknown>).synergyTags = evilNeg;
+      (ds.encounters[0] as Record<string, unknown>).enemies = evilNaN;
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok, '[R117-2] negative/NaN length Proxies must fail validation').toBe(false);
+      expect(res.errors.some((e) => e.path === 'skills[0].tags')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'skills[0].effects')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'species[0].weaknessTags')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'relics[0].synergyTags')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'encounters[0].enemies')).toBe(true);
+    }
+
+    // 6. [R117-3] sp.stats re-read TOCTOU + NaN budget bypass
+    {
+      const ds = cloneBase();
+      let hpReads = 0;
+      ds.species[0] = {
+        ...ds.species[0]!,
+        stats: {
+          get hp() {
+            hpReads += 1;
+            return hpReads <= 2 ? 1000 : Number.NaN;
+          },
+          atk: ds.species[0]!.stats.atk,
+          def: 10,
+          spd: 10,
+        },
+      };
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok, '[R117-3] sp.stats TOCTOU hp=1000->NaN must fail STAT_BUDGET_OUT_OF_RANGE').toBe(false);
+      expect(res.errors.some((e) => e.code === 'STAT_BUDGET_OUT_OF_RANGE')).toBe(true);
+    }
+
+    // 7. [R117-1/2/3] Extra edge cases: empty-array getter bypass, Proxy length TOCTOU on hasOnlyNonEmptyStrings,
+    //    mid-snapshot element revocation, and affix.statMods single-read snapshot
+    {
+      const ds = cloneBase();
+      let effReads = 0;
+      const origEff = ds.skills[0]!.effects;
+      Object.defineProperty(ds.skills[0]!, 'effects', {
+        enumerable: true,
+        get() {
+          effReads += 1;
+          return effReads <= 1 ? origEff : [];
+        },
+      });
+      const resEff = validateDataset(ds as unknown as CodexDataset);
+      expect(effReads, '[R117-1] skill.effects empty bypass must be read <= 2 times').toBeLessThanOrEqual(2);
+      expect(resEff.ok, '[R117-1] empty skill.effects on snapshot read must fail EMPTY_SKILL_EFFECTS').toBe(false);
+      expect(resEff.errors.some((e) => e.code === 'EMPTY_SKILL_EFFECTS')).toBe(true);
+    }
+    {
+      const ds = cloneBase();
+      let tagLenReads = 0;
+      const evilTags = new Proxy(['ok'] as unknown[], {
+        get(t, p, rec) {
+          if (p === 'length') {
+            tagLenReads += 1;
+            return tagLenReads <= 1 ? 1 : 500_000;
+          }
+          if (typeof p === 'string' && /^\d+$/.test(p)) return 'ok';
+          return Reflect.get(t, p, rec);
+        },
+      });
+      (ds.skills[0] as Record<string, unknown>).tags = evilTags;
+      const resTags = validateDataset(ds as unknown as CodexDataset);
+      expect(tagLenReads, '[R117-2] hasOnlyNonEmptyStrings must read length once').toBe(1);
+      expect(resTags.ok).toBe(true);
+    }
+    {
+      const midElem = Proxy.revocable([CODEX_DATASET.skills[0]!], {
+        get(t, p, rec) {
+          if (p === '0') {
+            midElem.revoke();
+            throw new TypeError("Cannot perform 'get' on a proxy that has been revoked");
+          }
+          return Reflect.get(t, p, rec);
+        },
+      });
+      const resMid = validateDataset({
+        species: [],
+        skills: midElem.proxy,
+        relics: [],
+        affixes: [],
+        encounters: [],
+      } as unknown as CodexDataset);
+      expect(resMid.ok).toBe(false);
+      expect(resMid.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'skills')).toBe(true);
+    }
+    {
+      const ds = cloneBase();
+      let modReads = 0;
+      const origMods = ds.affixes[0]!.statMods;
+      Object.defineProperty(ds.affixes[0]!, 'statMods', {
+        enumerable: true,
+        get() {
+          modReads += 1;
+          return modReads <= 2 ? origMods : {};
+        },
+      });
+      const resAff = validateDataset(ds as unknown as CodexDataset);
+      expect(modReads, '[R117-3] affix.statMods must be read <= 2 times total (scanStrings + single snapshot)').toBeLessThanOrEqual(2);
+      expect(resAff.ok).toBe(true);
     }
   });
 });

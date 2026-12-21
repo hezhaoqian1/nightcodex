@@ -1,6 +1,7 @@
+import { deepFreezeData } from './immutable';
 import type { RelicDef } from './types';
 
-export const RELICS: readonly RelicDef[] = [
+export const RELICS: readonly RelicDef[] = deepFreezeData([
   {
     id: 'relic_corrode_censer',
     name: '蚀铜残炉',
@@ -2435,4 +2436,4 @@ export const RELICS: readonly RelicDef[] = [
       '温玉清鸣敛护疏防，全队承受的敌方攻击与回声伤害提高 5%，须凭高频结契速结战局与护盾稳守前排（多件承伤增幅叠加至多 +200% / ×3.00，涵盖敌技、首领绝技与回声，不含腐蚀结算）',
     lore: '古坛祭台遗落的月白单枚玉磬，轻叩一声余韵清寂，可令暴躁夜兽戾气尽散、静候订契。',
   },
-];
+]);

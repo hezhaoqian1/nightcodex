@@ -1,6 +1,7 @@
+import { deepFreezeData } from './immutable';
 import type { EncounterDef } from './types';
 
-export const ENCOUNTERS: readonly EncounterDef[] = [
+export const ENCOUNTERS: readonly EncounterDef[] = deepFreezeData([
   // ========================
   // Floor 1: 残阶初夜 (4 normal + 1 elite)
   // Covers all 8 Common species + 1 Uncommon elite
@@ -2509,4 +2510,4 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     allowEvade: false,
     rewardRelicChoices: 0,
   },
-];
+]);
