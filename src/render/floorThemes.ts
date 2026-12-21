@@ -8761,11 +8761,14 @@ const SCRATCH_CUSTOM_FLOOR_THEME: { -readonly [K in keyof FloorThemeSpec]: Floor
   palette: SCRATCH_CUSTOM_FLOOR_PALETTE,
 };
 
+let customFloorThemeScratchInUse = false;
+
 /**
  * Validates and single-reads `theme.motif`, `theme.palette`, and every palette token once
- * inside `try/catch` into a zero-allocation scratch snapshot (with O(1) identity fast path
- * for canonical frozen `FLOOR_THEMES[1..5]`), eliminating throwing-getter crashes and TOCTOU
- * drift across `drawThemedFloorSurface` and `drawThemedWallCapRelief`.
+ * inside `try/catch` into a zero-allocation scratch snapshot when non-reentrant (with O(1)
+ * identity fast path for canonical frozen `FLOOR_THEMES[1..5]`, and an isolated plain object
+ * snapshot under nested re-entrancy), eliminating throwing-getter crashes, TOCTOU drift, and
+ * re-entrant scratch corruption across `drawThemedFloorSurface` and `drawThemedWallCapRelief`.
  */
 function resolveSafeFloorThemeSnapshot(theme: unknown): FloorThemeSpec | null {
   if (theme === FLOOR_THEMES[1]) return FLOOR_THEMES[1];
@@ -8842,25 +8845,54 @@ function resolveSafeFloorThemeSnapshot(theme: unknown): FloorThemeSpec | null {
     ) {
       return null;
     }
-    SCRATCH_CUSTOM_FLOOR_PALETTE.abyssBg = abyssBg;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.abyssGlint = abyssGlint;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.floorBase = floorBase;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.floorWash = floorWash;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.wallFace = wallFace;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.wallCap = wallCap;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.wallShadowInk = wallShadowInk;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimSubtle = wallTrimSubtle;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimStrong = wallTrimStrong;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.wallRimColor = wallRimColor;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.accentDark = accentDark;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.accentMid = accentMid;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.accentBright = accentBright;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.crackInk = crackInk;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCorePrimary = lanternCorePrimary;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreBright = lanternCoreBright;
-    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreMuted = lanternCoreMuted;
-    SCRATCH_CUSTOM_FLOOR_THEME.motif = motif as FloorSurfaceMotif;
-    return SCRATCH_CUSTOM_FLOOR_THEME;
+    if (!customFloorThemeScratchInUse) {
+      customFloorThemeScratchInUse = true;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.abyssBg = abyssBg;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.abyssGlint = abyssGlint;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.floorBase = floorBase;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.floorWash = floorWash;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.wallFace = wallFace;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.wallCap = wallCap;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.wallShadowInk = wallShadowInk;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimSubtle = wallTrimSubtle;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimStrong = wallTrimStrong;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.wallRimColor = wallRimColor;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.accentDark = accentDark;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.accentMid = accentMid;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.accentBright = accentBright;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.crackInk = crackInk;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCorePrimary = lanternCorePrimary;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreBright = lanternCoreBright;
+      SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreMuted = lanternCoreMuted;
+      SCRATCH_CUSTOM_FLOOR_THEME.motif = motif as FloorSurfaceMotif;
+      return SCRATCH_CUSTOM_FLOOR_THEME;
+    }
+    return {
+      floor: 1,
+      id: 'courtyard',
+      title: '',
+      englishTitle: '',
+      motif: motif as FloorSurfaceMotif,
+      palette: {
+        abyssBg,
+        abyssGlint,
+        floorBase,
+        floorWash,
+        wallFace,
+        wallCap,
+        wallShadowInk,
+        wallTrimSubtle,
+        wallTrimStrong,
+        wallRimColor,
+        accentDark,
+        accentMid,
+        accentBright,
+        crackInk,
+        lanternCorePrimary,
+        lanternCoreBright,
+        lanternCoreMuted,
+      },
+    };
   } catch {
     return null;
   }
@@ -8937,10 +8969,6 @@ export function drawThemedFloorSurface(
   ) {
     return;
   }
-  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
-  if (safeTheme === null) {
-    return;
-  }
   const scale = size / TILE_METRICS.size;
   if (
     !Number.isFinite(x * 2) ||
@@ -8957,28 +8985,40 @@ export function drawThemedFloorSurface(
   ) {
     return;
   }
-  const prevDash = clearActiveStrokeDash(ctx);
+  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
+  if (safeTheme === null) {
+    return;
+  }
+  const prevTileRngState = tileRngState;
   try {
-    switch (safeTheme.motif) {
-      case 'stele_slab':
-        drawSteleCloisterFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-        return;
-      case 'seal_grid':
-        drawSealCourtFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-        return;
-      case 'aqueduct_grate':
-        drawAqueductFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-        return;
-      case 'bell_arc':
-        drawBellGalleryFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-        return;
-      case 'flagstone':
-      default:
-        drawCourtyardFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+    const prevDash = clearActiveStrokeDash(ctx);
+    try {
+      switch (safeTheme.motif) {
+        case 'stele_slab':
+          drawSteleCloisterFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+          return;
+        case 'seal_grid':
+          drawSealCourtFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+          return;
+        case 'aqueduct_grate':
+          drawAqueductFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+          return;
+        case 'bell_arc':
+          drawBellGalleryFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+          return;
+        case 'flagstone':
+        default:
+          drawCourtyardFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+      }
+    } finally {
+      if (prevDash !== null) {
+        restoreActiveStrokeDash(ctx, prevDash);
+      }
     }
   } finally {
-    if (prevDash !== null) {
-      restoreActiveStrokeDash(ctx, prevDash);
+    tileRngState = prevTileRngState;
+    if (safeTheme === SCRATCH_CUSTOM_FLOOR_THEME) {
+      customFloorThemeScratchInUse = false;
     }
   }
 }
@@ -10443,10 +10483,6 @@ export function drawThemedWallCapRelief(
   ) {
     return;
   }
-  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
-  if (safeTheme === null) {
-    return;
-  }
   const padX = size * 0.16;
   const padY = capH * 0.22;
   const rx = x + padX;
@@ -10456,65 +10492,75 @@ export function drawThemedWallCapRelief(
   if (rw < 6 || rh < 4) {
     return;
   }
+  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
+  if (safeTheme === null) {
+    return;
+  }
 
-  const motif = safeTheme.motif;
-  const p = safeTheme.palette;
-  const prevLineCap = ctx.lineCap;
-  const prevLineJoin = ctx.lineJoin;
-  const prevLineWidth = ctx.lineWidth;
-  const prevStrokeStyle = ctx.strokeStyle;
-  const prevDash = clearActiveStrokeDash(ctx);
   try {
-    if (motif === 'flagstone' && variant !== 0) {
-      // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
-      // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
-      drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
-      return;
-    }
-    if (motif === 'stele_slab' && variant !== 0) {
-      drawSteleCloisterWallCapPedimentRelief(ctx, p, rx, ry, rw, rh, scale);
-      return;
-    }
-    if (motif === 'seal_grid' && variant !== 0) {
-      drawSealCourtWallCapCofferRelief(ctx, p, rx, ry, rw, rh, scale);
-      return;
-    }
-    if (motif === 'aqueduct_grate' && variant !== 0) {
-      drawAqueductWallCapWeirRelief(ctx, p, rx, ry, rw, rh, scale, padX, padY);
-      return;
-    }
-    if (motif === 'bell_arc' && variant !== 0) {
-      drawBellGalleryWallCapArchitraveRelief(ctx, p, rx, ry, rw, rh, scale);
-      return;
-    }
+    const motif = safeTheme.motif;
+    const p = safeTheme.palette;
+    const prevLineCap = ctx.lineCap;
+    const prevLineJoin = ctx.lineJoin;
+    const prevLineWidth = ctx.lineWidth;
+    const prevStrokeStyle = ctx.strokeStyle;
+    const prevDash = clearActiveStrokeDash(ctx);
+    try {
+      if (motif === 'flagstone' && variant !== 0) {
+        // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
+        // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
+        drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
+        return;
+      }
+      if (motif === 'stele_slab' && variant !== 0) {
+        drawSteleCloisterWallCapPedimentRelief(ctx, p, rx, ry, rw, rh, scale);
+        return;
+      }
+      if (motif === 'seal_grid' && variant !== 0) {
+        drawSealCourtWallCapCofferRelief(ctx, p, rx, ry, rw, rh, scale);
+        return;
+      }
+      if (motif === 'aqueduct_grate' && variant !== 0) {
+        drawAqueductWallCapWeirRelief(ctx, p, rx, ry, rw, rh, scale, padX, padY);
+        return;
+      }
+      if (motif === 'bell_arc' && variant !== 0) {
+        drawBellGalleryWallCapArchitraveRelief(ctx, p, rx, ry, rw, rh, scale);
+        return;
+      }
 
-    // Clamp grooveW and relief offset relative to padX/padY/rw/rh so extreme caller scales
-    // never push painted strokes (+-0.5*lineWidth square/miter caps) outside [x, x+size] x [y, y+capH],
-    // while leaving normal 12..64px (scale = size/48) & aspect-ratio baseline geometry 100% unchanged.
-    const padMin = Math.min(padX, padY);
-    const maxGrooveW = Math.min(padMin * 1.15, rw * 0.24, rh * 0.32);
-    const grooveW = Math.min(Math.max(0.9, 1.05 * scale), maxGrooveW);
-    const halfGrooveW = grooveW * 0.5;
-    // Account for both orthogonal +-0.5*lineWidth square/miter caps (padX) and rotated
-    // 67.5deg polyline arch-base square caps (<= 1.307*halfGrooveW along padY when ctx.arc is absent).
-    const maxOffset = Math.max(0, Math.min(padX * 0.9999 - halfGrooveW, padY * 0.9999 - halfGrooveW * 1.31));
-    const offset = Math.min(0.8 * scale, maxOffset);
+      // Clamp grooveW and relief offset relative to padX/padY/rw/rh so extreme caller scales
+      // never push painted strokes (+-0.5*lineWidth square/miter caps) outside [x, x+size] x [y, y+capH],
+      // while leaving normal 12..64px (scale = size/48) & aspect-ratio baseline geometry 100% unchanged.
+      const padMin = Math.min(padX, padY);
+      const maxGrooveW = Math.min(padMin * 1.15, rw * 0.24, rh * 0.32);
+      const grooveW = Math.min(Math.max(0.9, 1.05 * scale), maxGrooveW);
+      const halfGrooveW = grooveW * 0.5;
+      // Account for both orthogonal +-0.5*lineWidth square/miter caps (padX) and rotated
+      // 67.5deg polyline arch-base square caps (<= 1.307*halfGrooveW along padY when ctx.arc is absent).
+      const maxOffset = Math.max(0, Math.min(padX * 0.9999 - halfGrooveW, padY * 0.9999 - halfGrooveW * 1.31));
+      const offset = Math.min(0.8 * scale, maxOffset);
 
-    ctx.lineCap = 'square';
-    ctx.lineJoin = 'miter';
-    ctx.lineWidth = grooveW;
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-    traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, offset, offset);
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+      ctx.lineWidth = grooveW;
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+      traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, offset, offset);
 
-    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
-    traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, 0, 0);
+      ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
+      traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, 0, 0);
+    } finally {
+      ctx.lineCap = prevLineCap;
+      ctx.lineJoin = prevLineJoin;
+      ctx.lineWidth = prevLineWidth;
+      ctx.strokeStyle = prevStrokeStyle;
+      if (prevDash !== null) {
+        restoreActiveStrokeDash(ctx, prevDash);
+      }
+    }
   } finally {
-    ctx.lineCap = prevLineCap;
-    ctx.lineJoin = prevLineJoin;
-    ctx.lineWidth = prevLineWidth;
-    ctx.strokeStyle = prevStrokeStyle;
-    if (prevDash !== null) {
-      restoreActiveStrokeDash(ctx, prevDash);
+    if (safeTheme === SCRATCH_CUSTOM_FLOOR_THEME) {
+      customFloorThemeScratchInUse = false;
     }
   }
 }
