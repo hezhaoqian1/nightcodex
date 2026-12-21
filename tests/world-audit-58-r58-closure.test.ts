@@ -531,15 +531,16 @@ describe('[WORLD-AUD-58.1][P1] 5F static motifs & Pass 2c subtractive chime-wave
 
     const strong036 = withAlpha(p5.wallTrimStrong, 0.36);
     const strong022 = withAlpha(p5.wallTrimStrong, 0.22);
-    const strong016 = withAlpha(p5.wallTrimStrong, 0.16);
-    const strong009 = withAlpha(p5.wallTrimStrong, 0.09);
+    const strong007 = withAlpha(p5.wallTrimStrong, 0.07);
+    const strong006 = withAlpha(p5.wallTrimStrong, 0.06);
+    const strong005 = withAlpha(p5.wallTrimStrong, 0.05);
     const accent020 = withAlpha(p5.accentBright, 0.2);
     const ember020 = withAlpha(PALETTE.clanEmber, 0.2);
-    const accent006 = withAlpha(p5.accentBright, 0.06);
-    const ember006 = withAlpha(PALETTE.clanEmber, 0.06);
+    const accent003 = withAlpha(p5.accentBright, 0.03);
+    const ember003 = withAlpha(PALETTE.clanEmber, 0.03);
 
-    // 5F Room sweep (8x8 at 48px): NW chamfer bevel & tuning-node clasps/keystones emit 0.09, zero 0.36;
-    // resolveBellRingStrokeStyle emits accentBright@0.06 & clanEmber@0.06, zero 0.20.
+    // 5F Room sweep (8x8 at 48px): NW chamfer bevel emits 0.06 & tuning-node clasps/keystones emit 0.07 (R64 [64.3] + R2), zero 0.36;
+    // resolveBellRingStrokeStyle emits accentBright@0.03 & clanEmber@0.03, zero 0.20.
     const roomStyles = new Set<string>();
     for (let gy = 0; gy < 8; gy += 1) {
       for (let gx = 0; gx < 8; gx += 1) {
@@ -548,15 +549,16 @@ describe('[WORLD-AUD-58.1][P1] 5F static motifs & Pass 2c subtractive chime-wave
         for (const s of rec.styles) roomStyles.add(s);
       }
     }
-    expect(roomStyles.has(strong009)).toBe(true);
+    expect(roomStyles.has(strong007)).toBe(true);
+    expect(roomStyles.has(strong006)).toBe(true);
     expect(roomStyles.has(strong036)).toBe(false);
-    expect(roomStyles.has(accent006)).toBe(true);
-    expect(roomStyles.has(ember006)).toBe(true);
+    expect(roomStyles.has(accent003)).toBe(true);
+    expect(roomStyles.has(ember003)).toBe(true);
     expect(roomStyles.has(accent020)).toBe(false);
     expect(roomStyles.has(ember020)).toBe(false);
 
-    // 5F Corridor sweep (horizontal & vertical): curbs/spineCrown emit 0.16, spineInner/ribCrest emit 0.09,
-    // zero 0.36 & zero 0.22; resolveBellRingStrokeStyle emits 0.06, zero 0.20.
+    // 5F Corridor sweep (horizontal & vertical): curbs/spineCrown emit 0.07, spineInner/ribCrest emit 0.05,
+    // zero 0.36 & zero 0.22; resolveBellRingStrokeStyle emits 0.05, zero 0.20.
     const corrStyles = new Set<string>();
     for (const axis of ['horizontal', 'vertical'] as const) {
       for (let i = 0; i < 16; i += 1) {
@@ -565,8 +567,8 @@ describe('[WORLD-AUD-58.1][P1] 5F static motifs & Pass 2c subtractive chime-wave
         for (const s of rec.styles) corrStyles.add(s);
       }
     }
-    expect(corrStyles.has(strong016)).toBe(true);
-    expect(corrStyles.has(strong009)).toBe(true);
+    expect(corrStyles.has(strong007)).toBe(true);
+    expect(corrStyles.has(strong005)).toBe(true);
     expect(corrStyles.has(strong036)).toBe(false);
     expect(corrStyles.has(strong022)).toBe(false);
     expect(corrStyles.has(accent020)).toBe(false);
@@ -907,9 +909,9 @@ describe('[WORLD-AUD-58.3][P1] 4F corridor triple-stack & causewayStone / sluice
     const oldCurbLip = withAlpha(p4.wallTrimSubtle, 0.38);
     const oldCurbGlint = withAlpha(p4.wallTrimStrong, 0.18);
     const oldWeepCheek = withAlpha(p4.wallTrimSubtle, 0.42);
-    const newCurbLip = withAlpha(p4.wallTrimSubtle, 0.2);
-    const newCurbGlint = withAlpha(p4.wallTrimStrong, 0.07);
-    const newWeepCheek = withAlpha(p4.wallTrimSubtle, 0.18);
+    const newCurbLip = withAlpha(p4.wallTrimSubtle, 0.07);
+    const newCurbGlint = withAlpha(p4.wallTrimStrong, 0.02);
+    const newWeepCheek = withAlpha(p4.wallTrimSubtle, 0.05);
 
     const corrStyles = new Set<string>();
     for (const axis of ['horizontal', 'vertical'] as const) {

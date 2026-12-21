@@ -1160,13 +1160,14 @@ describe('[WORLD-AUD-59.2][P1] Independent single-axis viewport culling across 1
 
 describe('[WORLD-AUD-59.3][P1] Exact 1F Hearth Glow coordinates & exact-integer emitter precedence across 1F/2F/5F overlays', () => {
   it('3a. 1F Hearth Glow aligns fractional cells to exact normX/normY (0 FoW bleed onto adjacent hidden wall) & upgrades fractional duplicates to exact integer', () => {
-    // Fractional visible lantern at (2.4, 2.0) beside hidden wall at (2, 2):
+    // Fractional visible lantern at (2.4, 2.0) beside adjacent hidden wall at (1, 2):
     // must clip & draw strictly inside [2.4*48, 3.4*48] x [2*48, 3*48] = [115.2, 163.2] x [96, 144]
+    // (while exact co-bucket hidden wall at (2, 2) tombstones (2.4, 2.0) per [R67-1])
     const fracRec = createRecorder();
     drawCourtyardHearthGlowOverlay(
       fracRec.ctx,
       [
-        makeCell(2, 2, { walkable: false, fog: 'hidden', hasLantern: false }),
+        makeCell(1, 2, { walkable: false, fog: 'hidden', hasLantern: false }),
         makeCell(2.4, 2.0, { walkable: true, fog: 'visible', hasLantern: true }),
       ],
       0,
@@ -1185,6 +1186,25 @@ describe('[WORLD-AUD-59.3][P1] Exact 1F Hearth Glow coordinates & exact-integer 
     const fracFill = fracRec.fills.find((f) => f.style === COURTYARD_HEARTH_AMBER_WASH);
     expect(fracFill).toBeDefined();
     expect(fracFill?.cx).toBeCloseTo((2.4 + 0.5) * TILE_SIZE, 6);
+
+    const exactBlockedFracRec = createRecorder();
+    drawCourtyardHearthGlowOverlay(
+      exactBlockedFracRec.ctx,
+      [
+        makeCell(2, 2, { walkable: false, fog: 'hidden', hasLantern: false }),
+        makeCell(2.4, 2.0, { walkable: true, fog: 'visible', hasLantern: true }),
+      ],
+      0,
+      0,
+      TILE_SIZE,
+      FLOOR_THEMES[1],
+      1.1,
+      undefined,
+      undefined,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    expect(exactBlockedFracRec.fills).toHaveLength(0);
 
     // Focal duplicate precedence: [lantern(2.3, 2.0), lantern(2, 2)] -> exact integer center (2.5 * 48 = 120)
     const focalDupRec = createRecorder();

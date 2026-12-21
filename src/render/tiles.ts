@@ -232,7 +232,7 @@ const MAX_PATROL_LANTERN_POOL = 64;
 const SCRATCH_PATROL_LANTERN_POOL: ResolvedPatrolLantern[] = [];
 const SCRATCH_VISIBLE_PATROL_LANTERNS: ResolvedPatrolLantern[] = [];
 /** Reusable flat `[normX, normY]` scratch for reverse exact-coord tombstoning across 3F patrol lantern passes (cleared at entry, in finally, and in releaseTileFloorCache). */
-const SCRATCH_PATROL_LANTERN_SEEN_COORDS: number[] = [];
+let SCRATCH_PATROL_LANTERN_SEEN_COORDS: number[] = [];
 
 interface ResolvedSteleBrazier {
   x: number;
@@ -327,12 +327,70 @@ const SCRATCH_APRON_ALL_CELLS_LOOKUP = new Map<number | string, DungeonRenderCel
  * `drawBellGalleryResonanceOverlay`); always cleared in `finally` and `releaseTileFloorCache()`
  * so zero cell references are retained across frames.
  */
-const SCRATCH_COURTYARD_DEDUP_MAP = new Map<number | string, number>();
-const SCRATCH_COURTYARD_DEDUP_SLOTS: (DungeonRenderCell | null)[] = [];
-const SCRATCH_COURTYARD_DEDUP_CELLS: DungeonRenderCell[] = [];
-const SCRATCH_COURTYARD_DEDUP_XY: number[] = [];
-const SCRATCH_COURTYARD_LANTERN_DEDUP_MAP = new Map<number | string, DungeonRenderCell | null>();
-const SCRATCH_COURTYARD_DEDUP_LANTERNS: DungeonRenderCell[] = [];
+let SCRATCH_COURTYARD_DEDUP_MAP = new Map<number | string, number>();
+let SCRATCH_COURTYARD_DEDUP_SLOTS: (DungeonRenderCell | null)[] = [];
+let SCRATCH_COURTYARD_DEDUP_CELLS: DungeonRenderCell[] = [];
+let SCRATCH_COURTYARD_DEDUP_XY: number[] = [];
+let SCRATCH_COURTYARD_EXACT_VISIBLE_MAP = new Map<number | string, DungeonRenderCell | null>();
+let SCRATCH_COURTYARD_LANTERN_DEDUP_MAP = new Map<number | string, DungeonRenderCell | null>();
+let SCRATCH_COURTYARD_DEDUP_LANTERNS: DungeonRenderCell[] = [];
+
+interface CourtyardDedupScratchSnapshot {
+  readonly dedupMap: Map<number | string, number>;
+  readonly dedupSlots: (DungeonRenderCell | null)[];
+  readonly dedupCells: DungeonRenderCell[];
+  readonly dedupXy: number[];
+  readonly exactVisibleMap: Map<number | string, DungeonRenderCell | null>;
+  readonly lanternDedupMap: Map<number | string, DungeonRenderCell | null>;
+  readonly dedupLanterns: DungeonRenderCell[];
+}
+
+let courtyardDedupScratchInUse = false;
+
+function enterCourtyardDedupScratch(): CourtyardDedupScratchSnapshot | null {
+  if (!courtyardDedupScratchInUse) {
+    courtyardDedupScratchInUse = true;
+    return null;
+  }
+  const prev: CourtyardDedupScratchSnapshot = {
+    dedupMap: SCRATCH_COURTYARD_DEDUP_MAP,
+    dedupSlots: SCRATCH_COURTYARD_DEDUP_SLOTS,
+    dedupCells: SCRATCH_COURTYARD_DEDUP_CELLS,
+    dedupXy: SCRATCH_COURTYARD_DEDUP_XY,
+    exactVisibleMap: SCRATCH_COURTYARD_EXACT_VISIBLE_MAP,
+    lanternDedupMap: SCRATCH_COURTYARD_LANTERN_DEDUP_MAP,
+    dedupLanterns: SCRATCH_COURTYARD_DEDUP_LANTERNS,
+  };
+  SCRATCH_COURTYARD_DEDUP_MAP = new Map<number | string, number>();
+  SCRATCH_COURTYARD_DEDUP_SLOTS = [];
+  SCRATCH_COURTYARD_DEDUP_CELLS = [];
+  SCRATCH_COURTYARD_DEDUP_XY = [];
+  SCRATCH_COURTYARD_EXACT_VISIBLE_MAP = new Map<number | string, DungeonRenderCell | null>();
+  SCRATCH_COURTYARD_LANTERN_DEDUP_MAP = new Map<number | string, DungeonRenderCell | null>();
+  SCRATCH_COURTYARD_DEDUP_LANTERNS = [];
+  return prev;
+}
+
+function exitCourtyardDedupScratch(prev: CourtyardDedupScratchSnapshot | null): void {
+  if (prev === null) {
+    SCRATCH_COURTYARD_DEDUP_MAP.clear();
+    SCRATCH_COURTYARD_DEDUP_SLOTS.length = 0;
+    SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
+    SCRATCH_COURTYARD_DEDUP_XY.length = 0;
+    SCRATCH_COURTYARD_EXACT_VISIBLE_MAP.clear();
+    SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
+    SCRATCH_COURTYARD_DEDUP_LANTERNS.length = 0;
+    courtyardDedupScratchInUse = false;
+    return;
+  }
+  SCRATCH_COURTYARD_DEDUP_MAP = prev.dedupMap;
+  SCRATCH_COURTYARD_DEDUP_SLOTS = prev.dedupSlots;
+  SCRATCH_COURTYARD_DEDUP_CELLS = prev.dedupCells;
+  SCRATCH_COURTYARD_DEDUP_XY = prev.dedupXy;
+  SCRATCH_COURTYARD_EXACT_VISIBLE_MAP = prev.exactVisibleMap;
+  SCRATCH_COURTYARD_LANTERN_DEDUP_MAP = prev.lanternDedupMap;
+  SCRATCH_COURTYARD_DEDUP_LANTERNS = prev.dedupLanterns;
+}
 
 function normalizeFogState(rawFog: unknown): FogState {
   return rawFog === 'visible' ? 'visible' : rawFog === 'explored' ? 'explored' : 'hidden';
@@ -606,21 +664,79 @@ const MAX_COURTYARD_PRE_AMBIENT_EMITTERS = 6;
 /** Flat stride per emitter in SCRATCH_COURTYARD_MOTE_XY: [cx, cy, seedFrac, peakAlpha, gx, gy]. */
 const COURTYARD_MOTE_STRIDE = 6;
 /** Reusable flat numeric scratch storage for 1F warm lantern-mote emitters (zero per-frame heap allocations). */
-const SCRATCH_COURTYARD_MOTE_XY: number[] = [];
+let SCRATCH_COURTYARD_MOTE_XY: number[] = [];
 /** Reusable flat numeric scratch storage for up to 2 overflow focal/sconce/player emitters backfilled when < 2 far dark plinths exist. */
-const SCRATCH_COURTYARD_OVERFLOW_FOCAL: number[] = [];
+let SCRATCH_COURTYARD_OVERFLOW_FOCAL: number[] = [];
 /** Reusable flat numeric scratch storage for near/lit sparse courtyard plinth candidates backfilled after overflow focal emitters. */
-const SCRATCH_COURTYARD_NEAR_PLINTHS: number[] = [];
+let SCRATCH_COURTYARD_NEAR_PLINTHS: number[] = [];
 /** Flat stride per visible 1F warm light source in SCRATCH_COURTYARD_LIGHT_SOURCES: [lx, ly, radiusTiles]. */
 const COURTYARD_LIGHT_SOURCE_STRIDE = 3;
 /** Reusable flat numeric scratch storage for visible 1F lantern & wall-sconce warm light pools (zero per-frame heap allocations). */
-const SCRATCH_COURTYARD_LIGHT_SOURCES: number[] = [];
+let SCRATCH_COURTYARD_LIGHT_SOURCES: number[] = [];
 /** Flat stride per precomputed courtyard mote in SCRATCH_COURTYARD_MOTE_DRAWS: [mx, my, haloAlpha, coreAlpha]. */
 const COURTYARD_MOTE_DRAW_STRIDE = 4;
 /** Reusable flat numeric scratch storage for precomputed 1F courtyard mote draws (zero per-frame heap allocations). */
-const SCRATCH_COURTYARD_MOTE_DRAWS: number[] = [];
+let SCRATCH_COURTYARD_MOTE_DRAWS: number[] = [];
 /** Reusable flat numeric scratch storage for 1F courtyard clip-rect filtering & horizontal run-merging. */
-const SCRATCH_COURTYARD_MOTE_CLIP_CELLS: number[] = [];
+let SCRATCH_COURTYARD_MOTE_CLIP_CELLS: number[] = [];
+
+interface CourtyardMoteScratchSnapshot {
+  readonly xy: number[];
+  readonly overflowFocal: number[];
+  readonly nearPlinths: number[];
+  readonly lightSources: number[];
+  readonly draws: number[];
+  readonly clipCells: number[];
+}
+
+let courtyardMoteScratchInUse = false;
+
+function enterCourtyardMoteScratch(): CourtyardMoteScratchSnapshot | null {
+  if (!courtyardMoteScratchInUse) {
+    courtyardMoteScratchInUse = true;
+    SCRATCH_COURTYARD_MOTE_XY.length = 0;
+    SCRATCH_COURTYARD_OVERFLOW_FOCAL.length = 0;
+    SCRATCH_COURTYARD_NEAR_PLINTHS.length = 0;
+    SCRATCH_COURTYARD_LIGHT_SOURCES.length = 0;
+    SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+    SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
+    return null;
+  }
+  const prev: CourtyardMoteScratchSnapshot = {
+    xy: SCRATCH_COURTYARD_MOTE_XY,
+    overflowFocal: SCRATCH_COURTYARD_OVERFLOW_FOCAL,
+    nearPlinths: SCRATCH_COURTYARD_NEAR_PLINTHS,
+    lightSources: SCRATCH_COURTYARD_LIGHT_SOURCES,
+    draws: SCRATCH_COURTYARD_MOTE_DRAWS,
+    clipCells: SCRATCH_COURTYARD_MOTE_CLIP_CELLS,
+  };
+  SCRATCH_COURTYARD_MOTE_XY = [];
+  SCRATCH_COURTYARD_OVERFLOW_FOCAL = [];
+  SCRATCH_COURTYARD_NEAR_PLINTHS = [];
+  SCRATCH_COURTYARD_LIGHT_SOURCES = [];
+  SCRATCH_COURTYARD_MOTE_DRAWS = [];
+  SCRATCH_COURTYARD_MOTE_CLIP_CELLS = [];
+  return prev;
+}
+
+function exitCourtyardMoteScratch(prev: CourtyardMoteScratchSnapshot | null): void {
+  if (prev === null) {
+    SCRATCH_COURTYARD_MOTE_XY.length = 0;
+    SCRATCH_COURTYARD_OVERFLOW_FOCAL.length = 0;
+    SCRATCH_COURTYARD_NEAR_PLINTHS.length = 0;
+    SCRATCH_COURTYARD_LIGHT_SOURCES.length = 0;
+    SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+    SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
+    courtyardMoteScratchInUse = false;
+    return;
+  }
+  SCRATCH_COURTYARD_MOTE_XY = prev.xy;
+  SCRATCH_COURTYARD_OVERFLOW_FOCAL = prev.overflowFocal;
+  SCRATCH_COURTYARD_NEAR_PLINTHS = prev.nearPlinths;
+  SCRATCH_COURTYARD_LIGHT_SOURCES = prev.lightSources;
+  SCRATCH_COURTYARD_MOTE_DRAWS = prev.draws;
+  SCRATCH_COURTYARD_MOTE_CLIP_CELLS = prev.clipCells;
+}
 
 const COURTYARD_MOTE_PERIOD_SEC = 4.2;
 const COURTYARD_MOTE_COUNT_PER_EMITTER = 3;
@@ -675,17 +791,121 @@ const COURTYARD_HEARTH_EMITTER_STRIDE = 5;
 /** Flat stride per precomputed hearth draw in SCRATCH_COURTYARD_HEARTH_DRAWS: [cx, cy, alphaA, alphaB, isKindledHearth]. */
 const COURTYARD_HEARTH_DRAW_STRIDE = 5;
 /** Reusable flat numeric scratch buffers for 1F Pass 2a-courtyard hearth glow (zero per-frame heap allocations). */
-const SCRATCH_COURTYARD_HEARTH_EMITTERS: number[] = [];
-const SCRATCH_COURTYARD_HEARTH_OVERFLOW: number[] = [];
-const SCRATCH_COURTYARD_HEARTH_DRAWS: number[] = [];
-const SCRATCH_COURTYARD_HEARTH_CLIP_CELLS: number[] = [];
-/** Reusable zero-Map flat open-addressing sconce target table for O(V + S) projection across 1F/3F/5F overlays ([R63.2]). */
+let SCRATCH_COURTYARD_HEARTH_EMITTERS: number[] = [];
+let SCRATCH_COURTYARD_HEARTH_OVERFLOW: number[] = [];
+let SCRATCH_COURTYARD_HEARTH_DRAWS: number[] = [];
+let SCRATCH_COURTYARD_HEARTH_CLIP_CELLS: number[] = [];
+
+interface CourtyardHearthScratchSnapshot {
+  readonly emitters: number[];
+  readonly overflow: number[];
+  readonly draws: number[];
+  readonly clipCells: number[];
+}
+
+let courtyardHearthScratchInUse = false;
+
+function enterCourtyardHearthScratch(): CourtyardHearthScratchSnapshot | null {
+  if (!courtyardHearthScratchInUse) {
+    courtyardHearthScratchInUse = true;
+    SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
+    SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
+    SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
+    SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
+    return null;
+  }
+  const prev: CourtyardHearthScratchSnapshot = {
+    emitters: SCRATCH_COURTYARD_HEARTH_EMITTERS,
+    overflow: SCRATCH_COURTYARD_HEARTH_OVERFLOW,
+    draws: SCRATCH_COURTYARD_HEARTH_DRAWS,
+    clipCells: SCRATCH_COURTYARD_HEARTH_CLIP_CELLS,
+  };
+  SCRATCH_COURTYARD_HEARTH_EMITTERS = [];
+  SCRATCH_COURTYARD_HEARTH_OVERFLOW = [];
+  SCRATCH_COURTYARD_HEARTH_DRAWS = [];
+  SCRATCH_COURTYARD_HEARTH_CLIP_CELLS = [];
+  return prev;
+}
+
+function exitCourtyardHearthScratch(prev: CourtyardHearthScratchSnapshot | null): void {
+  if (prev === null) {
+    SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
+    SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
+    SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
+    SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
+    courtyardHearthScratchInUse = false;
+    return;
+  }
+  SCRATCH_COURTYARD_HEARTH_EMITTERS = prev.emitters;
+  SCRATCH_COURTYARD_HEARTH_OVERFLOW = prev.overflow;
+  SCRATCH_COURTYARD_HEARTH_DRAWS = prev.draws;
+  SCRATCH_COURTYARD_HEARTH_CLIP_CELLS = prev.clipCells;
+}
+
+/** Reusable zero-Map flat open-addressing sconce target table for O(V + S) projection across 1F/3F/5F overlays ([R63.2], [R169-3]). */
 const SCRATCH_SCONCE_TARGET_X: number[] = [];
 const SCRATCH_SCONCE_TARGET_Y: number[] = [];
 const SCRATCH_SCONCE_TARGET_VAL: number[] = [];
 const SCRATCH_SCONCE_TARGET_CX: number[] = [];
 const SCRATCH_SCONCE_TARGET_CY: number[] = [];
 const SCRATCH_SCONCE_TARGET_TOUCHED: number[] = [];
+
+interface SconceTargetTableHandle {
+  readonly isScratch: boolean;
+  mask: number;
+  readonly x: number[];
+  readonly y: number[];
+  readonly val: number[];
+  readonly cx: number[];
+  readonly cy: number[];
+  readonly touched: number[];
+}
+
+let sconceTargetTableInUse = false;
+
+const SCRATCH_SCONCE_TARGET_HANDLE: SconceTargetTableHandle = {
+  isScratch: true,
+  mask: 0,
+  x: SCRATCH_SCONCE_TARGET_X,
+  y: SCRATCH_SCONCE_TARGET_Y,
+  val: SCRATCH_SCONCE_TARGET_VAL,
+  cx: SCRATCH_SCONCE_TARGET_CX,
+  cy: SCRATCH_SCONCE_TARGET_CY,
+  touched: SCRATCH_SCONCE_TARGET_TOUCHED,
+};
+
+function allocateReentrantSconceTargetTable(
+  cap: number,
+  withCoords: boolean,
+): SconceTargetTableHandle {
+  const x: number[] = [];
+  const y: number[] = [];
+  const val: number[] = [];
+  const cx: number[] = [];
+  const cy: number[] = [];
+  const touched: number[] = [];
+  for (let i = 0; i < cap; i += 1) {
+    x.push(0);
+    y.push(0);
+    val.push(0);
+  }
+  if (withCoords) {
+    for (let i = 0; i < cap; i += 1) {
+      cx.push(0);
+      cy.push(0);
+    }
+  }
+  return {
+    isScratch: false,
+    mask: cap - 1,
+    x,
+    y,
+    val,
+    cx,
+    cy,
+    touched,
+  };
+}
 
 const COURTYARD_HEARTH_PERIOD_SEC = 4.6;
 const COURTYARD_HEARTH_TWO_PI_OVER_PERIOD = (Math.PI * 2) / COURTYARD_HEARTH_PERIOD_SEC;
@@ -728,6 +948,7 @@ const BELL_NODAL_SCONCE_STRIDE = 3;
 
 const BELL_NODAL_FLAG_VISIBLE_WALKABLE = 1;
 const BELL_NODAL_FLAG_LANTERN = 2;
+const BELL_NODAL_FLAG_EXACT_BLOCKED = 4;
 
 const BELL_NODAL_EFF_NONE = 0;
 const BELL_NODAL_EFF_FOCAL = 1;
@@ -735,12 +956,72 @@ const BELL_NODAL_EFF_BOSS = 2;
 const BELL_NODAL_EFF_OTHER_MARKER = 3;
 
 /** Reusable flat numeric & standalone-dedup scratch buffers for 5F Pass 2a-bell acoustic nodal pulse. */
-const SCRATCH_BELL_NODAL_CELLS: number[] = [];
-const SCRATCH_BELL_NODAL_DEDUP_INDEX = new Map<number | string, number>();
-const SCRATCH_BELL_NODAL_EMITTERS: number[] = [];
-const SCRATCH_BELL_NODAL_OVERFLOW: number[] = [];
-const SCRATCH_BELL_NODAL_DRAWS: number[] = [];
-const SCRATCH_BELL_NODAL_CLIP_CELLS: number[] = [];
+let SCRATCH_BELL_NODAL_CELLS: number[] = [];
+let SCRATCH_BELL_NODAL_DEDUP_INDEX = new Map<number | string, number>();
+let SCRATCH_BELL_NODAL_EMITTERS: number[] = [];
+let SCRATCH_BELL_NODAL_OVERFLOW: number[] = [];
+let SCRATCH_BELL_NODAL_DRAWS: number[] = [];
+let SCRATCH_BELL_NODAL_CLIP_CELLS: number[] = [];
+
+interface BellNodalScratchSnapshot {
+  readonly cells: number[];
+  readonly dedupIndex: Map<number | string, number>;
+  readonly emitters: number[];
+  readonly overflow: number[];
+  readonly draws: number[];
+  readonly clipCells: number[];
+}
+
+let bellNodalScratchInUse = false;
+
+function enterBellNodalScratch(deduplicate: boolean): BellNodalScratchSnapshot | null {
+  if (!bellNodalScratchInUse) {
+    bellNodalScratchInUse = true;
+    SCRATCH_BELL_NODAL_CELLS.length = 0;
+    if (deduplicate) {
+      SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+    }
+    SCRATCH_BELL_NODAL_EMITTERS.length = 0;
+    SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
+    SCRATCH_BELL_NODAL_DRAWS.length = 0;
+    SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+    return null;
+  }
+  const prev: BellNodalScratchSnapshot = {
+    cells: SCRATCH_BELL_NODAL_CELLS,
+    dedupIndex: SCRATCH_BELL_NODAL_DEDUP_INDEX,
+    emitters: SCRATCH_BELL_NODAL_EMITTERS,
+    overflow: SCRATCH_BELL_NODAL_OVERFLOW,
+    draws: SCRATCH_BELL_NODAL_DRAWS,
+    clipCells: SCRATCH_BELL_NODAL_CLIP_CELLS,
+  };
+  SCRATCH_BELL_NODAL_CELLS = [];
+  SCRATCH_BELL_NODAL_DEDUP_INDEX = new Map<number | string, number>();
+  SCRATCH_BELL_NODAL_EMITTERS = [];
+  SCRATCH_BELL_NODAL_OVERFLOW = [];
+  SCRATCH_BELL_NODAL_DRAWS = [];
+  SCRATCH_BELL_NODAL_CLIP_CELLS = [];
+  return prev;
+}
+
+function exitBellNodalScratch(prev: BellNodalScratchSnapshot | null): void {
+  if (prev === null) {
+    SCRATCH_BELL_NODAL_CELLS.length = 0;
+    SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+    SCRATCH_BELL_NODAL_EMITTERS.length = 0;
+    SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
+    SCRATCH_BELL_NODAL_DRAWS.length = 0;
+    SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+    bellNodalScratchInUse = false;
+    return;
+  }
+  SCRATCH_BELL_NODAL_CELLS = prev.cells;
+  SCRATCH_BELL_NODAL_DEDUP_INDEX = prev.dedupIndex;
+  SCRATCH_BELL_NODAL_EMITTERS = prev.emitters;
+  SCRATCH_BELL_NODAL_OVERFLOW = prev.overflow;
+  SCRATCH_BELL_NODAL_DRAWS = prev.draws;
+  SCRATCH_BELL_NODAL_CLIP_CELLS = prev.clipCells;
+}
 
 const BELL_NODAL_PERIOD_SEC = 4.2;
 const BELL_NODAL_TWO_PI_OVER_PERIOD = (Math.PI * 2) / BELL_NODAL_PERIOD_SEC;
@@ -832,6 +1113,7 @@ const SEAL_CADENCE_FLAG_KNOWN_WALL = 128;
 const SEAL_CADENCE_FLAG_PRESENT_NON_WALL = 256;
 const SEAL_CADENCE_FLAG_GRID_IDENTITY = 512;
 const SEAL_CADENCE_FLAG_GRID_TOMBSTONE = 1024;
+const SEAL_CADENCE_FLAG_EXACT_BLOCKED = 2048;
 
 const SEAL_CADENCE_NB_FRAMING_MASK = 7;
 const SEAL_CADENCE_NB_REVEALED_WALKABLE = 8;
@@ -881,18 +1163,128 @@ const SEAL_CADENCE_INLAY_RAIL_PEAKS: ReadonlyArray<number> = Object.freeze([
 const MAX_SEAL_CADENCE_DIRECT_GRID_CELLS = 65536;
 
 /** Reusable flat numeric & standalone-dedup scratch buffers for 3F Pass 2a-seal-cadence. */
-const SCRATCH_SEAL_CADENCE_CELLS: number[] = [];
-const SCRATCH_SEAL_CADENCE_DEDUP_INDEX = new Map<number | string, number>();
-const SCRATCH_SEAL_CADENCE_GRID_NB_CACHE: number[] = [];
-const SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED: number[] = [];
-const SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS: number[] = [];
-const SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX = new Map<number | string, number>();
-const SCRATCH_SEAL_CADENCE_PATROL_CENTERS: number[] = [];
-const SCRATCH_SEAL_CADENCE_INLAYS: number[] = [];
-const SCRATCH_SEAL_CADENCE_EMITTERS: number[] = [];
-const SCRATCH_SEAL_CADENCE_OVERFLOW: number[] = [];
-const SCRATCH_SEAL_CADENCE_DRAWS: number[] = [];
-const SCRATCH_SEAL_CADENCE_CLIP_CELLS: number[] = [];
+let SCRATCH_SEAL_CADENCE_CELLS: number[] = [];
+let SCRATCH_SEAL_CADENCE_DEDUP_INDEX = new Map<number | string, number>();
+let SCRATCH_SEAL_CADENCE_GRID_NB_CACHE: number[] = [];
+let SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED: number[] = [];
+let SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS: number[] = [];
+let SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX = new Map<number | string, number>();
+let SCRATCH_SEAL_CADENCE_PATROL_CENTERS: number[] = [];
+let SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS: number[] = [];
+let SCRATCH_SEAL_CADENCE_INLAYS: number[] = [];
+let SCRATCH_SEAL_CADENCE_EMITTERS: number[] = [];
+let SCRATCH_SEAL_CADENCE_OVERFLOW: number[] = [];
+let SCRATCH_SEAL_CADENCE_DRAWS: number[] = [];
+let SCRATCH_SEAL_CADENCE_CLIP_CELLS: number[] = [];
+
+interface SealCadenceScratchSnapshot {
+  readonly cells: number[];
+  readonly dedupIndex: Map<number | string, number>;
+  readonly gridNbCache: number[];
+  readonly gridNbTouched: number[];
+  readonly neighborCells: number[];
+  readonly neighborIndex: Map<number | string, number>;
+  readonly patrolCenters: number[];
+  readonly patrolSeenCoords: number[];
+  readonly inlays: number[];
+  readonly emitters: number[];
+  readonly overflow: number[];
+  readonly draws: number[];
+  readonly clipCells: number[];
+}
+
+let sealCadenceScratchInUse = false;
+
+function enterSealCadenceScratch(
+  deduplicate: boolean,
+  useNeighborMapCache: boolean,
+): SealCadenceScratchSnapshot | null {
+  if (!sealCadenceScratchInUse) {
+    sealCadenceScratchInUse = true;
+    SCRATCH_SEAL_CADENCE_CELLS.length = 0;
+    if (deduplicate) {
+      SCRATCH_SEAL_CADENCE_DEDUP_INDEX.clear();
+    }
+    if (SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.length > 0) {
+      resetSealCadenceGridNeighborCache();
+    }
+    SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length = 0;
+    if (useNeighborMapCache) {
+      SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.clear();
+    }
+    SCRATCH_SEAL_CADENCE_PATROL_CENTERS.length = 0;
+    SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.length = 0;
+    SCRATCH_SEAL_CADENCE_INLAYS.length = 0;
+    SCRATCH_SEAL_CADENCE_EMITTERS.length = 0;
+    SCRATCH_SEAL_CADENCE_OVERFLOW.length = 0;
+    SCRATCH_SEAL_CADENCE_DRAWS.length = 0;
+    SCRATCH_SEAL_CADENCE_CLIP_CELLS.length = 0;
+    return null;
+  }
+  const prev: SealCadenceScratchSnapshot = {
+    cells: SCRATCH_SEAL_CADENCE_CELLS,
+    dedupIndex: SCRATCH_SEAL_CADENCE_DEDUP_INDEX,
+    gridNbCache: SCRATCH_SEAL_CADENCE_GRID_NB_CACHE,
+    gridNbTouched: SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED,
+    neighborCells: SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS,
+    neighborIndex: SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX,
+    patrolCenters: SCRATCH_SEAL_CADENCE_PATROL_CENTERS,
+    patrolSeenCoords: SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS,
+    inlays: SCRATCH_SEAL_CADENCE_INLAYS,
+    emitters: SCRATCH_SEAL_CADENCE_EMITTERS,
+    overflow: SCRATCH_SEAL_CADENCE_OVERFLOW,
+    draws: SCRATCH_SEAL_CADENCE_DRAWS,
+    clipCells: SCRATCH_SEAL_CADENCE_CLIP_CELLS,
+  };
+  SCRATCH_SEAL_CADENCE_CELLS = [];
+  SCRATCH_SEAL_CADENCE_DEDUP_INDEX = new Map<number | string, number>();
+  SCRATCH_SEAL_CADENCE_GRID_NB_CACHE = [];
+  SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED = [];
+  SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS = [];
+  SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX = new Map<number | string, number>();
+  SCRATCH_SEAL_CADENCE_PATROL_CENTERS = [];
+  SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS = [];
+  SCRATCH_SEAL_CADENCE_INLAYS = [];
+  SCRATCH_SEAL_CADENCE_EMITTERS = [];
+  SCRATCH_SEAL_CADENCE_OVERFLOW = [];
+  SCRATCH_SEAL_CADENCE_DRAWS = [];
+  SCRATCH_SEAL_CADENCE_CLIP_CELLS = [];
+  return prev;
+}
+
+function exitSealCadenceScratch(prev: SealCadenceScratchSnapshot | null): void {
+  if (prev === null) {
+    SCRATCH_SEAL_CADENCE_CELLS.length = 0;
+    SCRATCH_SEAL_CADENCE_DEDUP_INDEX.clear();
+    if (SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.length > 0) {
+      resetSealCadenceGridNeighborCache();
+    }
+    SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length = 0;
+    SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.clear();
+    SCRATCH_SEAL_CADENCE_PATROL_CENTERS.length = 0;
+    SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.length = 0;
+    SCRATCH_SEAL_CADENCE_INLAYS.length = 0;
+    SCRATCH_SEAL_CADENCE_EMITTERS.length = 0;
+    SCRATCH_SEAL_CADENCE_OVERFLOW.length = 0;
+    SCRATCH_SEAL_CADENCE_DRAWS.length = 0;
+    SCRATCH_SEAL_CADENCE_CLIP_CELLS.length = 0;
+    sealCadenceScratchInUse = false;
+    return;
+  }
+  SCRATCH_SEAL_CADENCE_CELLS = prev.cells;
+  SCRATCH_SEAL_CADENCE_DEDUP_INDEX = prev.dedupIndex;
+  SCRATCH_SEAL_CADENCE_GRID_NB_CACHE = prev.gridNbCache;
+  SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED = prev.gridNbTouched;
+  SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS = prev.neighborCells;
+  SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX = prev.neighborIndex;
+  SCRATCH_SEAL_CADENCE_PATROL_CENTERS = prev.patrolCenters;
+  SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS = prev.patrolSeenCoords;
+  SCRATCH_SEAL_CADENCE_INLAYS = prev.inlays;
+  SCRATCH_SEAL_CADENCE_EMITTERS = prev.emitters;
+  SCRATCH_SEAL_CADENCE_OVERFLOW = prev.overflow;
+  SCRATCH_SEAL_CADENCE_DRAWS = prev.draws;
+  SCRATCH_SEAL_CADENCE_CLIP_CELLS = prev.clipCells;
+}
 
 const SEAL_COURT_CADENCE_PERIOD_SEC = 4.4;
 const SEAL_COURT_CADENCE_TWO_PI_OVER_PERIOD = (Math.PI * 2) / SEAL_COURT_CADENCE_PERIOD_SEC;
@@ -7169,6 +7561,112 @@ function lookupPreSnappedCellState(
   return 0;
 }
 
+function isPreSnappedExactBlockedFor1F(
+  gx: number,
+  gy: number,
+  gridWidth: number,
+  gridHeight: number,
+  hasPreSnappedGrid: boolean,
+  preSnappedGridStates: Uint32Array | null,
+  preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
+  preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
+  preSnappedLookupMeta: ReadonlyArray<number> | null,
+): boolean {
+  const exactSt = lookupPreSnappedCellState(
+    gx,
+    gy,
+    gridWidth,
+    gridHeight,
+    hasPreSnappedGrid,
+    preSnappedGridStates,
+    preSnappedNonGridStates,
+    preSnappedLookupIndex,
+    preSnappedLookupMeta,
+  );
+  if ((exactSt & CELL_STATE_PRESENT) === 0) {
+    return false;
+  }
+  return (exactSt & CELL_STATE_WALKABLE_MASK) === 0 || decodeFogFromState(exactSt) !== 'visible';
+}
+
+function isPreSnappedExactBlockedForBellNodal(
+  gx: number,
+  gy: number,
+  gridWidth: number,
+  gridHeight: number,
+  hasPreSnappedGrid: boolean,
+  preSnappedGridStates: Uint32Array | null,
+  preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
+  preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
+  preSnappedLookupMeta: ReadonlyArray<number> | null,
+): boolean {
+  const exactSt = lookupPreSnappedCellState(
+    gx,
+    gy,
+    gridWidth,
+    gridHeight,
+    hasPreSnappedGrid,
+    preSnappedGridStates,
+    preSnappedNonGridStates,
+    preSnappedLookupIndex,
+    preSnappedLookupMeta,
+  );
+  if ((exactSt & CELL_STATE_PRESENT) === 0) {
+    return false;
+  }
+  if ((exactSt & CELL_STATE_WALKABLE_MASK) === 0 || decodeFogFromState(exactSt) !== 'visible') {
+    return true;
+  }
+  const rawMarker = decodeMarkerFromState(exactSt);
+  if (rawMarker === 'boss') {
+    return true;
+  }
+  const rawFraming =
+    DECODED_FRAMING_MARKERS[(exactSt & CELL_STATE_FRAMING_MASK) >> CELL_STATE_FRAMING_SHIFT] ??
+    undefined;
+  return rawFraming === 'boss';
+}
+
+function isPreSnappedExactBlockedForSealCadence(
+  gx: number,
+  gy: number,
+  gridWidth: number,
+  gridHeight: number,
+  hasPreSnappedGrid: boolean,
+  preSnappedGridStates: Uint32Array | null,
+  preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
+  preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
+  preSnappedLookupMeta: ReadonlyArray<number> | null,
+): boolean {
+  const exactSt = lookupPreSnappedCellState(
+    gx,
+    gy,
+    gridWidth,
+    gridHeight,
+    hasPreSnappedGrid,
+    preSnappedGridStates,
+    preSnappedNonGridStates,
+    preSnappedLookupIndex,
+    preSnappedLookupMeta,
+  );
+  if ((exactSt & CELL_STATE_PRESENT) === 0) {
+    return false;
+  }
+  if ((exactSt & CELL_STATE_WALKABLE_MASK) === 0 || decodeFogFromState(exactSt) !== 'visible') {
+    return true;
+  }
+  const rawMarker = decodeMarkerFromState(exactSt);
+  if (rawMarker === 'boss' || rawMarker === 'exit') {
+    return true;
+  }
+  const rawFramingCode = (exactSt & CELL_STATE_FRAMING_MASK) >> CELL_STATE_FRAMING_SHIFT;
+  if (rawFramingCode === CELL_STATE_FRAMING_EXIT_CODE) {
+    return true;
+  }
+  const rawFraming = DECODED_FRAMING_MARKERS[rawFramingCode] ?? undefined;
+  return rawFraming === 'boss';
+}
+
 function readSafeNeighborPackedState(cell: DungeonRenderCell | undefined): number {
   if (cell === undefined || cell === null || typeof cell !== 'object') {
     return 0;
@@ -8048,7 +8546,9 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   } finally {
     SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
     SCRATCH_PATROL_LANTERN_POOL.length = 0;
-    SCRATCH_PATROL_LANTERN_SEEN_COORDS.length = 0;
+    if (!sealCadenceScratchInUse) {
+      SCRATCH_PATROL_LANTERN_SEEN_COORDS.length = 0;
+    }
     SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
     SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
     SCRATCH_MIST_NONLIT_BRAZIER_COORDS.length = 0;
@@ -8108,46 +8608,61 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
     SCRATCH_BELL_RESONANCE_XY.length = 0;
     SCRATCH_BELL_RESONANCE_WAVES.length = 0;
     SCRATCH_BELL_RESONANCE_CLIP_CELLS.length = 0;
-    SCRATCH_COURTYARD_MOTE_XY.length = 0;
-    SCRATCH_COURTYARD_OVERFLOW_FOCAL.length = 0;
-    SCRATCH_COURTYARD_NEAR_PLINTHS.length = 0;
-    SCRATCH_COURTYARD_LIGHT_SOURCES.length = 0;
-    SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
-    SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
-    SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
-    SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
-    SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
-    SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
-    SCRATCH_SCONCE_TARGET_X.length = 0;
-    SCRATCH_SCONCE_TARGET_Y.length = 0;
-    SCRATCH_SCONCE_TARGET_VAL.length = 0;
-    SCRATCH_SCONCE_TARGET_CX.length = 0;
-    SCRATCH_SCONCE_TARGET_CY.length = 0;
-    SCRATCH_SCONCE_TARGET_TOUCHED.length = 0;
-    SCRATCH_COURTYARD_DEDUP_MAP.clear();
-    SCRATCH_COURTYARD_DEDUP_SLOTS.length = 0;
-    SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
-    SCRATCH_COURTYARD_DEDUP_XY.length = 0;
-    SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
-    SCRATCH_COURTYARD_DEDUP_LANTERNS.length = 0;
-    SCRATCH_BELL_NODAL_CELLS.length = 0;
-    SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
-    SCRATCH_BELL_NODAL_EMITTERS.length = 0;
-    SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
-    SCRATCH_BELL_NODAL_DRAWS.length = 0;
-    SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
-    SCRATCH_SEAL_CADENCE_CELLS.length = 0;
-    SCRATCH_SEAL_CADENCE_DEDUP_INDEX.clear();
-    SCRATCH_SEAL_CADENCE_GRID_NB_CACHE.length = 0;
-    SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.length = 0;
-    SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length = 0;
-    SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.clear();
-    SCRATCH_SEAL_CADENCE_PATROL_CENTERS.length = 0;
-    SCRATCH_SEAL_CADENCE_INLAYS.length = 0;
-    SCRATCH_SEAL_CADENCE_EMITTERS.length = 0;
-    SCRATCH_SEAL_CADENCE_OVERFLOW.length = 0;
-    SCRATCH_SEAL_CADENCE_DRAWS.length = 0;
-    SCRATCH_SEAL_CADENCE_CLIP_CELLS.length = 0;
+    if (!courtyardMoteScratchInUse) {
+      SCRATCH_COURTYARD_MOTE_XY.length = 0;
+      SCRATCH_COURTYARD_OVERFLOW_FOCAL.length = 0;
+      SCRATCH_COURTYARD_NEAR_PLINTHS.length = 0;
+      SCRATCH_COURTYARD_LIGHT_SOURCES.length = 0;
+      SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+      SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
+    }
+    if (!courtyardHearthScratchInUse) {
+      SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
+      SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
+      SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
+      SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
+    }
+    if (!sconceTargetTableInUse) {
+      SCRATCH_SCONCE_TARGET_X.length = 0;
+      SCRATCH_SCONCE_TARGET_Y.length = 0;
+      SCRATCH_SCONCE_TARGET_VAL.length = 0;
+      SCRATCH_SCONCE_TARGET_CX.length = 0;
+      SCRATCH_SCONCE_TARGET_CY.length = 0;
+      SCRATCH_SCONCE_TARGET_TOUCHED.length = 0;
+      SCRATCH_SCONCE_TARGET_HANDLE.mask = 0;
+    }
+    if (!courtyardDedupScratchInUse) {
+      SCRATCH_COURTYARD_DEDUP_MAP.clear();
+      SCRATCH_COURTYARD_DEDUP_SLOTS.length = 0;
+      SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
+      SCRATCH_COURTYARD_DEDUP_XY.length = 0;
+      SCRATCH_COURTYARD_EXACT_VISIBLE_MAP.clear();
+      SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
+      SCRATCH_COURTYARD_DEDUP_LANTERNS.length = 0;
+    }
+    if (!bellNodalScratchInUse) {
+      SCRATCH_BELL_NODAL_CELLS.length = 0;
+      SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+      SCRATCH_BELL_NODAL_EMITTERS.length = 0;
+      SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
+      SCRATCH_BELL_NODAL_DRAWS.length = 0;
+      SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+    }
+    if (!sealCadenceScratchInUse) {
+      SCRATCH_SEAL_CADENCE_CELLS.length = 0;
+      SCRATCH_SEAL_CADENCE_DEDUP_INDEX.clear();
+      SCRATCH_SEAL_CADENCE_GRID_NB_CACHE.length = 0;
+      SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.length = 0;
+      SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length = 0;
+      SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.clear();
+      SCRATCH_SEAL_CADENCE_PATROL_CENTERS.length = 0;
+      SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.length = 0;
+      SCRATCH_SEAL_CADENCE_INLAYS.length = 0;
+      SCRATCH_SEAL_CADENCE_EMITTERS.length = 0;
+      SCRATCH_SEAL_CADENCE_OVERFLOW.length = 0;
+      SCRATCH_SEAL_CADENCE_DRAWS.length = 0;
+      SCRATCH_SEAL_CADENCE_CLIP_CELLS.length = 0;
+    }
     SCRATCH_CHAMBER_FRAMING_CELLS.length = 0;
     SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.clear();
     SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE.length = 0;
@@ -19729,6 +20244,7 @@ function drawSteleCloisterJadeVeilOverlayInternal(
   SCRATCH_STELE_JADE_WARM_TILES.length = 0;
   SCRATCH_STELE_JADE_STANDALONE_BRAZIERS.length = 0;
 
+  const prevDedupScratch = !fromViewport ? enterCourtyardDedupScratch() : null;
   try {
     const needsVisibleDedup = !fromViewport && visLen > 0;
     let effectiveLen = visLen;
@@ -20052,8 +20568,7 @@ function drawSteleCloisterJadeVeilOverlayInternal(
     SCRATCH_STELE_JADE_STANDALONE_BRAZIERS.length = 0;
     if (!fromViewport) {
       SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
-      SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
-      SCRATCH_COURTYARD_DEDUP_XY.length = 0;
+      exitCourtyardDedupScratch(prevDedupScratch);
     }
   }
 }
@@ -20324,6 +20839,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
   SCRATCH_STELE_MIST_BUCKET_SEEN.clear();
   SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
 
+  const prevDedupScratch = !fromViewport ? enterCourtyardDedupScratch() : null;
   try {
     const needsVisibleDedup = !fromViewport && visLen > 1;
     const effectiveCells: readonly DungeonRenderCell[] = needsVisibleDedup
@@ -21571,8 +22087,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
     SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
     SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
     if (!fromViewport) {
-      SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
-      SCRATCH_COURTYARD_DEDUP_XY.length = 0;
+      exitCourtyardDedupScratch(prevDedupScratch);
     }
   }
 }
@@ -23283,6 +23798,7 @@ function drawSealCourtAmbientOverlayInternal(
   SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length = 0;
   SCRATCH_SEAL_COURT_PATROL_NEIGHBORS.length = 0;
 
+  const prevDedupScratch = !fromViewport ? enterCourtyardDedupScratch() : null;
   try {
     const trackExactVisible = !fromViewport && (visLen > 1 || patrolLanterns !== undefined);
     if (trackExactVisible) {
@@ -23918,9 +24434,7 @@ function drawSealCourtAmbientOverlayInternal(
     SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length = 0;
     SCRATCH_SEAL_COURT_PATROL_NEIGHBORS.length = 0;
     if (!fromViewport) {
-      SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
-      SCRATCH_COURTYARD_DEDUP_XY.length = 0;
-      SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
+      exitCourtyardDedupScratch(prevDedupScratch);
     }
   }
 }
@@ -25356,6 +25870,7 @@ function drawBellGalleryResonanceOverlayInternal(
   SCRATCH_BELL_RESONANCE_WAVES.length = 0;
   SCRATCH_BELL_RESONANCE_CLIP_CELLS.length = 0;
 
+  const prevDedupScratch = !fromViewport ? enterCourtyardDedupScratch() : null;
   try {
     const needsVisibleDedup = !fromViewport && visLen > 1;
     if (needsVisibleDedup) {
@@ -26195,9 +26710,7 @@ function drawBellGalleryResonanceOverlayInternal(
     SCRATCH_BELL_RESONANCE_CLIP_CELLS.length = 0;
     SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
     if (!fromViewport) {
-      SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
-      SCRATCH_COURTYARD_DEDUP_XY.length = 0;
-      SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
+      exitCourtyardDedupScratch(prevDedupScratch);
     }
   }
 }
@@ -26361,9 +26874,7 @@ function buildCourtyardLastWinsLanternCells(
       if (!isExactSconce) {
         hasFractionalSconce = true;
       }
-      const sconceKey: number | string = isExactSconce
-        ? packCellCoord(gx, gy)
-        : `f:${gx},${gy}`;
+      const sconceKey = packCellCoord(normSx, normSy);
       SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.set(
         sconceKey,
         isVisibleLantern ? sconce : null,
@@ -26381,12 +26892,15 @@ function buildCourtyardLastWinsLanternCells(
         if (sconce === null || sconce === undefined) {
           continue;
         }
-        if (typeof key === 'string' && key.startsWith('f:')) {
-          const commaIdx = key.indexOf(',', 2);
-          if (commaIdx > 2) {
-            const gx = Number(key.slice(2, commaIdx));
-            const gy = Number(key.slice(commaIdx + 1));
+        if (typeof key === 'string') {
+          const commaIdx = key.indexOf(',');
+          if (commaIdx > 0) {
+            const kx = Number(key.slice(0, commaIdx));
+            const ky = Number(key.slice(commaIdx + 1));
+            const gx = Math.round(kx) + 0;
+            const gy = Math.round(ky) + 0;
             if (
+              (kx !== gx || ky !== gy) &&
               Number.isSafeInteger(gx) &&
               Number.isSafeInteger(gy) &&
               SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.has(packCellCoord(gx, gy))
@@ -26419,18 +26933,26 @@ function resetSconceTargetTable(): void {
 }
 
 /**
- * Prepares the module-level flat open-addressing sconce target table for up to `maxEntries`
- * unique integer cell keys (load factor <= 0.5, power-of-2 capacity, zero heap container
- * allocations) and returns `mask = cap - 1` ([R63.2]).
+ * Acquires the flat open-addressing sconce target table for up to `maxEntries` unique integer
+ * cell keys (load factor <= 0.5, power-of-2 capacity). Returns the reusable static scratch
+ * handle with 0 heap allocations on non-reentrant calls, and allocates an isolated table only
+ * under nested re-entrancy ([R63.2], [R169-3]).
  */
-function prepareSconceTargetTable(maxEntries: number, withCoords: boolean): number {
-  if (SCRATCH_SCONCE_TARGET_TOUCHED.length > 0) {
-    resetSconceTargetTable();
-  }
+function acquireSconceTargetTable(
+  maxEntries: number,
+  withCoords: boolean,
+): SconceTargetTableHandle {
   const targetCap = Math.max(16, maxEntries * 2);
   let cap = 16;
   while (cap < targetCap && cap < 0x40000000) {
     cap *= 2;
+  }
+  if (sconceTargetTableInUse) {
+    return allocateReentrantSconceTargetTable(cap, withCoords);
+  }
+  sconceTargetTableInUse = true;
+  if (SCRATCH_SCONCE_TARGET_TOUCHED.length > 0) {
+    resetSconceTargetTable();
   }
   while (SCRATCH_SCONCE_TARGET_VAL.length < cap) {
     SCRATCH_SCONCE_TARGET_X.push(0);
@@ -26443,7 +26965,22 @@ function prepareSconceTargetTable(maxEntries: number, withCoords: boolean): numb
       SCRATCH_SCONCE_TARGET_CY.push(0);
     }
   }
-  return cap - 1;
+  SCRATCH_SCONCE_TARGET_HANDLE.mask = cap - 1;
+  return SCRATCH_SCONCE_TARGET_HANDLE;
+}
+
+/**
+ * Releases a sconce target table handle acquired via `acquireSconceTargetTable`; resets touched
+ * slots and clears `sconceTargetTableInUse` only when releasing the shared scratch handle ([R169-3]).
+ */
+function releaseSconceTargetTable(handle: SconceTargetTableHandle | null): void {
+  if (handle !== null && handle.isScratch) {
+    if (SCRATCH_SCONCE_TARGET_TOUCHED.length > 0) {
+      resetSconceTargetTable();
+    }
+    SCRATCH_SCONCE_TARGET_HANDLE.mask = 0;
+    sconceTargetTableInUse = false;
+  }
 }
 
 /**
@@ -26452,33 +26989,36 @@ function prepareSconceTargetTable(maxEntries: number, withCoords: boolean): numb
  * or `-1` when an existing exact (or earlier fractional) entry takes precedence ([R63.2]).
  */
 function insertSconceTarget(
+  table: SconceTargetTableHandle,
   gx: number,
   gy: number,
   slotOrIndex: number,
   isExact: boolean,
-  mask: number,
 ): number {
+  const mask = table.mask;
+  const xs = table.x;
+  const ys = table.y;
+  const vals = table.val;
   let h = (Math.imul(gx | 0, 73856093) ^ Math.imul(gy | 0, 19349663)) & mask;
   while (true) {
-    const existing = SCRATCH_SCONCE_TARGET_VAL[h];
+    const existing = vals[h];
     if (existing === 0 || existing === undefined) {
-      SCRATCH_SCONCE_TARGET_X[h] = gx;
-      SCRATCH_SCONCE_TARGET_Y[h] = gy;
-      SCRATCH_SCONCE_TARGET_VAL[h] =
-        slotOrIndex < 0 ? -1 : slotOrIndex * 2 + (isExact ? 1 : 0) + 1;
-      SCRATCH_SCONCE_TARGET_TOUCHED.push(h);
+      xs[h] = gx;
+      ys[h] = gy;
+      vals[h] = slotOrIndex < 0 ? -1 : slotOrIndex * 2 + (isExact ? 1 : 0) + 1;
+      table.touched.push(h);
       return h;
     }
-    if (SCRATCH_SCONCE_TARGET_X[h] === gx && SCRATCH_SCONCE_TARGET_Y[h] === gy) {
+    if (xs[h] === gx && ys[h] === gy) {
       if (slotOrIndex < 0) {
         if (existing > 0 && ((existing - 1) & 1) === 0) {
-          SCRATCH_SCONCE_TARGET_VAL[h] = -1;
+          vals[h] = -1;
           return h;
         }
         return -1;
       }
       if (existing > 0 && ((existing - 1) & 1) === 0 && isExact) {
-        SCRATCH_SCONCE_TARGET_VAL[h] = slotOrIndex * 2 + 2;
+        vals[h] = slotOrIndex * 2 + 2;
         return h;
       }
       return -1;
@@ -26491,14 +27031,18 @@ function insertSconceTarget(
  * Looks up `(gx, gy)` in the flat open-addressing sconce target table in O(1) expected probes.
  * Returns the slot index `h >= 0` if present and eligible, or `-1` if absent or exact-tombstoned ([R63.2]).
  */
-function lookupSconceTarget(gx: number, gy: number, mask: number): number {
+function lookupSconceTarget(table: SconceTargetTableHandle, gx: number, gy: number): number {
+  const mask = table.mask;
+  const xs = table.x;
+  const ys = table.y;
+  const vals = table.val;
   let h = (Math.imul(gx | 0, 73856093) ^ Math.imul(gy | 0, 19349663)) & mask;
   while (true) {
-    const val = SCRATCH_SCONCE_TARGET_VAL[h];
+    const val = vals[h];
     if (val === 0 || val === undefined) {
       return -1;
     }
-    if (SCRATCH_SCONCE_TARGET_X[h] === gx && SCRATCH_SCONCE_TARGET_Y[h] === gy) {
+    if (xs[h] === gx && ys[h] === gy) {
       return val < 0 ? -1 : h;
     }
     h = (h + 1) & mask;
@@ -26687,16 +27231,15 @@ function drawCourtyardHearthGlowOverlayInternal(
   const pgx = hasValidPlayer ? Math.round(playerTileX) + 0 : 0;
   const pgy = hasValidPlayer ? Math.round(playerTileY) + 0 : 0;
 
-  SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
-  SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
-  SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
-  SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
-
   const maxFlatLen = MAX_COURTYARD_HEARTH_EMITTERS * COURTYARD_HEARTH_EMITTER_STRIDE;
   const preAmbientFlatLen = MAX_COURTYARD_HEARTH_PRE_AMBIENT * COURTYARD_HEARTH_EMITTER_STRIDE;
   const maxOverflowFlatLen =
     (MAX_COURTYARD_HEARTH_EMITTERS - MAX_COURTYARD_HEARTH_PRE_AMBIENT) *
     COURTYARD_HEARTH_EMITTER_STRIDE;
+
+  const prevHearthScratch = enterCourtyardHearthScratch();
+  const prevDedupScratch = !fromViewport ? enterCourtyardDedupScratch() : null;
+  let sconceTargetTable: SconceTargetTableHandle | null = null;
 
   try {
     const needsVisibleDedup = !fromViewport && visibleLen > 0;
@@ -26712,11 +27255,20 @@ function drawCourtyardHearthGlowOverlayInternal(
       preSnappedNonGridStates !== null ||
       (preSnappedLookupIndex !== null && preSnappedLookupMeta !== null);
     const checkVisibleFields = !needsVisibleDedup && !trustVisibleSnapshot && !hasPreSnappedState;
+    if (needsVisibleDedup) {
+      SCRATCH_COURTYARD_EXACT_VISIBLE_MAP.clear();
+    }
+    const exactVisibleMap: ReadonlyMap<number | string, DungeonRenderCell | null> | null =
+      needsVisibleDedup ? SCRATCH_COURTYARD_EXACT_VISIBLE_MAP : null;
     const effectiveCells: ReadonlyArray<DungeonRenderCell> = needsVisibleDedup
       ? SCRATCH_COURTYARD_DEDUP_CELLS
       : visibleWalkableCells;
     const effectiveLen = needsVisibleDedup
-      ? buildOverlayLastWinsVisibleCells(visibleWalkableCells, visibleLen)
+      ? buildOverlayLastWinsVisibleCells(
+          visibleWalkableCells,
+          visibleLen,
+          SCRATCH_COURTYARD_EXACT_VISIBLE_MAP,
+        )
       : visibleLen;
     if (effectiveLen === 0) {
       return;
@@ -26878,6 +27430,27 @@ function drawCourtyardHearthGlowOverlayInternal(
         continue;
       }
       const isExactInteger = normX === gx && normY === gy;
+      if (!isExactInteger) {
+        if (exactVisibleMap !== null && exactVisibleMap.get(packCellCoord(gx, gy)) === null) {
+          continue;
+        }
+        if (
+          hasPreSnappedState &&
+          isPreSnappedExactBlockedFor1F(
+            gx,
+            gy,
+            preSnappedGridWidth,
+            preSnappedGridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          )
+        ) {
+          continue;
+        }
+      }
       const existingEmitIdx = findCourtyardHearthCoordIndex(
         SCRATCH_COURTYARD_HEARTH_EMITTERS,
         gx,
@@ -26949,7 +27522,6 @@ function drawCourtyardHearthGlowOverlayInternal(
       const roughSconceMargin = reach + tileSize * 2.1;
       const hasRoughSconceCull =
         hasViewportBounds && Number.isFinite(roughSconceMargin) && roughSconceMargin > 0;
-      let sconceTargetMask = 0;
       for (let i = 0; i < effectiveLanternLen; i += 1) {
         if (
           fractionalPreAmbientCount === 0 &&
@@ -27001,8 +27573,10 @@ function drawCourtyardHearthGlowOverlayInternal(
             continue;
           }
         }
-        const sconceGx = Math.round(sx) + 0;
-        const sconceGy = Math.round(sy) + 0;
+        const normSx = sx + 0;
+        const normSy = sy + 0;
+        const sconceGx = Math.round(normSx) + 0;
+        const sconceGy = Math.round(normSy) + 0;
         if (
           !Number.isSafeInteger(sconceGx) ||
           !Number.isSafeInteger(sconceGy) ||
@@ -27010,6 +27584,25 @@ function drawCourtyardHearthGlowOverlayInternal(
           !Number.isSafeInteger(sconceGx - 1) ||
           !Number.isSafeInteger(sconceGy + 1) ||
           !Number.isSafeInteger(sconceGy - 1)
+        ) {
+          continue;
+        }
+        if (
+          hasPreSnappedState &&
+          (normSx !== sconceGx || normSy !== sconceGy) &&
+          (lookupPreSnappedCellState(
+            sconceGx,
+            sconceGy,
+            preSnappedGridWidth,
+            preSnappedGridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          ) &
+            CELL_STATE_PRESENT) !==
+            0
         ) {
           continue;
         }
@@ -27028,27 +27621,30 @@ function drawCourtyardHearthGlowOverlayInternal(
           }
         }
 
-        if (sconceTargetMask === 0) {
-          sconceTargetMask = prepareSconceTargetTable(effectiveLen, true);
+        if (sconceTargetTable === null) {
+          sconceTargetTable = acquireSconceTargetTable(effectiveLen, true);
           for (let j = 0; j < effectiveLen; j += 1) {
             let candX = Number.NaN;
             let candY = Number.NaN;
+            let candFieldBlocked = false;
             if (needsVisibleDedup) {
               candX = SCRATCH_COURTYARD_DEDUP_XY[j * 2] ?? Number.NaN;
               candY = SCRATCH_COURTYARD_DEDUP_XY[j * 2 + 1] ?? Number.NaN;
             } else {
               try {
                 const candidate = effectiveCells[j];
-                if (
-                  candidate === undefined ||
-                  candidate === null ||
-                  typeof candidate !== 'object' ||
-                  (checkVisibleFields && (!candidate.walkable || candidate.fog !== 'visible'))
-                ) {
+                if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
                   continue;
                 }
                 candX = candidate.x;
                 candY = candidate.y;
+                if (checkVisibleFields) {
+                  try {
+                    candFieldBlocked = !candidate.walkable || candidate.fog !== 'visible';
+                  } catch {
+                    candFieldBlocked = true;
+                  }
+                }
               } catch {
                 continue;
               }
@@ -27058,6 +27654,18 @@ function drawCourtyardHearthGlowOverlayInternal(
             }
             const candNormX = candX + 0;
             const candNormY = candY + 0;
+            const candGx = Math.round(candNormX) + 0;
+            const candGy = Math.round(candNormY) + 0;
+            if (!Number.isSafeInteger(candGx) || !Number.isSafeInteger(candGy)) {
+              continue;
+            }
+            const candIsExact = candNormX === candGx && candNormY === candGy;
+            if (candFieldBlocked) {
+              if (candIsExact) {
+                insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+              }
+              continue;
+            }
             if (hasPreSnappedState) {
               const candSt = lookupPreSnappedCellState(
                 candNormX,
@@ -27074,41 +27682,62 @@ function drawCourtyardHearthGlowOverlayInternal(
                 (candSt & CELL_STATE_PRESENT_WALKABLE) !== CELL_STATE_PRESENT_WALKABLE ||
                 decodeFogFromState(candSt) !== 'visible'
               ) {
+                if (candIsExact) {
+                  insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+                }
                 continue;
               }
-            }
-            const candGx = Math.round(candNormX) + 0;
-            const candGy = Math.round(candNormY) + 0;
-            if (!Number.isSafeInteger(candGx) || !Number.isSafeInteger(candGy)) {
+              if (
+                !candIsExact &&
+                isPreSnappedExactBlockedFor1F(
+                  candGx,
+                  candGy,
+                  preSnappedGridWidth,
+                  preSnappedGridHeight,
+                  hasPreSnappedGrid,
+                  preSnappedGridStates,
+                  preSnappedNonGridStates,
+                  preSnappedLookupIndex,
+                  preSnappedLookupMeta,
+                )
+              ) {
+                insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+                continue;
+              }
+            } else if (
+              !candIsExact &&
+              exactVisibleMap !== null &&
+              exactVisibleMap.get(packCellCoord(candGx, candGy)) === null
+            ) {
+              insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
               continue;
             }
-            const candIsExact = candNormX === candGx && candNormY === candGy;
-            const slot = insertSconceTarget(candGx, candGy, j, candIsExact, sconceTargetMask);
+            const slot = insertSconceTarget(sconceTargetTable, candGx, candGy, j, candIsExact);
             if (slot >= 0) {
-              SCRATCH_SCONCE_TARGET_CX[slot] = candNormX;
-              SCRATCH_SCONCE_TARGET_CY[slot] = candNormY;
+              sconceTargetTable.cx[slot] = candNormX;
+              sconceTargetTable.cy[slot] = candNormY;
             }
           }
         }
 
-        let targetSlot = lookupSconceTarget(sconceGx, sconceGy + 1, sconceTargetMask);
+        let targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, sconceGy + 1);
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx + 1, sconceGy, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx + 1, sconceGy);
         }
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx - 1, sconceGy, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx - 1, sconceGy);
         }
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx, sconceGy - 1, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, sconceGy - 1);
         }
         if (targetSlot < 0) {
           continue;
         }
-        const targetGx = SCRATCH_SCONCE_TARGET_X[targetSlot];
-        const targetGy = SCRATCH_SCONCE_TARGET_Y[targetSlot];
-        const targetCellX = SCRATCH_SCONCE_TARGET_CX[targetSlot];
-        const targetCellY = SCRATCH_SCONCE_TARGET_CY[targetSlot];
-        const targetVal = SCRATCH_SCONCE_TARGET_VAL[targetSlot];
+        const targetGx = sconceTargetTable.x[targetSlot];
+        const targetGy = sconceTargetTable.y[targetSlot];
+        const targetCellX = sconceTargetTable.cx[targetSlot];
+        const targetCellY = sconceTargetTable.cy[targetSlot];
+        const targetVal = sconceTargetTable.val[targetSlot];
         if (
           targetGx === undefined ||
           targetGy === undefined ||
@@ -27210,42 +27839,12 @@ function drawCourtyardHearthGlowOverlayInternal(
       findCourtyardHearthCoordIndex(SCRATCH_COURTYARD_HEARTH_EMITTERS, pgx, pgy) === -1 &&
       findCourtyardHearthCoordIndex(SCRATCH_COURTYARD_HEARTH_OVERFLOW, pgx, pgy) === -1
     ) {
-      let foundPlayer = false;
-      let playerCellX = 0;
-      let playerCellY = 0;
-      let playerIsExact = false;
-      for (let i = 0; i < effectiveLen; i += 1) {
-        let cellX = Number.NaN;
-        let cellY = Number.NaN;
-        if (needsVisibleDedup) {
-          cellX = SCRATCH_COURTYARD_DEDUP_XY[i * 2] ?? Number.NaN;
-          cellY = SCRATCH_COURTYARD_DEDUP_XY[i * 2 + 1] ?? Number.NaN;
-        } else {
-          try {
-            const cell = effectiveCells[i];
-            if (
-              cell === undefined ||
-              cell === null ||
-              typeof cell !== 'object' ||
-              (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
-            ) {
-              continue;
-            }
-            cellX = cell.x;
-            cellY = cell.y;
-          } catch {
-            continue;
-          }
-        }
-        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
-          continue;
-        }
-        const normX = cellX + 0;
-        const normY = cellY + 0;
-        if (hasPreSnappedState) {
-          const st = lookupPreSnappedCellState(
-            normX,
-            normY,
+      const playerExactBlocked =
+        (exactVisibleMap !== null && exactVisibleMap.get(packCellCoord(pgx, pgy)) === null) ||
+        (hasPreSnappedState &&
+          isPreSnappedExactBlockedFor1F(
+            pgx,
+            pgy,
             preSnappedGridWidth,
             preSnappedGridHeight,
             hasPreSnappedGrid,
@@ -27253,38 +27852,112 @@ function drawCourtyardHearthGlowOverlayInternal(
             preSnappedNonGridStates,
             preSnappedLookupIndex,
             preSnappedLookupMeta,
-          );
-          if (
-            (st & CELL_STATE_PRESENT_WALKABLE) !== CELL_STATE_PRESENT_WALKABLE ||
-            decodeFogFromState(st) !== 'visible'
-          ) {
+          ));
+      let foundPlayer = false;
+      let playerCellX = 0;
+      let playerCellY = 0;
+      if (!playerExactBlocked) {
+        for (let i = 0; i < effectiveLen; i += 1) {
+          let cellX = Number.NaN;
+          let cellY = Number.NaN;
+          let cellFieldBlocked = false;
+          if (needsVisibleDedup) {
+            cellX = SCRATCH_COURTYARD_DEDUP_XY[i * 2] ?? Number.NaN;
+            cellY = SCRATCH_COURTYARD_DEDUP_XY[i * 2 + 1] ?? Number.NaN;
+          } else {
+            try {
+              const cell = effectiveCells[i];
+              if (cell === undefined || cell === null || typeof cell !== 'object') {
+                continue;
+              }
+              cellX = cell.x;
+              cellY = cell.y;
+              if (checkVisibleFields) {
+                try {
+                  cellFieldBlocked = !cell.walkable || cell.fog !== 'visible';
+                } catch {
+                  cellFieldBlocked = true;
+                }
+              }
+            } catch {
+              continue;
+            }
+          }
+          if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
             continue;
           }
-        }
-        if (Math.round(normX) + 0 === pgx && Math.round(normY) + 0 === pgy) {
-          const tx = originX + normX * tileSize;
-          const ty = originY + normY * tileSize;
-          const cx = tx + halfTile;
-          const cy = ty + halfTile;
-          const onScreen =
-            hasSafeFiniteTileRect(tx, ty, tileSize) &&
-            Number.isFinite(cx) &&
-            Number.isFinite(cy) &&
-            Number.isFinite(cx - reach) &&
-            Number.isFinite(cx + reach) &&
-            Number.isFinite(cy - reach) &&
-            Number.isFinite(cy + reach) &&
-            (!hasViewportBounds ||
-              ((vpW <= 0 || (cx + reach > 0 && cx - reach < vpW)) &&
-                (vpH <= 0 || (cy + reach > 0 && cy - reach < vpH))));
+          const normX = cellX + 0;
+          const normY = cellY + 0;
+          if (Math.round(normX) + 0 !== pgx || Math.round(normY) + 0 !== pgy) {
+            continue;
+          }
           const isExact = normX === pgx && normY === pgy;
-          if (onScreen && (!foundPlayer || (!playerIsExact && isExact))) {
-            foundPlayer = true;
-            playerCellX = normX;
-            playerCellY = normY;
-            playerIsExact = isExact;
-            if (playerIsExact) {
-              break;
+          let isEligible = !cellFieldBlocked;
+          if (isEligible && hasPreSnappedState) {
+            const st = lookupPreSnappedCellState(
+              normX,
+              normY,
+              preSnappedGridWidth,
+              preSnappedGridHeight,
+              hasPreSnappedGrid,
+              preSnappedGridStates,
+              preSnappedNonGridStates,
+              preSnappedLookupIndex,
+              preSnappedLookupMeta,
+            );
+            isEligible =
+              (st & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE &&
+              decodeFogFromState(st) === 'visible';
+          }
+          if (isExact) {
+            if (isEligible) {
+              const tx = originX + normX * tileSize;
+              const ty = originY + normY * tileSize;
+              const cx = tx + halfTile;
+              const cy = ty + halfTile;
+              const onScreen =
+                hasSafeFiniteTileRect(tx, ty, tileSize) &&
+                Number.isFinite(cx) &&
+                Number.isFinite(cy) &&
+                Number.isFinite(cx - reach) &&
+                Number.isFinite(cx + reach) &&
+                Number.isFinite(cy - reach) &&
+                Number.isFinite(cy + reach) &&
+                (!hasViewportBounds ||
+                  ((vpW <= 0 || (cx + reach > 0 && cx - reach < vpW)) &&
+                    (vpH <= 0 || (cy + reach > 0 && cy - reach < vpH))));
+              if (onScreen) {
+                foundPlayer = true;
+                playerCellX = normX;
+                playerCellY = normY;
+              } else {
+                foundPlayer = false;
+              }
+            } else {
+              foundPlayer = false;
+            }
+            break;
+          }
+          if (!foundPlayer && isEligible) {
+            const tx = originX + normX * tileSize;
+            const ty = originY + normY * tileSize;
+            const cx = tx + halfTile;
+            const cy = ty + halfTile;
+            const onScreen =
+              hasSafeFiniteTileRect(tx, ty, tileSize) &&
+              Number.isFinite(cx) &&
+              Number.isFinite(cy) &&
+              Number.isFinite(cx - reach) &&
+              Number.isFinite(cx + reach) &&
+              Number.isFinite(cy - reach) &&
+              Number.isFinite(cy + reach) &&
+              (!hasViewportBounds ||
+                ((vpW <= 0 || (cx + reach > 0 && cx - reach < vpW)) &&
+                  (vpH <= 0 || (cy + reach > 0 && cy - reach < vpH))));
+            if (onScreen) {
+              foundPlayer = true;
+              playerCellX = normX;
+              playerCellY = normY;
             }
           }
         }
@@ -27399,6 +28072,27 @@ function drawCourtyardHearthGlowOverlayInternal(
         continue;
       }
       const isExactInteger = normX === gx && normY === gy;
+      if (!isExactInteger) {
+        if (exactVisibleMap !== null && exactVisibleMap.get(packCellCoord(gx, gy)) === null) {
+          continue;
+        }
+        if (
+          hasPreSnappedState &&
+          isPreSnappedExactBlockedFor1F(
+            gx,
+            gy,
+            preSnappedGridWidth,
+            preSnappedGridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          )
+        ) {
+          continue;
+        }
+      }
       const existingEmitIdx = findCourtyardHearthCoordIndex(
         SCRATCH_COURTYARD_HEARTH_EMITTERS,
         gx,
@@ -27753,18 +28447,11 @@ function drawCourtyardHearthGlowOverlayInternal(
       ctx.restore();
     }
   } finally {
-    SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
-    SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
-    SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
-    SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
-    if (SCRATCH_SCONCE_TARGET_TOUCHED.length > 0) {
-      resetSconceTargetTable();
-    }
+    releaseSconceTargetTable(sconceTargetTable);
     if (!fromViewport) {
-      SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
-      SCRATCH_COURTYARD_DEDUP_XY.length = 0;
-      SCRATCH_COURTYARD_DEDUP_LANTERNS.length = 0;
+      exitCourtyardDedupScratch(prevDedupScratch);
     }
+    exitCourtyardHearthScratch(prevHearthScratch);
   }
 }
 
@@ -27939,16 +28626,14 @@ function drawCourtyardLanternMotesOverlayInternal(
   const pgx = hasValidPlayer ? Math.round(plx) + 0 : 0;
   const pgy = hasValidPlayer ? Math.round(ply) + 0 : 0;
 
-  SCRATCH_COURTYARD_MOTE_XY.length = 0;
-  SCRATCH_COURTYARD_OVERFLOW_FOCAL.length = 0;
-  SCRATCH_COURTYARD_NEAR_PLINTHS.length = 0;
-  SCRATCH_COURTYARD_LIGHT_SOURCES.length = 0;
-  SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
-  SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
   const maxFlatLen = MAX_COURTYARD_MOTE_EMITTERS * COURTYARD_MOTE_STRIDE;
   const preAmbientFlatLen = MAX_COURTYARD_PRE_AMBIENT_EMITTERS * COURTYARD_MOTE_STRIDE;
   const maxOverflowFlatLen =
     (MAX_COURTYARD_MOTE_EMITTERS - MAX_COURTYARD_PRE_AMBIENT_EMITTERS) * COURTYARD_MOTE_STRIDE;
+
+  const prevMoteScratch = enterCourtyardMoteScratch();
+  const prevDedupScratch = !fromViewport ? enterCourtyardDedupScratch() : null;
+  let sconceTargetTable: SconceTargetTableHandle | null = null;
 
   try {
     const needsVisibleDedup = !fromViewport && visLen > 0;
@@ -27964,11 +28649,20 @@ function drawCourtyardLanternMotesOverlayInternal(
       preSnappedNonGridStates !== null ||
       (preSnappedLookupIndex !== null && preSnappedLookupMeta !== null);
     const checkVisibleFields = !needsVisibleDedup && !trustVisibleSnapshot && !hasPreSnappedState;
+    if (needsVisibleDedup) {
+      SCRATCH_COURTYARD_EXACT_VISIBLE_MAP.clear();
+    }
+    const exactVisibleMap: ReadonlyMap<number | string, DungeonRenderCell | null> | null =
+      needsVisibleDedup ? SCRATCH_COURTYARD_EXACT_VISIBLE_MAP : null;
     const effectiveCells: ReadonlyArray<DungeonRenderCell> = needsVisibleDedup
       ? SCRATCH_COURTYARD_DEDUP_CELLS
       : visibleWalkableCells;
     const effectiveLen = needsVisibleDedup
-      ? buildOverlayLastWinsVisibleCells(visibleWalkableCells, visLen)
+      ? buildOverlayLastWinsVisibleCells(
+          visibleWalkableCells,
+          visLen,
+          SCRATCH_COURTYARD_EXACT_VISIBLE_MAP,
+        )
       : visLen;
     if (effectiveLen === 0) {
       return;
@@ -28119,6 +28813,28 @@ function drawCourtyardLanternMotesOverlayInternal(
       }
       const gx = Math.round(normX) + 0;
       const gy = Math.round(normY) + 0;
+      const isExactInteger = normX === gx && normY === gy;
+      if (!isExactInteger) {
+        if (exactVisibleMap !== null && exactVisibleMap.get(packCellCoord(gx, gy)) === null) {
+          continue;
+        }
+        if (
+          hasPreSnappedState &&
+          isPreSnappedExactBlockedFor1F(
+            gx,
+            gy,
+            preSnappedGridWidth,
+            preSnappedGridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          )
+        ) {
+          continue;
+        }
+      }
       if (isLantern) {
         recordCourtyardLightSource(gx, gy, true, hasKnownRoomMarkerStyle(rawMarker), tileSize);
       }
@@ -28141,7 +28857,6 @@ function drawCourtyardLanternMotesOverlayInternal(
       ) {
         continue;
       }
-      const isExactInteger = normX === gx && normY === gy;
       const existingEmitIdx = findCourtyardEmitterCoordIndex(SCRATCH_COURTYARD_MOTE_XY, gx, gy);
       if (existingEmitIdx !== -1) {
         const bit = 1 << (existingEmitIdx / COURTYARD_MOTE_STRIDE);
@@ -28220,7 +28935,6 @@ function drawCourtyardLanternMotesOverlayInternal(
         roughSconceCullMarginX > 0 &&
         Number.isFinite(roughSconceCullMarginY) &&
         roughSconceCullMarginY > 0;
-      let sconceTargetMask = 0;
       for (let i = 0; i < effectiveLanternLen; i += 1) {
         let isWallSconce = false;
         let sconceMarker: RoomMarker | undefined;
@@ -28268,8 +28982,10 @@ function drawCourtyardLanternMotesOverlayInternal(
           isWallSconce = (st & CELL_STATE_WALKABLE_MASK) === 0;
           sconceMarker = decodeMarkerFromState(st);
         }
-        const sconceGx = Math.round(sx) + 0;
-        const sconceGy = Math.round(sy) + 0;
+        const normSx = sx + 0;
+        const normSy = sy + 0;
+        const sconceGx = Math.round(normSx) + 0;
+        const sconceGy = Math.round(normSy) + 0;
         if (
           !Number.isSafeInteger(sconceGx) ||
           !Number.isSafeInteger(sconceGy) ||
@@ -28277,6 +28993,25 @@ function drawCourtyardLanternMotesOverlayInternal(
           !Number.isSafeInteger(sconceGx - 1) ||
           !Number.isSafeInteger(sconceGy + 1) ||
           !Number.isSafeInteger(sconceGy - 1)
+        ) {
+          continue;
+        }
+        if (
+          hasPreSnappedState &&
+          (normSx !== sconceGx || normSy !== sconceGy) &&
+          (lookupPreSnappedCellState(
+            sconceGx,
+            sconceGy,
+            preSnappedGridWidth,
+            preSnappedGridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          ) &
+            CELL_STATE_PRESENT) !==
+            0
         ) {
           continue;
         }
@@ -28320,27 +29055,30 @@ function drawCourtyardLanternMotesOverlayInternal(
           }
         }
 
-        if (sconceTargetMask === 0) {
-          sconceTargetMask = prepareSconceTargetTable(effectiveLen, true);
+        if (sconceTargetTable === null) {
+          sconceTargetTable = acquireSconceTargetTable(effectiveLen, true);
           for (let j = 0; j < effectiveLen; j += 1) {
             let candX = Number.NaN;
             let candY = Number.NaN;
+            let candFieldBlocked = false;
             if (needsVisibleDedup) {
               candX = SCRATCH_COURTYARD_DEDUP_XY[j * 2] ?? Number.NaN;
               candY = SCRATCH_COURTYARD_DEDUP_XY[j * 2 + 1] ?? Number.NaN;
             } else {
               try {
                 const candidate = effectiveCells[j];
-                if (
-                  candidate === undefined ||
-                  candidate === null ||
-                  typeof candidate !== 'object' ||
-                  (checkVisibleFields && (!candidate.walkable || candidate.fog !== 'visible'))
-                ) {
+                if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
                   continue;
                 }
                 candX = candidate.x;
                 candY = candidate.y;
+                if (checkVisibleFields) {
+                  try {
+                    candFieldBlocked = !candidate.walkable || candidate.fog !== 'visible';
+                  } catch {
+                    candFieldBlocked = true;
+                  }
+                }
               } catch {
                 continue;
               }
@@ -28350,6 +29088,18 @@ function drawCourtyardLanternMotesOverlayInternal(
             }
             const candNormX = candX + 0;
             const candNormY = candY + 0;
+            const candGx = Math.round(candNormX) + 0;
+            const candGy = Math.round(candNormY) + 0;
+            if (!Number.isSafeInteger(candGx) || !Number.isSafeInteger(candGy)) {
+              continue;
+            }
+            const candIsExact = candNormX === candGx && candNormY === candGy;
+            if (candFieldBlocked) {
+              if (candIsExact) {
+                insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+              }
+              continue;
+            }
             if (hasPreSnappedState) {
               const candSt = lookupPreSnappedCellState(
                 candNormX,
@@ -28366,41 +29116,62 @@ function drawCourtyardLanternMotesOverlayInternal(
                 (candSt & CELL_STATE_PRESENT_WALKABLE) !== CELL_STATE_PRESENT_WALKABLE ||
                 decodeFogFromState(candSt) !== 'visible'
               ) {
+                if (candIsExact) {
+                  insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+                }
                 continue;
               }
-            }
-            const candGx = Math.round(candNormX) + 0;
-            const candGy = Math.round(candNormY) + 0;
-            if (!Number.isSafeInteger(candGx) || !Number.isSafeInteger(candGy)) {
+              if (
+                !candIsExact &&
+                isPreSnappedExactBlockedFor1F(
+                  candGx,
+                  candGy,
+                  preSnappedGridWidth,
+                  preSnappedGridHeight,
+                  hasPreSnappedGrid,
+                  preSnappedGridStates,
+                  preSnappedNonGridStates,
+                  preSnappedLookupIndex,
+                  preSnappedLookupMeta,
+                )
+              ) {
+                insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+                continue;
+              }
+            } else if (
+              !candIsExact &&
+              exactVisibleMap !== null &&
+              exactVisibleMap.get(packCellCoord(candGx, candGy)) === null
+            ) {
+              insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
               continue;
             }
-            const candIsExact = candNormX === candGx && candNormY === candGy;
-            const slot = insertSconceTarget(candGx, candGy, j, candIsExact, sconceTargetMask);
+            const slot = insertSconceTarget(sconceTargetTable, candGx, candGy, j, candIsExact);
             if (slot >= 0) {
-              SCRATCH_SCONCE_TARGET_CX[slot] = candNormX;
-              SCRATCH_SCONCE_TARGET_CY[slot] = candNormY;
+              sconceTargetTable.cx[slot] = candNormX;
+              sconceTargetTable.cy[slot] = candNormY;
             }
           }
         }
 
-        let targetSlot = lookupSconceTarget(sconceGx, sconceGy + 1, sconceTargetMask);
+        let targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, sconceGy + 1);
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx + 1, sconceGy, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx + 1, sconceGy);
         }
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx - 1, sconceGy, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx - 1, sconceGy);
         }
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx, sconceGy - 1, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, sconceGy - 1);
         }
         if (targetSlot < 0) {
           continue;
         }
-        const targetGx = SCRATCH_SCONCE_TARGET_X[targetSlot];
-        const targetGy = SCRATCH_SCONCE_TARGET_Y[targetSlot];
-        const targetX = SCRATCH_SCONCE_TARGET_CX[targetSlot];
-        const targetY = SCRATCH_SCONCE_TARGET_CY[targetSlot];
-        const targetVal = SCRATCH_SCONCE_TARGET_VAL[targetSlot];
+        const targetGx = sconceTargetTable.x[targetSlot];
+        const targetGy = sconceTargetTable.y[targetSlot];
+        const targetX = sconceTargetTable.cx[targetSlot];
+        const targetY = sconceTargetTable.cy[targetSlot];
+        const targetVal = sconceTargetTable.val[targetSlot];
         if (
           targetGx === undefined ||
           targetGy === undefined ||
@@ -28514,42 +29285,12 @@ function drawCourtyardLanternMotesOverlayInternal(
         findCourtyardEmitterCoordIndex(SCRATCH_COURTYARD_MOTE_XY, pgx, pgy) !== -1 ||
         findCourtyardEmitterCoordIndex(SCRATCH_COURTYARD_OVERFLOW_FOCAL, pgx, pgy) !== -1;
       if (!alreadyIncluded) {
-        let foundPlayer = false;
-        let playerCx = 0;
-        let playerCy = 0;
-        let playerIsExact = false;
-        for (let i = 0; i < effectiveLen; i += 1) {
-          let cellX = Number.NaN;
-          let cellY = Number.NaN;
-          if (needsVisibleDedup) {
-            cellX = SCRATCH_COURTYARD_DEDUP_XY[i * 2] ?? Number.NaN;
-            cellY = SCRATCH_COURTYARD_DEDUP_XY[i * 2 + 1] ?? Number.NaN;
-          } else {
-            try {
-              const cell = effectiveCells[i];
-              if (
-                cell === undefined ||
-                cell === null ||
-                typeof cell !== 'object' ||
-                (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
-              ) {
-                continue;
-              }
-              cellX = cell.x;
-              cellY = cell.y;
-            } catch {
-              continue;
-            }
-          }
-          if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
-            continue;
-          }
-          const normX = cellX + 0;
-          const normY = cellY + 0;
-          if (hasPreSnappedState) {
-            const st = lookupPreSnappedCellState(
-              normX,
-              normY,
+        const playerExactBlocked =
+          (exactVisibleMap !== null && exactVisibleMap.get(packCellCoord(pgx, pgy)) === null) ||
+          (hasPreSnappedState &&
+            isPreSnappedExactBlockedFor1F(
+              pgx,
+              pgy,
               preSnappedGridWidth,
               preSnappedGridHeight,
               hasPreSnappedGrid,
@@ -28557,35 +29298,106 @@ function drawCourtyardLanternMotesOverlayInternal(
               preSnappedNonGridStates,
               preSnappedLookupIndex,
               preSnappedLookupMeta,
-            );
-            if (
-              (st & CELL_STATE_PRESENT_WALKABLE) !== CELL_STATE_PRESENT_WALKABLE ||
-              decodeFogFromState(st) !== 'visible'
-            ) {
+            ));
+        let foundPlayer = false;
+        let playerCx = 0;
+        let playerCy = 0;
+        if (!playerExactBlocked) {
+          for (let i = 0; i < effectiveLen; i += 1) {
+            let cellX = Number.NaN;
+            let cellY = Number.NaN;
+            let cellFieldBlocked = false;
+            if (needsVisibleDedup) {
+              cellX = SCRATCH_COURTYARD_DEDUP_XY[i * 2] ?? Number.NaN;
+              cellY = SCRATCH_COURTYARD_DEDUP_XY[i * 2 + 1] ?? Number.NaN;
+            } else {
+              try {
+                const cell = effectiveCells[i];
+                if (cell === undefined || cell === null || typeof cell !== 'object') {
+                  continue;
+                }
+                cellX = cell.x;
+                cellY = cell.y;
+                if (checkVisibleFields) {
+                  try {
+                    cellFieldBlocked = !cell.walkable || cell.fog !== 'visible';
+                  } catch {
+                    cellFieldBlocked = true;
+                  }
+                }
+              } catch {
+                continue;
+              }
+            }
+            if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
               continue;
             }
-          }
-          if (Math.round(normX) + 0 === pgx && Math.round(normY) + 0 === pgy) {
-            const pcx = originX + (normX + 0.5) * tileSize;
-            const pcy = originY + (normY + 0.5) * tileSize;
-            const onScreen =
-              Number.isFinite(pcx) &&
-              Number.isFinite(pcy) &&
-              Number.isFinite(pcx - reach) &&
-              Number.isFinite(pcx + reach) &&
-              Number.isFinite(pcy - reach) &&
-              Number.isFinite(pcy + reach) &&
-              (!hasViewportBounds ||
-                ((vpW <= 0 || (pcx + cullReachX > 0 && pcx - cullReachX < vpW)) &&
-                  (vpH <= 0 || (pcy + cullReachY > 0 && pcy - cullReachY < vpH))));
+            const normX = cellX + 0;
+            const normY = cellY + 0;
+            if (Math.round(normX) + 0 !== pgx || Math.round(normY) + 0 !== pgy) {
+              continue;
+            }
             const isExact = normX === pgx && normY === pgy;
-            if (onScreen && (!foundPlayer || (!playerIsExact && isExact))) {
-              foundPlayer = true;
-              playerCx = pcx;
-              playerCy = pcy;
-              playerIsExact = isExact;
-              if (playerIsExact) {
-                break;
+            let isEligible = !cellFieldBlocked;
+            if (isEligible && hasPreSnappedState) {
+              const st = lookupPreSnappedCellState(
+                normX,
+                normY,
+                preSnappedGridWidth,
+                preSnappedGridHeight,
+                hasPreSnappedGrid,
+                preSnappedGridStates,
+                preSnappedNonGridStates,
+                preSnappedLookupIndex,
+                preSnappedLookupMeta,
+              );
+              isEligible =
+                (st & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE &&
+                decodeFogFromState(st) === 'visible';
+            }
+            if (isExact) {
+              if (isEligible) {
+                const pcx = originX + (normX + 0.5) * tileSize;
+                const pcy = originY + (normY + 0.5) * tileSize;
+                const onScreen =
+                  Number.isFinite(pcx) &&
+                  Number.isFinite(pcy) &&
+                  Number.isFinite(pcx - reach) &&
+                  Number.isFinite(pcx + reach) &&
+                  Number.isFinite(pcy - reach) &&
+                  Number.isFinite(pcy + reach) &&
+                  (!hasViewportBounds ||
+                    ((vpW <= 0 || (pcx + cullReachX > 0 && pcx - cullReachX < vpW)) &&
+                      (vpH <= 0 || (pcy + cullReachY > 0 && pcy - cullReachY < vpH))));
+                if (onScreen) {
+                  foundPlayer = true;
+                  playerCx = pcx;
+                  playerCy = pcy;
+                } else {
+                  foundPlayer = false;
+                }
+              } else {
+                foundPlayer = false;
+              }
+              break;
+            }
+            if (!foundPlayer && isEligible) {
+              const pcx = originX + (normX + 0.5) * tileSize;
+              const pcy = originY + (normY + 0.5) * tileSize;
+              const onScreen =
+                Number.isFinite(pcx) &&
+                Number.isFinite(pcy) &&
+                Number.isFinite(pcx - reach) &&
+                Number.isFinite(pcx + reach) &&
+                Number.isFinite(pcy - reach) &&
+                Number.isFinite(pcy + reach) &&
+                (!hasViewportBounds ||
+                  ((vpW <= 0 || (pcx + cullReachX > 0 && pcx - cullReachX < vpW)) &&
+                    (vpH <= 0 || (pcy + cullReachY > 0 && pcy - cullReachY < vpH))));
+              if (onScreen) {
+                foundPlayer = true;
+                playerCx = pcx;
+                playerCy = pcy;
               }
             }
           }
@@ -28710,6 +29522,27 @@ function drawCourtyardLanternMotesOverlayInternal(
         continue;
       }
       const isExactInteger = cellX === gx && cellY === gy;
+      if (!isExactInteger) {
+        if (exactVisibleMap !== null && exactVisibleMap.get(packCellCoord(gx, gy)) === null) {
+          continue;
+        }
+        if (
+          hasPreSnappedState &&
+          isPreSnappedExactBlockedFor1F(
+            gx,
+            gy,
+            preSnappedGridWidth,
+            preSnappedGridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          )
+        ) {
+          continue;
+        }
+      }
       const existingEmitIdx = findCourtyardEmitterCoordIndex(SCRATCH_COURTYARD_MOTE_XY, gx, gy);
       if (existingEmitIdx !== -1) {
         if (isExactInteger && existingEmitIdx >= pass2bStart) {
@@ -29121,20 +29954,11 @@ function drawCourtyardLanternMotesOverlayInternal(
       ctx.restore();
     }
   } finally {
-    SCRATCH_COURTYARD_MOTE_XY.length = 0;
-    SCRATCH_COURTYARD_OVERFLOW_FOCAL.length = 0;
-    SCRATCH_COURTYARD_NEAR_PLINTHS.length = 0;
-    SCRATCH_COURTYARD_LIGHT_SOURCES.length = 0;
-    SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
-    SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
-    if (SCRATCH_SCONCE_TARGET_TOUCHED.length > 0) {
-      resetSconceTargetTable();
-    }
+    releaseSconceTargetTable(sconceTargetTable);
     if (!fromViewport) {
-      SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
-      SCRATCH_COURTYARD_DEDUP_XY.length = 0;
-      SCRATCH_COURTYARD_DEDUP_LANTERNS.length = 0;
+      exitCourtyardDedupScratch(prevDedupScratch);
     }
+    exitCourtyardMoteScratch(prevMoteScratch);
   }
 }
 
@@ -29626,15 +30450,6 @@ function drawBellGalleryNodalResonanceOverlayInternal(
   const pgx = hasValidPlayer ? Math.round(safePlayerX) + 0 : 0;
   const pgy = hasValidPlayer ? Math.round(safePlayerY) + 0 : 0;
 
-  SCRATCH_BELL_NODAL_CELLS.length = 0;
-  if (deduplicate) {
-    SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
-  }
-  SCRATCH_BELL_NODAL_EMITTERS.length = 0;
-  SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
-  SCRATCH_BELL_NODAL_DRAWS.length = 0;
-  SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
-
   const maxFlatLen = MAX_BELL_NODAL_EMITTERS * BELL_NODAL_EMITTER_STRIDE;
   const preAmbientFlatLen = MAX_BELL_NODAL_PRE_AMBIENT * BELL_NODAL_EMITTER_STRIDE;
   const maxOverflowFlatLen =
@@ -29651,11 +30466,15 @@ function drawBellGalleryNodalResonanceOverlayInternal(
     preSnappedNonGridStates !== null ||
     (preSnappedLookupIndex !== null && preSnappedLookupMeta !== null);
 
+  const prevBellNodalScratch = enterBellNodalScratch(deduplicate);
+  let sconceTargetTable: SconceTargetTableHandle | null = null;
+
   try {
     // 0. Single-read snapshot of visibleWalkableCells into flat stride-7 SCRATCH_BELL_NODAL_CELLS
     //    ([gx, gy, cellX, cellY, flags, effCode, hasBakedStaticSeal]). When deduplicate === true
     //    (public export or non-grid viewport view), unconditionally overwrites existing (gx, gy) slot
     //    last-wins even if later entry is hidden/explored/wall/boss/throwing (0 Map.set calls when deduplicate === false).
+    let hasFractionalCell = false;
     for (let i = 0; i < visibleLen; i += 1) {
       let cell: DungeonRenderCell | undefined;
       let cellX = Number.NaN;
@@ -29680,6 +30499,9 @@ function drawBellGalleryNodalResonanceOverlayInternal(
       const gy = Math.round(normY) + 0;
       if (!Number.isSafeInteger(gx) || !Number.isSafeInteger(gy)) {
         continue;
+      }
+      if (normX !== gx || normY !== gy) {
+        hasFractionalCell = true;
       }
 
       let flags = 0;
@@ -29794,13 +30616,64 @@ function drawBellGalleryNodalResonanceOverlayInternal(
       }
     }
 
-    if (deduplicate) {
-      SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
-    }
-
     const cellsLen = SCRATCH_BELL_NODAL_CELLS.length;
     if (cellsLen === 0) {
       return;
+    }
+
+    if (hasFractionalCell) {
+      for (let i = 0; i < cellsLen; i += BELL_NODAL_CELL_STRIDE) {
+        const fgx = SCRATCH_BELL_NODAL_CELLS[i];
+        const fgy = SCRATCH_BELL_NODAL_CELLS[i + 1];
+        const fcx = SCRATCH_BELL_NODAL_CELLS[i + 2];
+        const fcy = SCRATCH_BELL_NODAL_CELLS[i + 3];
+        const fFlags = SCRATCH_BELL_NODAL_CELLS[i + 4];
+        if (
+          fgx === undefined ||
+          fgy === undefined ||
+          fcx === undefined ||
+          fcy === undefined ||
+          fFlags === undefined ||
+          (fcx === fgx && fcy === fgy) ||
+          (fFlags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0
+        ) {
+          continue;
+        }
+        let exactBlocked = false;
+        if (deduplicate) {
+          const exactSlot = SCRATCH_BELL_NODAL_DEDUP_INDEX.get(packCellCoord(fgx, fgy));
+          if (exactSlot !== undefined) {
+            const exFlags = SCRATCH_BELL_NODAL_CELLS[exactSlot + 4] ?? 0;
+            const exEff = SCRATCH_BELL_NODAL_CELLS[exactSlot + 5] ?? BELL_NODAL_EFF_NONE;
+            if (
+              (exFlags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0 ||
+              exEff === BELL_NODAL_EFF_BOSS
+            ) {
+              exactBlocked = true;
+            }
+          }
+        }
+        if (!exactBlocked && hasPreSnappedState) {
+          exactBlocked = isPreSnappedExactBlockedForBellNodal(
+            fgx,
+            fgy,
+            preSnappedGridWidth,
+            preSnappedGridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          );
+        }
+        if (exactBlocked) {
+          SCRATCH_BELL_NODAL_CELLS[i + 4] = fFlags | BELL_NODAL_FLAG_EXACT_BLOCKED;
+        }
+      }
+    }
+
+    if (deduplicate) {
+      SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
     }
 
     // 1. Tier 0 (focal): visible walkable non-boss floor lanterns & calm gallery landmarks
@@ -29830,6 +30703,7 @@ function drawBellGalleryNodalResonanceOverlayInternal(
         effCode === undefined ||
         hasBakedStaticSeal === undefined ||
         (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0 ||
+        (flags & BELL_NODAL_FLAG_EXACT_BLOCKED) !== 0 ||
         effCode === BELL_NODAL_EFF_BOSS
       ) {
         continue;
@@ -30001,9 +30875,7 @@ function drawBellGalleryNodalResonanceOverlayInternal(
               isValidWallSconce = 0;
             }
           }
-          const sconceKey: number | string = isExactSconce
-            ? packCellCoord(sconceGx, sconceGy)
-            : `f:${sconceGx},${sconceGy}`;
+          const sconceKey = packCellCoord(normSx, normSy);
           const existingSlot = SCRATCH_BELL_NODAL_DEDUP_INDEX.get(sconceKey);
           if (existingSlot !== undefined) {
             SCRATCH_BELL_NODAL_CLIP_CELLS[existingSlot] = sconceGx;
@@ -30025,7 +30897,21 @@ function drawBellGalleryNodalResonanceOverlayInternal(
             if (
               fgx !== undefined &&
               fgy !== undefined &&
-              SCRATCH_BELL_NODAL_DEDUP_INDEX.has(packCellCoord(fgx, fgy))
+              (SCRATCH_BELL_NODAL_DEDUP_INDEX.has(packCellCoord(fgx, fgy)) ||
+                (hasPreSnappedState &&
+                  (lookupPreSnappedCellState(
+                    fgx,
+                    fgy,
+                    preSnappedGridWidth,
+                    preSnappedGridHeight,
+                    hasPreSnappedGrid,
+                    preSnappedGridStates,
+                    preSnappedNonGridStates,
+                    preSnappedLookupIndex,
+                    preSnappedLookupMeta,
+                  ) &
+                    CELL_STATE_PRESENT) !==
+                    0))
             ) {
               SCRATCH_BELL_NODAL_CLIP_CELLS[k + 2] = 0;
             }
@@ -30036,7 +30922,6 @@ function drawBellGalleryNodalResonanceOverlayInternal(
 
       const sconceLoopLimit = deduplicate ? SCRATCH_BELL_NODAL_CLIP_CELLS.length : activeLanternLen;
       const sconceStep = deduplicate ? BELL_NODAL_SCONCE_STRIDE : 1;
-      let sconceTargetMask = 0;
 
       for (let i = 0; i < sconceLoopLimit; i += sconceStep) {
         if (
@@ -30141,8 +31026,8 @@ function drawBellGalleryNodalResonanceOverlayInternal(
           }
         }
 
-        if (sconceTargetMask === 0) {
-          sconceTargetMask = prepareSconceTargetTable(
+        if (sconceTargetTable === null) {
+          sconceTargetTable = acquireSconceTargetTable(
             Math.ceil(cellsLen / BELL_NODAL_CELL_STRIDE),
             false,
           );
@@ -30164,39 +31049,37 @@ function drawBellGalleryNodalResonanceOverlayInternal(
               continue;
             }
             const candIsExact = candX === candGx && candY === candGy;
+            if ((candFlags & BELL_NODAL_FLAG_EXACT_BLOCKED) !== 0) {
+              insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+              continue;
+            }
             if (
               (candFlags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0 ||
               candEffCode === BELL_NODAL_EFF_BOSS
             ) {
               if (candIsExact) {
-                insertSconceTarget(candGx, candGy, -1, true, sconceTargetMask);
+                insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
               }
               continue;
             }
-            insertSconceTarget(
-              candGx,
-              candGy,
-              j,
-              candIsExact,
-              sconceTargetMask,
-            );
+            insertSconceTarget(sconceTargetTable, candGx, candGy, j, candIsExact);
           }
         }
 
-        let targetSlot = lookupSconceTarget(sconceGx, sconceGy + 1, sconceTargetMask);
+        let targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, sconceGy + 1);
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx + 1, sconceGy, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx + 1, sconceGy);
         }
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx - 1, sconceGy, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx - 1, sconceGy);
         }
         if (targetSlot < 0) {
-          targetSlot = lookupSconceTarget(sconceGx, sconceGy - 1, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, sconceGy - 1);
         }
         if (targetSlot < 0) {
           continue;
         }
-        const targetVal = SCRATCH_SCONCE_TARGET_VAL[targetSlot];
+        const targetVal = sconceTargetTable.val[targetSlot];
         if (targetVal === undefined || targetVal <= 0) {
           continue;
         }
@@ -30339,7 +31222,9 @@ function drawBellGalleryNodalResonanceOverlayInternal(
         }
         const isExact = cxCoord === pgx && cyCoord === pgy;
         const isEligible =
-          (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) !== 0 && effCode !== BELL_NODAL_EFF_BOSS;
+          (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) !== 0 &&
+          (flags & BELL_NODAL_FLAG_EXACT_BLOCKED) === 0 &&
+          effCode !== BELL_NODAL_EFF_BOSS;
         if (isExact) {
           if (isEligible) {
             const tx = originX + cxCoord * tileSize;
@@ -30429,6 +31314,7 @@ function drawBellGalleryNodalResonanceOverlayInternal(
         hasBakedStaticSeal === undefined ||
         (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0 ||
         (flags & BELL_NODAL_FLAG_LANTERN) !== 0 ||
+        (flags & BELL_NODAL_FLAG_EXACT_BLOCKED) !== 0 ||
         effCode !== BELL_NODAL_EFF_NONE
       ) {
         continue;
@@ -30798,15 +31684,8 @@ function drawBellGalleryNodalResonanceOverlayInternal(
       ctx.restore();
     }
   } finally {
-    SCRATCH_BELL_NODAL_CELLS.length = 0;
-    SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
-    SCRATCH_BELL_NODAL_EMITTERS.length = 0;
-    SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
-    SCRATCH_BELL_NODAL_DRAWS.length = 0;
-    SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
-    if (SCRATCH_SCONCE_TARGET_TOUCHED.length > 0) {
-      resetSconceTargetTable();
-    }
+    releaseSconceTargetTable(sconceTargetTable);
+    exitBellNodalScratch(prevBellNodalScratch);
   }
 }
 
@@ -31753,24 +32632,6 @@ function drawSealCourtCadenceOverlayInternal(
       validCellLookup !== null ||
       (safeGridCells !== null && !useGridNbCache));
 
-  SCRATCH_SEAL_CADENCE_CELLS.length = 0;
-  if (deduplicate) {
-    SCRATCH_SEAL_CADENCE_DEDUP_INDEX.clear();
-  }
-  if (SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.length > 0) {
-    resetSealCadenceGridNeighborCache();
-  }
-  SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length = 0;
-  if (useNeighborMapCache) {
-    SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.clear();
-  }
-  SCRATCH_SEAL_CADENCE_PATROL_CENTERS.length = 0;
-  SCRATCH_SEAL_CADENCE_INLAYS.length = 0;
-  SCRATCH_SEAL_CADENCE_EMITTERS.length = 0;
-  SCRATCH_SEAL_CADENCE_OVERFLOW.length = 0;
-  SCRATCH_SEAL_CADENCE_DRAWS.length = 0;
-  SCRATCH_SEAL_CADENCE_CLIP_CELLS.length = 0;
-
   const maxCadenceFlatLen = MAX_SEAL_COURT_CADENCE_EMITTERS * SEAL_CADENCE_EMITTER_STRIDE;
   const preAmbientFlatLen = MAX_SEAL_COURT_CADENCE_PRE_AMBIENT * SEAL_CADENCE_EMITTER_STRIDE;
   const maxOverflowFlatLen =
@@ -31778,12 +32639,16 @@ function drawSealCourtCadenceOverlayInternal(
     SEAL_CADENCE_EMITTER_STRIDE;
   const maxInlayFlatLen = MAX_SEAL_COURT_INLAY_TILES * SEAL_CADENCE_INLAY_STRIDE;
 
+  const prevSealCadenceScratch = enterSealCadenceScratch(deduplicate, useNeighborMapCache);
+  let sconceTargetTable: SconceTargetTableHandle | null = null;
+
   try {
     // 0. Single-read TOCTOU-safe snapshot of visibleWalkableCells into flat stride-7
     //    SCRATCH_SEAL_CADENCE_CELLS ([gx, gy, cellX, cellY, flags, effCode, framingCode]).
     //    When deduplicate === true (public export OR non-grid viewport), unconditionally overwrites
     //    existing (gx, gy) last-wins with tombstones for hidden/explored/wall/boss/exit/throwing.
     //    When deduplicate === false (valid-grid viewport): 0 Map.prototype.set calls!
+    let hasFractionalCell = false;
     for (let i = 0; i < visibleLen; i += 1) {
       let cell: DungeonRenderCell | undefined;
       let cellX = Number.NaN;
@@ -31808,6 +32673,9 @@ function drawSealCourtCadenceOverlayInternal(
       const gy = Math.round(normY) + 0;
       if (!Number.isSafeInteger(gx) || !Number.isSafeInteger(gy)) {
         continue;
+      }
+      if (normX !== gx || normY !== gy) {
+        hasFractionalCell = true;
       }
 
       let flags = 0;
@@ -32028,6 +32896,57 @@ function drawSealCourtCadenceOverlayInternal(
       return;
     }
 
+    if (hasFractionalCell) {
+      for (let i = 0; i < cellsLen; i += SEAL_CADENCE_CELL_STRIDE) {
+        const fgx = SCRATCH_SEAL_CADENCE_CELLS[i];
+        const fgy = SCRATCH_SEAL_CADENCE_CELLS[i + 1];
+        const fcx = SCRATCH_SEAL_CADENCE_CELLS[i + 2];
+        const fcy = SCRATCH_SEAL_CADENCE_CELLS[i + 3];
+        const fFlags = SCRATCH_SEAL_CADENCE_CELLS[i + 4];
+        if (
+          fgx === undefined ||
+          fgy === undefined ||
+          fcx === undefined ||
+          fcy === undefined ||
+          fFlags === undefined ||
+          (fcx === fgx && fcy === fgy) ||
+          (fFlags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) === 0
+        ) {
+          continue;
+        }
+        let exactBlocked = false;
+        if (deduplicate) {
+          const exactSlot = SCRATCH_SEAL_CADENCE_DEDUP_INDEX.get(packCellCoord(fgx, fgy));
+          if (exactSlot !== undefined) {
+            const exFlags = SCRATCH_SEAL_CADENCE_CELLS[exactSlot + 4] ?? 0;
+            const exEff = SCRATCH_SEAL_CADENCE_CELLS[exactSlot + 5] ?? SEAL_CADENCE_EFF_NONE;
+            if (
+              (exFlags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) === 0 ||
+              exEff === SEAL_CADENCE_EFF_EXCLUDED
+            ) {
+              exactBlocked = true;
+            }
+          }
+        }
+        if (!exactBlocked && hasPreSnappedState) {
+          exactBlocked = isPreSnappedExactBlockedForSealCadence(
+            fgx,
+            fgy,
+            gridWidth,
+            gridHeight,
+            hasPreSnappedGrid,
+            preSnappedGridStates,
+            preSnappedNonGridStates,
+            preSnappedLookupIndex,
+            preSnappedLookupMeta,
+          );
+        }
+        if (exactBlocked) {
+          SCRATCH_SEAL_CADENCE_CELLS[i + 4] = fFlags | SEAL_CADENCE_FLAG_EXACT_BLOCKED;
+        }
+      }
+    }
+
     // 0a. Post-dedup last-wins non-grid tombstone pass: apply tombstones ONLY for final
     //     deduplicated GRID_TOMBSTONE slots while preserving NB_KNOWN_WALL for known walls
     //     and keeping authoritative gridCells / exact-grid snapshots intact when a trailing
@@ -32128,7 +33047,7 @@ function drawSealCourtCadenceOverlayInternal(
         }
       }
     } else if (patrolLanterns !== undefined && patrolLen > 0) {
-      SCRATCH_PATROL_LANTERN_SEEN_COORDS.length = 0;
+      SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.length = 0;
       for (let i = patrolLen - 1; i >= 0; i -= 1) {
         let lx = Number.NaN;
         let ly = Number.NaN;
@@ -32165,10 +33084,10 @@ function drawSealCourtCadenceOverlayInternal(
           continue;
         }
         let patrolExactTombstoned = false;
-        for (let k = 0; k < SCRATCH_PATROL_LANTERN_SEEN_COORDS.length; k += 2) {
+        for (let k = 0; k < SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.length; k += 2) {
           if (
-            SCRATCH_PATROL_LANTERN_SEEN_COORDS[k] === normX &&
-            SCRATCH_PATROL_LANTERN_SEEN_COORDS[k + 1] === normY
+            SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS[k] === normX &&
+            SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS[k + 1] === normY
           ) {
             patrolExactTombstoned = true;
             break;
@@ -32178,7 +33097,7 @@ function drawSealCourtCadenceOverlayInternal(
           continue;
         }
         if (radiusReadFailed) {
-          SCRATCH_PATROL_LANTERN_SEEN_COORDS.push(normX, normY);
+          SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.push(normX, normY);
           continue;
         }
         if (isSealCadencePatrolCenter(lgx, lgy)) {
@@ -32207,10 +33126,10 @@ function drawSealCourtCadenceOverlayInternal(
         if ((st & SEAL_CADENCE_NB_VISIBLE_WALKABLE) !== 0) {
           SCRATCH_SEAL_CADENCE_PATROL_CENTERS.push(lgx, lgy);
         } else {
-          SCRATCH_PATROL_LANTERN_SEEN_COORDS.push(normX, normY);
+          SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.push(normX, normY);
         }
       }
-      SCRATCH_PATROL_LANTERN_SEEN_COORDS.length = 0;
+      SCRATCH_SEAL_CADENCE_PATROL_SEEN_COORDS.length = 0;
     }
 
     // Active union bbox across BOTH Sub-Pass 2 inlays and Sub-Pass 1 bronze cadence draws
@@ -32242,7 +33161,8 @@ function drawSealCourtCadenceOverlayInternal(
           cellY === undefined ||
           flags === undefined ||
           (flags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) === 0 ||
-          (flags & SEAL_CADENCE_FLAG_INLAY_ELIGIBLE) === 0
+          (flags & SEAL_CADENCE_FLAG_INLAY_ELIGIBLE) === 0 ||
+          (flags & SEAL_CADENCE_FLAG_EXACT_BLOCKED) !== 0
         ) {
           continue;
         }
@@ -32579,6 +33499,39 @@ function drawSealCourtCadenceOverlayInternal(
       }
     }
 
+    if (
+      enableInlays &&
+      hasFractionalCell &&
+      deduplicate &&
+      SCRATCH_SEAL_CADENCE_INLAYS.length > 0
+    ) {
+      for (let i = 0; i < cellsLen; i += SEAL_CADENCE_CELL_STRIDE) {
+        const fgx = SCRATCH_SEAL_CADENCE_CELLS[i];
+        const fgy = SCRATCH_SEAL_CADENCE_CELLS[i + 1];
+        const fcx = SCRATCH_SEAL_CADENCE_CELLS[i + 2];
+        const fcy = SCRATCH_SEAL_CADENCE_CELLS[i + 3];
+        const fFlags = SCRATCH_SEAL_CADENCE_CELLS[i + 4];
+        if (
+          fgx === undefined ||
+          fgy === undefined ||
+          fcx === undefined ||
+          fcy === undefined ||
+          fFlags === undefined ||
+          (fcx === fgx && fcy === fgy) ||
+          (fFlags & SEAL_CADENCE_FLAG_EXACT_BLOCKED) !== 0
+        ) {
+          continue;
+        }
+        const exactSlot = SCRATCH_SEAL_CADENCE_DEDUP_INDEX.get(packCellCoord(fgx, fgy));
+        if (exactSlot !== undefined) {
+          const exFlags = SCRATCH_SEAL_CADENCE_CELLS[exactSlot + 4] ?? 0;
+          if ((exFlags & SEAL_CADENCE_FLAG_INLAY_CLAIMED) !== 0) {
+            SCRATCH_SEAL_CADENCE_CELLS[i + 4] = fFlags | SEAL_CADENCE_FLAG_EXACT_BLOCKED;
+          }
+        }
+      }
+    }
+
     // Done with neighbor/dedup caches; clear DEDUP_INDEX before optional sconce dedup!
     if (deduplicate) {
       SCRATCH_SEAL_CADENCE_DEDUP_INDEX.clear();
@@ -32618,6 +33571,7 @@ function drawSealCourtCadenceOverlayInternal(
         effCode === undefined ||
         (flags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) === 0 ||
         (flags & SEAL_CADENCE_FLAG_INLAY_CLAIMED) !== 0 ||
+        (flags & SEAL_CADENCE_FLAG_EXACT_BLOCKED) !== 0 ||
         effCode === SEAL_CADENCE_EFF_EXCLUDED
       ) {
         continue;
@@ -32807,9 +33761,7 @@ function drawSealCourtCadenceOverlayInternal(
               isValidWallSconce = 0;
             }
           }
-          const sconceKey: number | string = isExactSconce
-            ? packCellCoord(sconceGx, sconceGy)
-            : `f:${sconceGx},${sconceGy}`;
+          const sconceKey = packCellCoord(normSx, normSy);
           const existingSlot = SCRATCH_SEAL_CADENCE_DEDUP_INDEX.get(sconceKey);
           if (existingSlot !== undefined) {
             SCRATCH_SEAL_CADENCE_CLIP_CELLS[existingSlot] = sconceGx;
@@ -32835,7 +33787,21 @@ function drawSealCourtCadenceOverlayInternal(
             if (
               fgx !== undefined &&
               fgy !== undefined &&
-              SCRATCH_SEAL_CADENCE_DEDUP_INDEX.has(packCellCoord(fgx, fgy))
+              (SCRATCH_SEAL_CADENCE_DEDUP_INDEX.has(packCellCoord(fgx, fgy)) ||
+                (hasPreSnappedState &&
+                  (lookupPreSnappedCellState(
+                    fgx,
+                    fgy,
+                    gridWidth,
+                    gridHeight,
+                    hasPreSnappedGrid,
+                    preSnappedGridStates,
+                    preSnappedNonGridStates,
+                    preSnappedLookupIndex,
+                    preSnappedLookupMeta,
+                  ) &
+                    CELL_STATE_PRESENT) !==
+                    0))
             ) {
               SCRATCH_SEAL_CADENCE_CLIP_CELLS[k + 2] = 0;
             }
@@ -32848,7 +33814,6 @@ function drawSealCourtCadenceOverlayInternal(
         ? SCRATCH_SEAL_CADENCE_CLIP_CELLS.length
         : activeLanternLen;
       const sconceStep = deduplicate ? SEAL_CADENCE_SCONCE_STRIDE : 1;
-      let sconceTargetMask = 0;
 
       for (let i = 0; i < sconceLoopLimit; i += sconceStep) {
         if (
@@ -32961,8 +33926,8 @@ function drawSealCourtCadenceOverlayInternal(
           }
         }
 
-        if (sconceTargetMask === 0) {
-          sconceTargetMask = prepareSconceTargetTable(
+        if (sconceTargetTable === null) {
+          sconceTargetTable = acquireSconceTargetTable(
             Math.ceil(cellsLen / SEAL_CADENCE_CELL_STRIDE),
             false,
           );
@@ -32984,53 +33949,51 @@ function drawSealCourtCadenceOverlayInternal(
               continue;
             }
             const candIsExact = candCellX === candGx && candCellY === candGy;
+            if ((candFlags & SEAL_CADENCE_FLAG_EXACT_BLOCKED) !== 0) {
+              insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
+              continue;
+            }
             if (
               (candFlags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) === 0 ||
               (candFlags & SEAL_CADENCE_FLAG_INLAY_CLAIMED) !== 0 ||
               candEffCode === SEAL_CADENCE_EFF_EXCLUDED
             ) {
               if (candIsExact) {
-                insertSconceTarget(candGx, candGy, -1, true, sconceTargetMask);
+                insertSconceTarget(sconceTargetTable, candGx, candGy, -1, true);
               }
               continue;
             }
-            insertSconceTarget(
-              candGx,
-              candGy,
-              j,
-              candIsExact,
-              sconceTargetMask,
-            );
+            insertSconceTarget(sconceTargetTable, candGx, candGy, j, candIsExact);
           }
         }
 
         let targetSlot = -1;
         const southY = sconceGy + 1;
         if (!isSealCadencePatrolCenter(sconceGx, southY)) {
-          targetSlot = lookupSconceTarget(sconceGx, southY, sconceTargetMask);
+          targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, southY);
         }
         if (targetSlot < 0) {
           const eastX = sconceGx + 1;
           if (!isSealCadencePatrolCenter(eastX, sconceGy)) {
-            targetSlot = lookupSconceTarget(eastX, sconceGy, sconceTargetMask);
+            targetSlot = lookupSconceTarget(sconceTargetTable, eastX, sconceGy);
           }
         }
         if (targetSlot < 0) {
           const westX = sconceGx - 1;
           if (!isSealCadencePatrolCenter(westX, sconceGy)) {
-            targetSlot = lookupSconceTarget(westX, sconceGy, sconceTargetMask);
+            targetSlot = lookupSconceTarget(sconceTargetTable, westX, sconceGy);
           }
         }
         if (targetSlot < 0) {
           const northY = sconceGy - 1;
           if (!isSealCadencePatrolCenter(sconceGx, northY)) {
-            targetSlot = lookupSconceTarget(sconceGx, northY, sconceTargetMask);
+            targetSlot = lookupSconceTarget(sconceTargetTable, sconceGx, northY);
           }
         }
         if (targetSlot < 0) {
           continue;
         }
-        const targetVal = SCRATCH_SCONCE_TARGET_VAL[targetSlot];
+        const targetVal = sconceTargetTable.val[targetSlot];
         if (targetVal === undefined || targetVal <= 0) {
           continue;
         }
@@ -33175,6 +34138,7 @@ function drawSealCourtCadenceOverlayInternal(
         const isEligible =
           (flags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) !== 0 &&
           (flags & SEAL_CADENCE_FLAG_INLAY_CLAIMED) === 0 &&
+          (flags & SEAL_CADENCE_FLAG_EXACT_BLOCKED) === 0 &&
           effCode !== SEAL_CADENCE_EFF_EXCLUDED;
         if (isExact) {
           if (isEligible) {
@@ -33264,6 +34228,7 @@ function drawSealCourtCadenceOverlayInternal(
         (flags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) === 0 ||
         (flags & SEAL_CADENCE_FLAG_LANTERN) !== 0 ||
         (flags & SEAL_CADENCE_FLAG_INLAY_CLAIMED) !== 0 ||
+        (flags & SEAL_CADENCE_FLAG_EXACT_BLOCKED) !== 0 ||
         effCode !== SEAL_CADENCE_EFF_NONE
       ) {
         continue;
@@ -33723,23 +34688,8 @@ function drawSealCourtCadenceOverlayInternal(
       ctx.restore();
     }
   } finally {
-    SCRATCH_SEAL_CADENCE_CELLS.length = 0;
-    SCRATCH_SEAL_CADENCE_DEDUP_INDEX.clear();
-    if (SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.length > 0) {
-      resetSealCadenceGridNeighborCache();
-    }
-    SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length = 0;
-    SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.clear();
-    SCRATCH_SEAL_CADENCE_PATROL_CENTERS.length = 0;
-    SCRATCH_PATROL_LANTERN_SEEN_COORDS.length = 0;
-    SCRATCH_SEAL_CADENCE_INLAYS.length = 0;
-    SCRATCH_SEAL_CADENCE_EMITTERS.length = 0;
-    SCRATCH_SEAL_CADENCE_OVERFLOW.length = 0;
-    SCRATCH_SEAL_CADENCE_DRAWS.length = 0;
-    SCRATCH_SEAL_CADENCE_CLIP_CELLS.length = 0;
-    if (SCRATCH_SCONCE_TARGET_TOUCHED.length > 0) {
-      resetSconceTargetTable();
-    }
+    releaseSconceTargetTable(sconceTargetTable);
+    exitSealCadenceScratch(prevSealCadenceScratch);
   }
 }
 
