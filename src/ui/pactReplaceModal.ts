@@ -1755,14 +1755,18 @@ export function mountPactReplaceModal(
     restoreFocus(shouldRestore);
   }
 
-  const readPactHandler = <K extends keyof PactReplaceModalHandlers>(
+  const callPactHandler = <K extends keyof PactReplaceModalHandlers>(
     key: K,
-  ): PactReplaceModalHandlers[K] | undefined => {
+    ...args: Parameters<NonNullable<PactReplaceModalHandlers[K]>>
+  ): void => {
+    let fn: unknown;
     try {
-      const fn = handlers?.[key];
-      return typeof fn === 'function' ? fn : undefined;
+      fn = handlers?.[key];
     } catch {
-      return undefined;
+      return;
+    }
+    if (typeof fn === 'function') {
+      Reflect.apply(fn, handlers, args);
     }
   };
 
@@ -1778,12 +1782,12 @@ export function mountPactReplaceModal(
     const targetIndex = currentRequest.targetIndex;
     if (slotIndex === -1) {
       closeInternal();
-      readPactHandler('onUiSound')?.('confirm');
-      readPactHandler('onSelectSlot')?.(targetIndex, -1);
+      callPactHandler('onUiSound', 'confirm');
+      callPactHandler('onSelectSlot', targetIndex, -1);
       return;
     }
     if (!Number.isInteger(slotIndex) || slotIndex < 0) {
-      readPactHandler('onUiSound')?.('focus');
+      callPactHandler('onUiSound', 'focus');
       return;
     }
     // R69-B9G ([R161-6]): Read directly from frozen NormalizedPactRequest snapshot (0 allocations / 0 re-reads).
@@ -1796,12 +1800,12 @@ export function mountPactReplaceModal(
       }
     }
     if (matchedSnap === null || matchedSnap.isLivingActive) {
-      readPactHandler('onUiSound')?.('focus');
+      callPactHandler('onUiSound', 'focus');
       return;
     }
     closeInternal();
-    readPactHandler('onUiSound')?.('confirm');
-    readPactHandler('onSelectSlot')?.(targetIndex, slotIndex);
+    callPactHandler('onUiSound', 'confirm');
+    callPactHandler('onSelectSlot', targetIndex, slotIndex);
   }
 
   function cancelModal(): void {
@@ -1809,7 +1813,7 @@ export function mountPactReplaceModal(
       return;
     }
     closeInternal();
-    readPactHandler('onCancel')?.();
+    callPactHandler('onCancel');
   }
 
   function getModalFocusables(): HTMLButtonElement[] {
@@ -2820,7 +2824,7 @@ export function mountPactReplaceModal(
         targetBtn = focusables[activeIdx + 1] ?? null;
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== activeEl)) {
-        readPactHandler('onUiSound')?.('focus');
+        callPactHandler('onUiSound', 'focus');
       }
       return;
     }
@@ -2856,7 +2860,7 @@ export function mountPactReplaceModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== activeEl) {
-          readPactHandler('onUiSound')?.('focus');
+          callPactHandler('onUiSound', 'focus');
         }
       }
     }

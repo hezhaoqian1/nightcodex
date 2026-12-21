@@ -800,14 +800,18 @@ export function mountSanctuaryModal(
 
   backdrop.appendChild(dialog);
 
-  const readSanctuaryCb = <K extends keyof SanctuaryModalCallbacks>(
+  const callSanctuaryCb = <K extends keyof SanctuaryModalCallbacks>(
     key: K,
-  ): SanctuaryModalCallbacks[K] | undefined => {
+    ...args: Parameters<NonNullable<SanctuaryModalCallbacks[K]>>
+  ): void => {
+    let fn: unknown;
     try {
-      const fn = callbacks?.[key];
-      return typeof fn === 'function' ? fn : undefined;
+      fn = callbacks?.[key];
     } catch {
-      return undefined;
+      return;
+    }
+    if (typeof fn === 'function') {
+      Reflect.apply(fn, callbacks, args);
     }
   };
 
@@ -815,7 +819,7 @@ export function mountSanctuaryModal(
     if (destroyed || !openState) {
       return;
     }
-    readSanctuaryCb('onChoose')?.(choice);
+    callSanctuaryCb('onChoose', choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1196,7 +1200,7 @@ export function mountSanctuaryModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        readSanctuaryCb('onUiSound')?.('focus');
+        callSanctuaryCb('onUiSound', 'focus');
       }
       return;
     }
@@ -1235,7 +1239,7 @@ export function mountSanctuaryModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          readSanctuaryCb('onUiSound')?.('focus');
+          callSanctuaryCb('onUiSound', 'focus');
         }
       }
       return;
