@@ -300,6 +300,7 @@ import {
   hasEnteredEliteTrialEvent,
   hasNewRelicsSafe,
   hasUrgentExploreMoveEvent,
+  hasUsableExploreInteractTargetAtPlayer,
   hashExploreHoverSteps,
   isActiveBackSnipeSkillCastableNow,
   isBattleUnitObject,
@@ -13340,11 +13341,14 @@ export class ExploreScene extends Phaser.Scene {
         event.code,
         event.key,
         isBattleOutroBlockedKey,
+        hasUsableExploreInteractTargetAtPlayer(this.runState),
       );
       if (outroDecision !== null) {
         event.preventDefault?.();
-        if (outroDecision !== 'block') {
-          this.dispatch({ type: outroDecision }, false, 0);
+        if (outroDecision === 'dismiss') {
+          this.dismissActiveBattleOutroInPlace();
+        } else if (outroDecision === 'interact') {
+          this.dispatch({ type: 'interact' }, false, 0);
         }
         return;
       }
