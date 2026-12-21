@@ -1402,7 +1402,7 @@ describe('[Commit 222] 2F Wall-Cap Sculpted Celadon Pediment Cadence & Zero Drif
     const expectedOtherFloorHashes: readonly (readonly [FloorNumber, string])[] = [
       [1, '06493863'],
       [3, 'e793eef0'],
-      [4, '332ee4e5'],
+      [4, '0e1850b8'], // Commit 223B upgraded 4F wallBrass (#58411D -> #693B00)
       [5, '4d2eb70e'],
     ];
     for (const [fl, expectedHash] of expectedOtherFloorHashes) {

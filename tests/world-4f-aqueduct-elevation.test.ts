@@ -1188,10 +1188,10 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
     expect(AQUEDUCT_ARCHITECTURE_PIGMENTS).toBeDefined();
     expect(Object.isFrozen(AQUEDUCT_ARCHITECTURE_PIGMENTS)).toBe(true);
     expect(AQUEDUCT_ARCHITECTURE_PIGMENTS).toEqual({
-      causewayStone: '#1A1815',
-      sluiceBrass: '#261807',
-      sumpSlate: '#040D0E',
-      wallBrass: '#58411D',
+      causewayStone: '#00201F',
+      sluiceBrass: '#321800',
+      sumpSlate: '#040B1B',
+      wallBrass: '#693B00',
     });
 
     // Floor 4 palette & minimap remain 100% locked
@@ -1244,19 +1244,20 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
       }
 
       // [WORLD-AUD-55.3] Stacked photometry: EVERY real 4F room & corridor overlay stack over walkable
-      // pigments must stay strictly deltaL <= 0.022 AND L < L(4F wallCap = 0.04398)!
-      const bev = blendRgb(trimSubtleRgb, bgRgb, 0.28);
-      const bevCatch = blendRgb(trimSubtleRgb, bev, 0.32);
-      const wetGlint = blendRgb(trimStrongRgb, bgRgb, 0.14);
-      const damp0 = blendRgb(accentDarkRgb, bgRgb, 0.22);
-      const dampStack = blendRgb(accentMidRgb, damp0, 0.08);
-      const grateSeepStack = blendRgb(accentBrightRgb, damp0, 0.05);
-      const corrSeepTriple = blendRgb(accentBrightRgb, dampStack, 0.05);
+      // pigments (using live calibrated Commit 208P-Themes + 223B alphas) must stay strictly
+      // deltaL <= 0.022 AND L < L(4F wallCap = 0.04398)!
+      const bev = blendRgb(trimSubtleRgb, bgRgb, 0.14);
+      const bevCatch = blendRgb(trimSubtleRgb, bev, 0.11);
+      const wetGlint = blendRgb(trimStrongRgb, bgRgb, 0.06);
+      const damp0 = blendRgb(accentDarkRgb, bgRgb, 0.04);
+      const dampStack = blendRgb(accentMidRgb, damp0, 0.03);
+      const grateSeepStack = blendRgb(accentBrightRgb, damp0, 0.01);
+      const corrSeepTriple = blendRgb(accentBrightRgb, blendRgb(accentMidRgb, damp0, 0.02), 0.01);
       const rivetCap = blendRgb(trimStrongRgb, bgRgb, 0.2);
-      const curbLip = blendRgb(trimSubtleRgb, bgRgb, 0.2);
-      const curbHi = blendRgb(trimStrongRgb, bgRgb, 0.07);
-      const crackLip = blendRgb(trimSubtleRgb, bgRgb, 0.2);
-      const corrTriple = blendRgb(trimSubtleRgb, blendRgb(trimStrongRgb, curbLip, 0.07), 0.18);
+      const curbLip = blendRgb(trimSubtleRgb, bgRgb, 0.07);
+      const curbHi = blendRgb(trimStrongRgb, bgRgb, 0.02);
+      const crackLip = blendRgb(trimSubtleRgb, bgRgb, 0.07);
+      const corrTriple = blendRgb(trimSubtleRgb, blendRgb(trimStrongRgb, curbLip, 0.02), 0.05);
 
       const stackedCases: readonly (readonly [string, Rgb])[] = [
         ['slabBevel', bev],
@@ -1282,11 +1283,13 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
         );
       }
 
-      // Worst-case stacked foreground contrast ([WORLD-AUD-58.3]): dampDark, slabBevel, grateSeepStack,
-      // wetGlint, AND corridor triple-stack (over sumpSlate) ALL clear >= 4.5:1 across Normal + Machado P/D/T!
+      // Worst-case stacked foreground contrast ([WORLD-AUD-58.3]): dampDark, slabBevel, slabBevel->valveCatchlight,
+      // dampStack, grateSeepStack, wetGlint, AND corridor triple-stack (over sumpSlate) ALL clear >= 4.5:1 across Normal + Machado P/D/T!
       const aaStacks: (readonly [string, Rgb])[] = [
         ['dampDark', damp0],
         ['slabBevel', bev],
+        ['slabBevel->valveCatchlight', bevCatch],
+        ['dampDark->dampMid', dampStack],
         ['grateSeepDark->bright', grateSeepStack],
         ['wetGlint', wetGlint],
       ];
@@ -1385,17 +1388,20 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
             expect(causewaySegs[0]?.x0).toBeCloseTo(qx === 0 ? 48 * 0.036 : 0, 5);
             expect(causewaySegs[0]?.x1).toBeCloseTo(qx === 0 ? 48 : 48 * 0.964, 5);
 
-            expect(brassSegs.length, `${label} raised (${gx},${gy}) 3 sluiceBrass strokes (2 curb + 1 tie-rail)`).toBe(3);
-            const curbSegs = brassSegs.filter((s) => Math.abs(s.lineWidth - 48 * 0.072) < 1e-4);
-            const tieSegs = brassSegs.filter((s) => Math.abs(s.lineWidth - 48 * 0.036) < 1e-4);
+            expect(brassSegs.length, `${label} raised (${gx},${gy}) 4 sluiceBrass strokes (2 curb + 1 tie-rail + 1 cross-brace)`).toBe(4);
+            const curbSegs = brassSegs.filter((s) => Math.abs(s.lineWidth - 48 * 0.112) < 1e-4);
+            const tieBraceSegs = brassSegs.filter((s) => Math.abs(s.lineWidth - 48 * 0.056) < 1e-4);
             expect(curbSegs.length).toBe(2);
-            expect(tieSegs.length).toBe(1);
+            expect(tieBraceSegs.length).toBe(2);
             for (const bs of brassSegs) {
               expect(bs.lineCap).toBe('butt');
             }
-            // Non-overlapping horizontal + vertical coping curb segments
+            // Non-overlapping horizontal + vertical coping curb segments and tie-rail + vertical cross-brace
             if (curbSegs[0] !== undefined && curbSegs[1] !== undefined) {
               expect(boxesOverlap(segPaintedBox(curbSegs[0]), segPaintedBox(curbSegs[1]))).toBe(false);
+            }
+            if (tieBraceSegs[0] !== undefined && tieBraceSegs[1] !== undefined) {
+              expect(boxesOverlap(segPaintedBox(tieBraceSegs[0]), segPaintedBox(tieBraceSegs[1]))).toBe(false);
             }
             expect(sumpSegs.length).toBe(0);
             expect(washRibSegs.length).toBe(0);
@@ -1410,21 +1416,23 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
           } else {
             sunkenTiles += 1;
             if (isGrate) grateOnSunken += 1;
-            expect(causewaySegs.length).toBe(0);
+            expect(causewaySegs.length, `${label} sunken (${gx},${gy}) 2 stepped causewayStone divider ribs`).toBe(2);
             expect(brassSegs.length).toBe(0);
             expect(sumpSegs.length, `${label} sunken (${gx},${gy}) 1 full-tile sumpSlate stroke`).toBe(1);
             expect(sumpSegs[0]?.lineCap).toBe('butt');
             expect(sumpSegs[0]?.lineWidth).toBeCloseTo(48, 5);
-            expect(washRibSegs.length, `${label} sunken (${gx},${gy}) 2 stepped floorWash divider ribs`).toBe(2);
+            expect(washRibSegs.length, `${label} sunken (${gx},${gy}) retires floorWash divider ribs`).toBe(0);
             expect(shelfSegs.length, `${label} sunken (${gx},${gy}) 1 culvert baffle shelf`).toBe(1);
             expect(shelfSegs[0]?.lineCap).toBe('butt');
             expect(shelfSegs[0]?.lineWidth).toBeCloseTo(48 * 0.092, 5);
 
-            // Paint order: baseWash / subWash -> sumpSlate -> floorWash ribs -> floorBase shelf -> drawSlabBevel
+            // Paint order: baseWash / subWash -> sumpSlate -> causewayStone ribs -> floorBase shelf -> drawSlabBevel
             const sumpIdx = rec.ops.indexOf(`stroke:${sump}`);
+            const causewayRibIdx = rec.ops.indexOf(`stroke:${causeway}`);
             const shelfIdx = rec.ops.indexOf(`stroke:${p4.floorBase}`);
             expect(sumpIdx).toBeGreaterThan(0);
-            expect(shelfIdx).toBeGreaterThan(sumpIdx);
+            expect(causewayRibIdx).toBeGreaterThan(sumpIdx);
+            expect(shelfIdx).toBeGreaterThan(causewayRibIdx);
             expect(bevelIdx).toBeGreaterThan(shelfIdx);
           }
         }
@@ -2090,7 +2098,8 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
         drawThemedFloorSurface(shifted.ctx, theme4, gx, gy, 137, 513, sz, 'none');
         const newBase = base.segs.filter((s) => s.mode === 'stroke' && newRoomStyles.has(s.style));
         const newShift = shifted.segs.filter((s) => s.mode === 'stroke' && newRoomStyles.has(s.style));
-        expect(newBase.length, `4F room @${sz}px (${gx},${gy}) non-vacuous Pillar 1 segs`).toBe(4);
+        const expectedRoomSegs = (((Math.floor(gx / 2) + Math.floor(gy / 2)) % 2) + 2) % 2 === 0 ? 5 : 4;
+        expect(newBase.length, `4F room @${sz}px (${gx},${gy}) non-vacuous Pillar 1 segs`).toBe(expectedRoomSegs);
         expect(newShift.length).toBe(newBase.length);
         for (let i = 0; i < newBase.length; i += 1) {
           const sb = newBase[i];

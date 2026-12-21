@@ -394,17 +394,17 @@ export const SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS: Readonly<
     bossSecondary: '#3E1E00',
   }),
   4: Object.freeze({
-    vaultPrimary: '#431C00',
+    vaultPrimary: '#411B00',
     vaultSecondary: '#382206',
     altarPrimary: '#44095B',
-    altarSecondary: '#461C03',
+    altarSecondary: '#401802',
     sanctuaryPrimary: '#08214A',
     sanctuarySecondary: '#141B4D',
     relicPrimary: '#1A1650',
     relicSecondary: '#17164C',
     elitePrimary: '#3C0600',
     eliteSecondary: '#3E1F05',
-    bossPrimary: '#510026',
+    bossPrimary: '#4F0025',
     bossSecondary: '#3E1E00',
   }),
   5: Object.freeze({
@@ -461,19 +461,20 @@ export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
 
 /**
  * Architectural pigments exclusively for 4F Corroding Abyss Aqueduct static terrain
- * ([WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION]): raised 2x2 dry sea-limestone causeway platform
- * (`causewayStone`), tarnished sluice-brass coping curb, tie-rail & corridor shoulder fillets
- * (`sluiceBrass`), deep sunken 2x2 abyssal storm-drain sump bed & corridor outer gutters
- * (`sumpSlate`), and wall-cap v1 cast tarnished sluice-brass octagonal weir keystone plaque
- * (`wallBrass`). All walkable pigments stay strictly L <= 0.0165 < L(wallCap) so stacked
- * wet-bevel/seepage/glint layers preserve deltaL <= 0.022 & L < L(wallCap) while clearing >= 5.0:1
- * bare across 19 FGs in Normal + Machado P/D/T; `wallBrass` clears `wallRimColor` >= 4.0:1.
+ * ([WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION], [WORLD-VIS-4F-DRY-FLOOR-CHROMA-POP]):
+ * raised 2x2 deep abyssal sea-teal causeway platform (`causewayStone`), burnished sluice-brass
+ * coping curb, tie-rail, cross-brace & corridor shoulder fillets (`sluiceBrass`), deep sunken
+ * 2x2 indigo-slate storm-drain sump bed & corridor outer gutters (`sumpSlate`), and wall-cap v1
+ * cast burnished sluice-brass octagonal weir keystone plaque (`wallBrass`). All walkable pigments
+ * stay strictly L <= 0.0165 < L(wallCap) so stacked wet-bevel/seepage/glint layers preserve
+ * maxL4 <= 0.022 & L < L(wallCap) while clearing >= 5.0:1 bare across 20 FGs in Normal +
+ * Machado P/D/T; `wallBrass` clears `wallRimColor` >= 4.0:1 across N/P/D/T.
  */
 export const AQUEDUCT_ARCHITECTURE_PIGMENTS = Object.freeze({
-  causewayStone: '#1A1815', // L=0.00927<=0.010, neutral dry sea-limestone (S=19.2%<20%) ([WORLD-AUD-58.3])
-  sluiceBrass: '#261807', // L=0.01081<=0.0115, H=32.9deg S=81.6%, tarnished sluice-brass coping curb & fillet ([WORLD-AUD-58.3])
-  sumpSlate: '#040D0E', // L=0.00345<=0.0165, Y=11.16, deep sunken storm-drain sump bed (> 4F abyssBg), minCR=6.11
-  wallBrass: '#58411D', // L=0.05944, Y=67.29, wall-cap v1 cast tarnished sluice-brass weir keystone, minCR=4.29 vs wallRim
+  causewayStone: '#00201F', // L=0.01132, maxL4=0.01272[P], H=178.1deg S=100%, deep abyssal sea-teal causeway
+  sluiceBrass: '#321800', // L=0.01331, maxL4=0.01495[D], H=28.8deg S=100%, burnished sluice-brass coping & cross-brace (4F special-room inlay safe)
+  sumpSlate: '#040B1B', // L=0.00344, maxL4=0.00389[P], H=221.7deg S=85%, deep sunken indigo-slate sump (> 4F abyssBg)
+  wallBrass: '#693B00', // L=0.06131, H=33.7deg S=100%, wall-cap v1 burnished brass weir keystone, > wallCap across N/P/D/T & minCR=4.10 vs wallRim
 });
 
 /**
@@ -5188,10 +5189,11 @@ function drawAqueductValveCatchBasin(
 
 /**
  * 4F · 蚀渊暗渠 2x2 dual-tone bay architectural base (gated `size >= 24`, pure butt-capped strokes):
- * - `blockBias === 0`: Raised dry sea-limestone causeway platform (`causewayStone`) framed by
- *   tarnished sluice-brass outer coping curbs & interior horizontal tie-rail (`sluiceBrass`).
- * - `blockBias === 1`: Deep sunken abyssal storm-drain sump basin (`sumpSlate`) with stepped
- *   `floorWash` divider ribs and a horizontal `floorBase` culvert baffle shelf.
+ * - `blockBias === 0`: Raised deep abyssal sea-teal causeway platform (`causewayStone`) framed by
+ *   burnished sluice-brass outer coping curbs (`0.112`), interior horizontal tie-rail (`0.056`),
+ *   and interior vertical cross-brace (`0.056`) (`sluiceBrass`).
+ * - `blockBias === 1`: Deep sunken indigo-slate storm-drain sump basin (`sumpSlate`) with stepped
+ *   `causewayStone` divider ribs and a horizontal `floorBase` culvert baffle shelf.
  */
 function drawAqueductRoomBayBase(
   ctx: CanvasRenderingContext2D,
@@ -5225,12 +5227,12 @@ function drawAqueductRoomBayBase(
       ctx.lineTo(slabX1, slabMidY);
       ctx.stroke();
 
-      const curbH = qy === 0 ? y + size * 0.072 : y + size * 0.928;
-      const curbV = qx === 0 ? x + size * 0.072 : x + size * 0.928;
-      const curbVY0 = qy === 0 ? y + size * 0.108 : y;
-      const curbVY1 = qy === 0 ? y + size : y + size * 0.892;
+      const curbH = qy === 0 ? y + size * 0.092 : y + size * 0.908;
+      const curbV = qx === 0 ? x + size * 0.092 : x + size * 0.908;
+      const curbVY0 = qy === 0 ? y + size * 0.148 : y;
+      const curbVY1 = qy === 0 ? y + size : y + size * 0.852;
       ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass;
-      ctx.lineWidth = size * 0.072;
+      ctx.lineWidth = size * 0.112;
       ctx.beginPath();
       ctx.moveTo(slabX0, curbH);
       ctx.lineTo(slabX1, curbH);
@@ -5238,12 +5240,17 @@ function drawAqueductRoomBayBase(
       ctx.lineTo(curbV, curbVY1);
       ctx.stroke();
 
-      const tieY = qy === 0 ? y + size * 0.946 : y + size * 0.054;
+      const tieY = qy === 0 ? y + size * 0.936 : y + size * 0.064;
+      const braceX = qx === 0 ? x + size * 0.972 : x + size * 0.028;
+      const braceY0 = qy === 0 ? y + size * 0.148 : y + size * 0.092;
+      const braceY1 = qy === 0 ? y + size * 0.908 : y + size * 0.852;
       ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass;
-      ctx.lineWidth = size * 0.036;
+      ctx.lineWidth = size * 0.056;
       ctx.beginPath();
       ctx.moveTo(slabX0, tieY);
       ctx.lineTo(slabX1, tieY);
+      ctx.moveTo(braceX, braceY0);
+      ctx.lineTo(braceX, braceY1);
       ctx.stroke();
     } else {
       ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sumpSlate;
@@ -5255,14 +5262,14 @@ function drawAqueductRoomBayBase(
 
       const rimY = qy === 0 ? y + size * 0.916 : y + size * 0.084;
       const rimX = qx === 0 ? x + size * 0.944 : x + size * 0.056;
-      ctx.strokeStyle = p.floorWash;
+      ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.causewayStone;
       ctx.lineWidth = size * 0.112;
       ctx.beginPath();
       ctx.moveTo(x, rimY);
       ctx.lineTo(x + size, rimY);
       ctx.stroke();
 
-      ctx.strokeStyle = p.floorWash;
+      ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.causewayStone;
       ctx.lineWidth = size * 0.064;
       ctx.beginPath();
       ctx.moveTo(rimX, y);

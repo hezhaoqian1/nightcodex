@@ -888,18 +888,20 @@ describe('[WORLD-AUD-58.2][P1] 1F mossBorder, 3F verdigrisInlay, and 3F wallTrim
 // =============================================================================
 
 describe('[WORLD-AUD-58.3][P1] 4F corridor triple-stack & causewayStone / sluiceBrass photometry', () => {
-  it('1. updates causewayStone (#1A1815) & sluiceBrass (#261807) and tightens 4F corridor curbLip (0.20), curbGlint (0.07), and weepCheek (0.18)', () => {
-    expect(AQUEDUCT_ARCHITECTURE_PIGMENTS.causewayStone).toBe('#1A1815');
-    expect(AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass).toBe('#261807');
+  it('1. locks 4F causewayStone (#00201F) & sluiceBrass (#321800) and calibrated 4F corridor curbLip (0.07), curbGlint (0.02), and weepCheek (0.05)', () => {
+    expect(AQUEDUCT_ARCHITECTURE_PIGMENTS.causewayStone).toBe('#00201F');
+    expect(AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass).toBe('#321800');
 
     const causewayRgb = hexToRgb(AQUEDUCT_ARCHITECTURE_PIGMENTS.causewayStone);
     const causewayHsv = rgbToHsv(causewayRgb);
-    expect(rgbLuminance(causewayRgb)).toBeLessThanOrEqual(0.01);
-    expect(causewayHsv.s).toBeLessThan(0.2);
+    expect(rgbLuminance(causewayRgb)).toBeLessThanOrEqual(0.012);
+    expect(causewayHsv.h).toBeGreaterThanOrEqual(170);
+    expect(causewayHsv.h).toBeLessThanOrEqual(188);
+    expect(causewayHsv.s).toBeGreaterThanOrEqual(0.9);
 
     const brassRgb = hexToRgb(AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass);
     const brassHsv = rgbToHsv(brassRgb);
-    expect(rgbLuminance(brassRgb)).toBeLessThanOrEqual(0.0115);
+    expect(rgbLuminance(brassRgb)).toBeLessThanOrEqual(0.014);
     expect(brassHsv.h).toBeGreaterThanOrEqual(25);
     expect(brassHsv.h).toBeLessThanOrEqual(42);
     expect(brassHsv.s).toBeGreaterThanOrEqual(0.75);
@@ -943,17 +945,29 @@ describe('[WORLD-AUD-58.3][P1] 4F corridor triple-stack & causewayStone / sluice
       ['sluiceBrass', AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass],
     ] as const) {
       const subRgb = hexToRgb(hex);
-      assertFullContrastAndAntiInversion(subRgb, 4, `4F ${name} bare`, false, 0.012);
+      assertFullContrastAndAntiInversion(subRgb, 4, `4F ${name} bare`, false, 0.014);
       assertFullContrastAndAntiInversion(
-        blendRgb(subtleRgb, subRgb, 0.28),
+        blendRgb(subtleRgb, subRgb, 0.14),
         4,
-        `4F ${name}+slabBevel@0.28`,
+        `4F ${name}+slabBevel@0.14`,
         false,
       );
       assertFullContrastAndAntiInversion(
-        blendRgb(accentBrightRgb, blendRgb(accentDarkRgb, subRgb, 0.22), 0.05),
+        blendRgb(subtleRgb, blendRgb(subtleRgb, subRgb, 0.14), 0.11),
         4,
-        `4F ${name}+grateSeep->wetGlint@0.05`,
+        `4F ${name}+slabBevel@0.14+valveCatch@0.11`,
+        false,
+      );
+      assertFullContrastAndAntiInversion(
+        blendRgb(strongRgb, subRgb, 0.06),
+        4,
+        `4F ${name}+wetGlint@0.06`,
+        false,
+      );
+      assertFullContrastAndAntiInversion(
+        blendRgb(accentBrightRgb, blendRgb(accentDarkRgb, subRgb, 0.04), 0.01),
+        4,
+        `4F ${name}+grateSeep@0.04->0.01`,
         false,
       );
     }

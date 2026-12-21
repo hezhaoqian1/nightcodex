@@ -647,7 +647,9 @@ describe('Commit 208N-Themes Closure — R60.2 (floorThemes) + @mon-core [R163-1
   it('3. [R61.4] upgrades 5 primary hexes in SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS (2F-5F) clearing all 15-pair CVD dE76 floors and L <= 0.022 / minCR >= 4.5:1 across all substrates (including Commit 221 2F pigments)', () => {
     for (const floor of [2, 3, 4, 5] as const) {
       expect(SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[floor].elitePrimary).toBe('#3C0600');
-      expect(SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[floor].bossPrimary).toBe('#510026');
+      expect(SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[floor].bossPrimary).toBe(
+        floor === 4 ? '#4F0025' : '#510026',
+      );
     }
     expect(SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[2].relicPrimary).toBe('#00283E');
     expect(SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[3].relicPrimary).toBe('#002D22');
