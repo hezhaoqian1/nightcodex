@@ -9529,13 +9529,139 @@ export function resolveExploreConfirmOutroAction(
   return null;
 }
 
+const MAX_INTERACT_FLOOR_THEME_NODES = 64;
+const MAX_INTERACT_PARTY_SCAN = 64;
+
+function readSafeArrayLenOnce(
+  raw: unknown,
+  cap: number,
+  rejectOverCap = false,
+): { readonly arr: readonly unknown[]; readonly scanLen: number; readonly exactLen: number } | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  try {
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const len = raw.length;
+    if (typeof len !== 'number' || !Number.isInteger(len) || len <= 0) {
+      return null;
+    }
+    if (rejectOverCap && len > cap) {
+      return null;
+    }
+    return { arr: raw, scanLen: len > cap ? cap : len, exactLen: len };
+  } catch {
+    return null;
+  }
+}
+
+function hasLivingExplorePartyMember(rawParty: unknown): boolean {
+  if (!isSafeNonArrayObject(rawParty)) {
+    return false;
+  }
+  const membersSnap = readSafeArrayLenOnce(
+    readSafeSceneProp(rawParty, 'members'),
+    MAX_INTERACT_PARTY_SCAN,
+    false,
+  );
+  if (membersSnap === null) {
+    return false;
+  }
+  for (let i = 0; i < membersSnap.scanLen; i += 1) {
+    const member = readOwnArrayElementSafe(membersSnap.arr, i);
+    if (!isSafeNonArrayObject(member)) {
+      continue;
+    }
+    const hp = readSafeSceneProp(member, 'hp');
+    if (typeof hp === 'number' && Number.isFinite(hp) && hp > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPendingModeIdSetOrFailed(state: object, pendingKey: string): boolean {
+  const rawPending = readSafeSceneProp(state, pendingKey);
+  if (rawPending === SCENE_PROP_READ_FAILED) {
+    return true;
+  }
+  return typeof rawPending === 'string' && rawPending.trim().length > 0;
+}
+
+function hasMatchingInteractPoiAtPos(
+  rawList: unknown,
+  px: number,
+  py: number,
+  flagKey: string,
+): boolean {
+  const snap = readSafeArrayLenOnce(rawList, MAX_EMPTY_INTERACT_NODES_SCAN, false);
+  if (snap === null) {
+    return false;
+  }
+  for (let i = 0; i < snap.scanLen; i += 1) {
+    const item = readOwnArrayElementSafe(snap.arr, i);
+    if (!isSafeNonArrayObject(item) || readSafeSceneProp(item, flagKey) !== false) {
+      continue;
+    }
+    const pos = readSafePointCoords(readSafeSceneProp(item, 'pos'));
+    if (pos !== null && pos.x === px && pos.y === py) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasMatchingFloorThemeNodeAtPos(
+  rawList: unknown,
+  px: number,
+  py: number,
+  wantState: 'dim' | 'unlit',
+): boolean {
+  const snap = readSafeArrayLenOnce(rawList, MAX_INTERACT_FLOOR_THEME_NODES, true);
+  if (snap === null) {
+    return false;
+  }
+  for (let i = 0; i < snap.scanLen; i += 1) {
+    const item = readOwnArrayElementSafe(snap.arr, i);
+    if (!isSafeNonArrayObject(item)) {
+      continue;
+    }
+    const id = readSafeSceneProp(item, 'id');
+    if (typeof id !== 'string' || id.length === 0) {
+      continue;
+    }
+    if (readSafeSceneProp(item, 'state') !== wantState) {
+      continue;
+    }
+    const rawPos = readSafeSceneProp(item, 'pos');
+    if (!isSafeNonArrayObject(rawPos)) {
+      continue;
+    }
+    const x = readSafeSceneProp(rawPos, 'x');
+    const y = readSafeSceneProp(rawPos, 'y');
+    if (
+      typeof x === 'number' &&
+      Number.isSafeInteger(x) &&
+      typeof y === 'number' &&
+      Number.isSafeInteger(y) &&
+      x === px &&
+      y === py
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Fail-closed check determining whether `{ type: 'interact' }` at the player's current
  * explore position would activate a real, usable landmark (unlocked stairs, unclaimed shrine,
  * unused sanctuary/altar, unopened vault, unresolved elite trial, claimable secret room,
  * adjacent unrevealed cracked secret wall, dim 1F courtyard hearth, or unlit 2F stele brazier).
- * Returns `false` for empty ground, spent landmarks, locked stairs, pending offers, non-explore
- * phases, or malformed/revoked-Proxy states (bounded scans, zero throws).
+ * Snapshots every mode flag, pending offer, array `.length`, and element strictly once (zero
+ * TOCTOU) and fails closed on dead party, malformed/revoked `stairsPos`, or hostile inputs.
  */
 export function hasUsableExploreInteractTargetAtPlayer(
   state: RunState | null | undefined,
@@ -9550,9 +9676,52 @@ export function hasUsableExploreInteractTargetAtPlayer(
   if (battle !== null && battle !== undefined) {
     return false;
   }
-  if (hasAnyPendingExploreOfferForInteract(state as unknown as RunState)) {
+  if (!hasLivingExplorePartyMember(readSafeSceneProp(state, 'party'))) {
     return false;
   }
+  const pendingShrine = readSafeSceneProp(state, 'pendingShrineOffer');
+  if (pendingShrine === SCENE_PROP_READ_FAILED || pendingShrine != null) {
+    return false;
+  }
+  const rewardMode = readSafeSceneProp(state, 'battleRewardMode');
+  if (rewardMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (rewardMode === true) {
+    const pendingReward = readSafeSceneProp(state, 'pendingBattleReward');
+    if (pendingReward === SCENE_PROP_READ_FAILED || pendingReward != null) {
+      return false;
+    }
+  }
+  const sanctuaryMode = readSafeSceneProp(state, 'sanctuaryMode');
+  if (sanctuaryMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (sanctuaryMode === true && isPendingModeIdSetOrFailed(state, 'pendingSanctuaryId')) {
+    return false;
+  }
+  const vaultMode = readSafeSceneProp(state, 'vaultMode');
+  if (vaultMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (vaultMode === true && isPendingModeIdSetOrFailed(state, 'pendingVaultId')) {
+    return false;
+  }
+  const altarMode = readSafeSceneProp(state, 'altarMode');
+  if (altarMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (altarMode === true && isPendingModeIdSetOrFailed(state, 'pendingAltarId')) {
+    return false;
+  }
+  const eliteTrialMode = readSafeSceneProp(state, 'eliteTrialMode');
+  if (eliteTrialMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (eliteTrialMode === true && isPendingModeIdSetOrFailed(state, 'pendingEliteTrialId')) {
+    return false;
+  }
+
   const dungeon = readSafeSceneProp(state, 'dungeon');
   if (!isSafeNonArrayObject(dungeon)) {
     return false;
@@ -9567,165 +9736,164 @@ export function hasUsableExploreInteractTargetAtPlayer(
   if (rawStairsPos === SCENE_PROP_READ_FAILED) {
     return false;
   }
-  const stairsPos = readSafePointCoords(rawStairsPos);
-  if (stairsPos !== null && stairsPos.x === px && stairsPos.y === py) {
-    return readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
-  }
-  if (
-    hasMatchingPoiAtPos(
-      readSafeSceneProp(dungeon, 'shrines'),
-      px,
-      py,
-      (n) => readSafeSceneProp(n, 'claimed') === false,
-    )
-  ) {
-    return true;
-  }
-  if (
-    readSafeSceneProp(state, 'sanctuaryMode') === true &&
-    hasMatchingPoiAtPos(
-      readSafeSceneProp(dungeon, 'sanctuaries'),
-      px,
-      py,
-      (n) => readSafeSceneProp(n, 'used') === false,
-    )
-  ) {
-    return true;
-  }
-  if (
-    readSafeSceneProp(state, 'vaultMode') === true &&
-    hasMatchingPoiAtPos(
-      readSafeSceneProp(dungeon, 'vaults'),
-      px,
-      py,
-      (n) => readSafeSceneProp(n, 'opened') === false,
-    )
-  ) {
-    return true;
-  }
-  if (
-    readSafeSceneProp(state, 'altarMode') === true &&
-    hasMatchingPoiAtPos(
-      readSafeSceneProp(dungeon, 'altars'),
-      px,
-      py,
-      (n) => readSafeSceneProp(n, 'used') === false,
-    )
-  ) {
-    return true;
-  }
-  if (
-    readSafeSceneProp(state, 'eliteTrialMode') === true &&
-    hasMatchingPoiAtPos(
-      readSafeSceneProp(dungeon, 'eliteTrials'),
-      px,
-      py,
-      (n) => readSafeSceneProp(n, 'resolved') === false,
-    )
-  ) {
-    return true;
-  }
-  if (readSafeSceneProp(state, 'secretRoomMode') === true) {
-    const rawSecretRooms = readSafeSceneProp(dungeon, 'secretRooms');
-    if (
-      hasMatchingPoiAtPos(
-        rawSecretRooms,
-        px,
-        py,
-        (n) =>
-          readSafeSceneProp(n, 'revealed') === true &&
-          readSafeSceneProp(n, 'claimed') === false,
-      )
-    ) {
-      return true;
+  if (rawStairsPos != null) {
+    const stairsPos = readSafePointCoords(rawStairsPos);
+    if (stairsPos === null) {
+      return false;
     }
-    const secretRooms = readSafeBoundedArray(rawSecretRooms);
-    if (secretRooms !== null) {
-      const rawW = readSafeSceneProp(dungeon, 'width');
-      const rawH = readSafeSceneProp(dungeon, 'height');
-      const width =
-        typeof rawW === 'number' &&
-        Number.isInteger(rawW) &&
-        rawW >= 3 &&
-        rawW <= MAX_EMPTY_INTERACT_GRID_DIM
-          ? rawW
-          : 0;
-      const height =
-        typeof rawH === 'number' &&
-        Number.isInteger(rawH) &&
-        rawH >= 3 &&
-        rawH <= MAX_EMPTY_INTERACT_GRID_DIM
-          ? rawH
-          : 0;
-      const tiles =
-        width > 0 && height > 0
-          ? readSafeArrayWithLimit(
+    if (stairsPos.x === px && stairsPos.y === py) {
+      return readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
+    }
+  }
+  if (hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'shrines'), px, py, 'claimed')) {
+    return true;
+  }
+  if (
+    sanctuaryMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'sanctuaries'), px, py, 'used')
+  ) {
+    return true;
+  }
+  if (
+    vaultMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'vaults'), px, py, 'opened')
+  ) {
+    return true;
+  }
+  if (
+    altarMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'altars'), px, py, 'used')
+  ) {
+    return true;
+  }
+  if (
+    eliteTrialMode === true &&
+    hasMatchingInteractPoiAtPos(readSafeSceneProp(dungeon, 'eliteTrials'), px, py, 'resolved')
+  ) {
+    return true;
+  }
+  const secretRoomMode = readSafeSceneProp(state, 'secretRoomMode');
+  if (secretRoomMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (secretRoomMode === true) {
+    const srSnap = readSafeArrayLenOnce(
+      readSafeSceneProp(dungeon, 'secretRooms'),
+      MAX_EMPTY_INTERACT_NODES_SCAN,
+      false,
+    );
+    if (srSnap !== null) {
+      let gridLoaded = false;
+      let gridWidth = 0;
+      let gridHeight = 0;
+      let gridTiles: readonly unknown[] | null = null;
+      for (let i = 0; i < srSnap.scanLen; i += 1) {
+        const item = readOwnArrayElementSafe(srSnap.arr, i);
+        if (!isSafeNonArrayObject(item)) {
+          continue;
+        }
+        const id = readSafeSceneProp(item, 'id');
+        if (typeof id !== 'string' || id.trim().length === 0) {
+          continue;
+        }
+        const kind = readSafeSceneProp(item, 'kind');
+        if (kind !== 'relic_cache' && kind !== 'shrine_alcove' && kind !== 'lore_vault') {
+          continue;
+        }
+        const revealed = readSafeSceneProp(item, 'revealed');
+        if (typeof revealed !== 'boolean') {
+          continue;
+        }
+        if (readSafeSceneProp(item, 'claimed') !== false) {
+          continue;
+        }
+        const pos = readSafePointCoords(readSafeSceneProp(item, 'pos'));
+        const cw = readSafePointCoords(readSafeSceneProp(item, 'crackedWallPos'));
+        if (pos === null || cw === null) {
+          continue;
+        }
+        if (revealed) {
+          if (pos.x === px && pos.y === py) {
+            return true;
+          }
+          continue;
+        }
+        if (Math.abs(cw.x - px) + Math.abs(cw.y - py) !== 1) {
+          continue;
+        }
+        if (!gridLoaded) {
+          gridLoaded = true;
+          const rawW = readSafeSceneProp(dungeon, 'width');
+          const rawH = readSafeSceneProp(dungeon, 'height');
+          const width =
+            typeof rawW === 'number' &&
+            Number.isInteger(rawW) &&
+            rawW >= 3 &&
+            rawW <= MAX_EMPTY_INTERACT_GRID_DIM
+              ? rawW
+              : 0;
+          const height =
+            typeof rawH === 'number' &&
+            Number.isInteger(rawH) &&
+            rawH >= 3 &&
+            rawH <= MAX_EMPTY_INTERACT_GRID_DIM
+              ? rawH
+              : 0;
+          if (width > 0 && height > 0) {
+            const expectedCells = width * height;
+            const tilesSnap = readSafeArrayLenOnce(
               readSafeSceneProp(dungeon, 'tiles'),
               MAX_EMPTY_INTERACT_GRID_CELLS,
-            )
-          : null;
-      if (tiles !== null) {
-        const scanCount = getSafeBoundedScanCount(secretRooms, MAX_EMPTY_INTERACT_NODES_SCAN);
-        for (let i = 0; i < scanCount; i += 1) {
-          const item = readOwnArrayElementSafe(secretRooms, i);
-          if (
-            !isSafeNonArrayObject(item) ||
-            readSafeSceneProp(item, 'revealed') !== false ||
-            readSafeSceneProp(item, 'claimed') !== false ||
-            readSafePointCoords(readSafeSceneProp(item, 'pos')) === null
-          ) {
-            continue;
-          }
-          const cw = readSafePointCoords(readSafeSceneProp(item, 'crackedWallPos'));
-          if (
-            cw === null ||
-            cw.x < 1 ||
-            cw.x > width - 2 ||
-            cw.y < 1 ||
-            cw.y > height - 2 ||
-            Math.abs(cw.x - px) + Math.abs(cw.y - py) !== 1
-          ) {
-            continue;
-          }
-          const tileIdx = cw.y * width + cw.x;
-          if (tileIdx >= 0 && tileIdx < tiles.limit) {
-            try {
-              if (
-                Object.prototype.hasOwnProperty.call(tiles.arr, tileIdx) &&
-                tiles.arr[tileIdx] === 'wall'
-              ) {
-                return true;
-              }
-            } catch {
-              continue;
+              true,
+            );
+            if (tilesSnap !== null && tilesSnap.exactLen === expectedCells) {
+              gridWidth = width;
+              gridHeight = height;
+              gridTiles = tilesSnap.arr;
             }
+          }
+        }
+        if (
+          gridTiles !== null &&
+          cw.x >= 1 &&
+          cw.x <= gridWidth - 2 &&
+          cw.y >= 1 &&
+          cw.y <= gridHeight - 2
+        ) {
+          const tileIdx = cw.y * gridWidth + cw.x;
+          if (readOwnArrayElementSafe(gridTiles, tileIdx) === 'wall') {
+            return true;
           }
         }
       }
     }
   }
-  if (readSafeSceneProp(state, 'floorThemeMode') === true) {
+  const floorThemeMode = readSafeSceneProp(state, 'floorThemeMode');
+  if (floorThemeMode === SCENE_PROP_READ_FAILED) {
+    return false;
+  }
+  if (floorThemeMode === true) {
     const floorTheme = readSafeSceneProp(state, 'floorTheme');
     if (isSafeNonArrayObject(floorTheme)) {
       const ruleId = readSafeSceneProp(floorTheme, 'ruleId');
       if (
         ruleId === 'standard_lantern' &&
-        hasMatchingPoiAtPos(
+        hasMatchingFloorThemeNodeAtPos(
           readSafeSceneProp(floorTheme, 'courtyardHearths'),
           px,
           py,
-          (n) => readSafeSceneProp(n, 'state') === 'dim',
+          'dim',
         )
       ) {
         return true;
       }
       if (
         ruleId === 'stele_mist' &&
-        hasMatchingPoiAtPos(
+        hasMatchingFloorThemeNodeAtPos(
           readSafeSceneProp(floorTheme, 'steleBraziers'),
           px,
           py,
-          (n) => readSafeSceneProp(n, 'state') === 'unlit',
+          'unlit',
         )
       ) {
         return true;

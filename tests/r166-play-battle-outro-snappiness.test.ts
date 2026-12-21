@@ -1314,11 +1314,13 @@ describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input
         scene.runState = lethalOnUnclaimedShrine;
         scene.refreshViewModel();
         scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        const shrineTickAtKill = scene.runState!.tick;
         advanceMs(scene, 250, 2700);
         scene.onKeyDown(makeKey('NumpadEnter', { key: 'Enter' }).event);
         expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.runState!.tick).toBe(shrineTickAtKill + 1);
         expect(
-          scene.runState!.pendingShrineOffer !== null ||
+          scene.runState!.pendingShrineOffer?.shrineId === 'sh_r169' ||
             scene.runState!.dungeon.shrines.some((s) => s.id === 'sh_r169' && s.claimed),
         ).toBe(true);
 
@@ -2155,6 +2157,427 @@ describe('[R166-Play-OutroFeel] R2 Red-Team hardening (692b0bb1)', () => {
       }
     } finally {
       scene.dispose();
+    }
+  });
+
+  it('[R169-Play-Core-1 R2] [P1-1] single-read TOCTOU on mode flags, single-pass secretRooms, and single .length read across all POI scans', () => {
+    const baseRun = createRun(16902, {
+      starterParty: [{ speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      sanctuaryMode: true,
+      vaultMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      secretRoomMode: true,
+      floorThemeMode: true,
+    });
+    const px = 4;
+    const py = 4;
+    const emptyDungeon = {
+      ...baseRun.dungeon,
+      playerPos: { x: px, y: py },
+      stairsPos: { x: 1, y: 1 },
+      stairsUnlocked: true,
+      shrines: [],
+      sanctuaries: [],
+      vaults: [],
+      altars: [],
+      eliteTrials: [],
+      secretRooms: [],
+    };
+    const emptyState: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      battle: null,
+      dungeon: emptyDungeon,
+      floorTheme: undefined,
+    };
+
+    // 1. [P1-1] Mode flags on state must be read strictly ONCE (zero TOCTOU flipping false -> true)
+    const modeReads = { sanctuary: 0, vault: 0, altar: 0, eliteTrial: 0 };
+    const toctouModeState = {
+      ...emptyState,
+      dungeon: {
+        ...emptyDungeon,
+        sanctuaries: [{ id: 'sc_toctou', pos: { x: px, y: py }, used: false }],
+        vaults: [{ id: 'v_toctou', pos: { x: px, y: py }, opened: false, alertRadius: 4 }],
+        altars: [{ id: 'al_toctou', pos: { x: px, y: py }, kind: 'vitality_pact', used: false, hpCostPct: 20 }],
+        eliteTrials: [
+          { id: 'et_toctou', pos: { x: px, y: py }, kind: 'iron_gauntlet', rewardKind: 'rare_relic', resolved: false },
+        ],
+      },
+      get sanctuaryMode(): boolean {
+        modeReads.sanctuary += 1;
+        return modeReads.sanctuary > 1;
+      },
+      get vaultMode(): boolean {
+        modeReads.vault += 1;
+        return modeReads.vault > 1;
+      },
+      get altarMode(): boolean {
+        modeReads.altar += 1;
+        return modeReads.altar > 1;
+      },
+      get eliteTrialMode(): boolean {
+        modeReads.eliteTrial += 1;
+        return modeReads.eliteTrial > 1;
+      },
+    } as unknown as RunState;
+    expect(hasUsableExploreInteractTargetAtPlayer(toctouModeState)).toBe(false);
+    expect(modeReads).toEqual({ sanctuary: 1, vault: 1, altar: 1, eliteTrial: 1 });
+
+    // 2. [P1-1] Single-pass secretRooms (single .length read, single element read, zero grid reads when no unrevealed adjacent wall)
+    let srLenReads = 0;
+    let srElem0Reads = 0;
+    let gridWidthReads = 0;
+    let gridHeightReads = 0;
+    let gridTilesReads = 0;
+    const srTarget = [
+      {
+        id: 'sr_once',
+        crackedWallPos: { x: px + 2, y: py },
+        pos: { x: px + 3, y: py },
+        chamberTiles: [{ x: px + 3, y: py }],
+        kind: 'relic_cache' as const,
+        revealed: true,
+        claimed: false,
+      },
+    ];
+    const srProxy = new Proxy(srTarget, {
+      get(target, prop, receiver) {
+        if (prop === 'length') srLenReads += 1;
+        if (prop === '0') srElem0Reads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const srDungeon = {
+      ...emptyDungeon,
+      secretRooms: srProxy,
+      get width() {
+        gridWidthReads += 1;
+        return emptyDungeon.width;
+      },
+      get height() {
+        gridHeightReads += 1;
+        return emptyDungeon.height;
+      },
+      get tiles() {
+        gridTilesReads += 1;
+        return emptyDungeon.tiles;
+      },
+    };
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        secretRoomMode: true,
+        dungeon: srDungeon as unknown as RunState['dungeon'],
+      }),
+    ).toBe(false);
+    expect(srLenReads).toBe(1);
+    expect(srElem0Reads).toBe(1);
+    expect(gridWidthReads).toBe(0);
+    expect(gridHeightReads).toBe(0);
+    expect(gridTilesReads).toBe(0);
+
+    // 3. [P1-1] Single .length read on POI arrays (shrines, sanctuaries, vaults, altars, eliteTrials, floorTheme nodes)
+    const countLengthReads = <T,>(items: T[]): { readonly proxy: T[]; readonly getReads: () => number } => {
+      let reads = 0;
+      const proxy = new Proxy(items, {
+        get(target, prop, receiver) {
+          if (prop === 'length') reads += 1;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return { proxy, getReads: () => reads };
+    };
+    const shrinesP = countLengthReads([{ id: 'sh_far', pos: { x: 0, y: 0 }, claimed: false }]);
+    const sanctuariesP = countLengthReads([{ id: 'sc_far', pos: { x: 0, y: 0 }, used: false }]);
+    const vaultsP = countLengthReads([{ id: 'v_far', pos: { x: 0, y: 0 }, opened: false, alertRadius: 4 }]);
+    const altarsP = countLengthReads([
+      { id: 'al_far', pos: { x: 0, y: 0 }, kind: 'vitality_pact' as const, used: false, hpCostPct: 20 },
+    ]);
+    const trialsP = countLengthReads([
+      {
+        id: 'et_far',
+        pos: { x: 0, y: 0 },
+        kind: 'iron_gauntlet' as const,
+        rewardKind: 'rare_relic' as const,
+        resolved: false,
+      },
+    ]);
+    const hearthsP = countLengthReads([{ id: 'h_far', pos: { x: 0, y: 0 }, state: 'dim' as const }]);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        sanctuaryMode: true,
+        vaultMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        floorThemeMode: true,
+        dungeon: {
+          ...emptyDungeon,
+          shrines: shrinesP.proxy,
+          sanctuaries: sanctuariesP.proxy,
+          vaults: vaultsP.proxy,
+          altars: altarsP.proxy,
+          eliteTrials: trialsP.proxy,
+        },
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 1,
+          courtyardHearths: hearthsP.proxy,
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+    expect(shrinesP.getReads()).toBe(1);
+    expect(sanctuariesP.getReads()).toBe(1);
+    expect(vaultsP.getReads()).toBe(1);
+    expect(altarsP.getReads()).toBe(1);
+    expect(trialsP.getReads()).toBe(1);
+    expect(hearthsP.getReads()).toBe(1);
+  });
+
+  it('[R169-Play-Core-1 R2] [P1-2] sim interact parity for courtyardHearths, steleBraziers (>64/empty id/unsafe int) and secretRooms (id/kind/crackedWallPos/exact tiles.length)', () => {
+    const baseRun = createRun(16903, {
+      starterParty: [{ speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      secretRoomMode: true,
+      floorThemeMode: true,
+    });
+    const px = 4;
+    const py = 4;
+    const emptyDungeon = {
+      ...baseRun.dungeon,
+      playerPos: { x: px, y: py },
+      stairsPos: { x: 1, y: 1 },
+      stairsUnlocked: true,
+      shrines: [],
+      sanctuaries: [],
+      vaults: [],
+      altars: [],
+      eliteTrials: [],
+      secretRooms: [],
+    };
+    const emptyState: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      battle: null,
+      dungeon: emptyDungeon,
+      floorTheme: undefined,
+    };
+
+    // 4. [P1-2] FloorTheme parity: reject length > 64 (incl. sparse 20M with valid idx 0), empty id, unsafe integer coords
+    const sparseHearths = new Array(20_000_000);
+    sparseHearths[0] = { id: 'h_0', pos: { x: px, y: py }, state: 'dim' };
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 1,
+          courtyardHearths: sparseHearths,
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+    const overCapBraziers = Array.from({ length: 65 }, (_, idx) => ({
+      id: `b_${idx}`,
+      pos: idx === 0 ? { x: px, y: py } : { x: 0, y: 0 },
+      state: 'unlit',
+    }));
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: 1,
+          steleBraziers: overCapBraziers,
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+    // Empty id rejected for both hearth and brazier
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 1,
+          courtyardHearths: [{ id: '', pos: { x: px, y: py }, state: 'dim' }],
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: 1,
+          steleBraziers: [{ id: '', pos: { x: px, y: py }, state: 'unlit' }],
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+    // Unsafe integer coordinates rejected
+    const unsafeCoord = Number.MAX_SAFE_INTEGER + 2;
+    expect(
+      hasUsableExploreInteractTargetAtPlayer({
+        ...emptyState,
+        floorThemeMode: true,
+        dungeon: { ...emptyDungeon, playerPos: { x: unsafeCoord, y: py } },
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: 1,
+          courtyardHearths: [{ id: 'h_unsafe', pos: { x: unsafeCoord, y: py }, state: 'dim' }],
+        } as unknown as RunState['floorTheme'],
+      }),
+    ).toBe(false);
+
+    // 5. [P1-2] SecretRooms parity: require non-empty trimmed id, valid kind, integer crackedWallPos & pos, and exact tiles.length === width * height
+    const wallTiles = [...emptyDungeon.tiles];
+    wallTiles[py * emptyDungeon.width + (px + 1)] = 'wall';
+    const validRevealedSr = {
+      id: 'sr_valid',
+      crackedWallPos: { x: px + 1, y: py },
+      pos: { x: px, y: py },
+      chamberTiles: [{ x: px, y: py }],
+      kind: 'relic_cache' as const,
+      revealed: true,
+      claimed: false,
+    };
+    const validUnrevealedSr = {
+      id: 'sr_unrev',
+      crackedWallPos: { x: px + 1, y: py },
+      pos: { x: px + 2, y: py },
+      chamberTiles: [{ x: px + 2, y: py }],
+      kind: 'lore_vault' as const,
+      revealed: false,
+      claimed: false,
+    };
+    // Blank id / invalid kind / missing crackedWallPos rejected
+    for (const badSr of [
+      { ...validRevealedSr, id: '   ' },
+      { ...validRevealedSr, kind: 'bogus_room' },
+      { ...validRevealedSr, crackedWallPos: null },
+      { ...validUnrevealedSr, id: '' },
+      { ...validUnrevealedSr, kind: 'bogus_room' },
+    ]) {
+      expect(
+        hasUsableExploreInteractTargetAtPlayer({
+          ...emptyState,
+          secretRoomMode: true,
+          dungeon: {
+            ...emptyDungeon,
+            tiles: wallTiles,
+            secretRooms: [badSr as unknown as NonNullable<RunState['dungeon']['secretRooms']>[number]],
+          },
+        }),
+      ).toBe(false);
+    }
+    // Truncated tiles & oversized/sparse tiles rejected for adjacent unrevealed wall
+    const truncatedTiles = wallTiles.slice(0, emptyDungeon.width * emptyDungeon.height - 1);
+    const oversizedTiles = [...wallTiles, 'floor' as const];
+    const sparseTiles = [...wallTiles];
+    sparseTiles.length = emptyDungeon.width * emptyDungeon.height + 50;
+    for (const badTiles of [truncatedTiles, oversizedTiles, sparseTiles]) {
+      expect(
+        hasUsableExploreInteractTargetAtPlayer({
+          ...emptyState,
+          secretRoomMode: true,
+          dungeon: {
+            ...emptyDungeon,
+            tiles: badTiles,
+            secretRooms: [validUnrevealedSr],
+          },
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it('[R169-Play-Core-1 R2] [P2-2] fail-closed non-null malformed/revoked dungeon.stairsPos and living-party guard', () => {
+    const baseRun = createRun(16904, {
+      starterParty: [{ speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const px = 4;
+    const py = 4;
+    const emptyDungeon = {
+      ...baseRun.dungeon,
+      playerPos: { x: px, y: py },
+      stairsPos: { x: 1, y: 1 },
+      stairsUnlocked: true,
+      shrines: [],
+      sanctuaries: [],
+      vaults: [],
+      altars: [],
+      eliteTrials: [],
+      secretRooms: [],
+    };
+    const emptyState: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      battle: null,
+      dungeon: emptyDungeon,
+      floorTheme: undefined,
+    };
+
+    // 6. [P2-2] Fail-closed non-null malformed / revoked dungeon.stairsPos (must NOT fall through to shrine!)
+    const revStairs = Proxy.revocable({ x: 1, y: 1 }, {});
+    revStairs.revoke();
+    for (const badStairs of [
+      revStairs.proxy,
+      { x: 'bad', y: 1 },
+      [],
+      'stairs',
+      Object.defineProperty({}, 'x', {
+        get() {
+          throw new Error('boom stairs x');
+        },
+      }),
+    ]) {
+      expect(
+        hasUsableExploreInteractTargetAtPlayer({
+          ...emptyState,
+          dungeon: {
+            ...emptyDungeon,
+            stairsPos: badStairs as unknown as Point,
+            shrines: [{ id: 'sh_under_bad_stairs', pos: { x: px, y: py }, claimed: false }],
+          },
+        }),
+      ).toBe(false);
+    }
+
+    // 7. [P2-2] Living party member guard (matches sim/index.ts:8065 hasLivingPartyMember)
+    const onUnlockedStairs = {
+      ...emptyState,
+      dungeon: { ...emptyDungeon, stairsPos: { x: px, y: py }, stairsUnlocked: true },
+    };
+    const revParty = Proxy.revocable(onUnlockedStairs.party, {});
+    revParty.revoke();
+    for (const badParty of [
+      null,
+      undefined,
+      revParty.proxy,
+      { ...onUnlockedStairs.party, members: [] },
+      {
+        ...onUnlockedStairs.party,
+        members: onUnlockedStairs.party.members.map((m) => ({ ...m, hp: 0 })),
+      },
+      {
+        ...onUnlockedStairs.party,
+        members: onUnlockedStairs.party.members.map((m) => ({ ...m, hp: Number.NaN })),
+      },
+    ]) {
+      expect(
+        hasUsableExploreInteractTargetAtPlayer({
+          ...onUnlockedStairs,
+          party: badParty as unknown as RunState['party'],
+        }),
+      ).toBe(false);
     }
   });
 });
