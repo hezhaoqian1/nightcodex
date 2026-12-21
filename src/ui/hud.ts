@@ -7743,6 +7743,7 @@ export function mountHud(
     if (nextHidden !== lastTargetPopScrollCueHidden) {
       lastTargetPopScrollCueHidden = nextHidden;
       targetPopScrollCue.hidden = nextHidden;
+      setElementClass(targetPopover, 'nc-target-popover--scrollable', state.isScrollable);
     }
     if (nextReached !== lastTargetPopScrollCueReached) {
       lastTargetPopScrollCueReached = nextReached;
@@ -7773,7 +7774,7 @@ export function mountHud(
     return sh - st - ch > bottomTol ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
   }
 
-  function measureTargetPopoverOverflow(): TargetPopoverOverflowState {
+  function measureTargetPopoverOverflow(fromContentSync = false): TargetPopoverOverflowState {
     let sh = 0;
     let ch = 0;
     let st = 0;
@@ -7784,15 +7785,18 @@ export function mountHud(
     } catch {
       return TARGET_POPOVER_NO_OVERFLOW;
     }
+    if (fromContentSync && !lastTargetPopScrollCueHidden && Number.isFinite(sh) && Number.isFinite(ch) && ch > 0 && sh - ch <= 28) {
+      return remeasureTargetPopoverWithoutRunway(st);
+    }
     return computeTargetPopoverOverflowState(sh, ch, st);
   }
 
-  function syncTargetPopoverScrollCue(): void {
+  function syncTargetPopoverScrollCue(fromContentSync = false): void {
     if (destroyed || targetPopover.hidden) {
       resetTargetPopoverScrollCue();
       return;
     }
-    applyTargetPopoverScrollCue(measureTargetPopoverOverflow());
+    applyTargetPopoverScrollCue(measureTargetPopoverOverflow(fromContentSync));
   }
 
   function scheduleTargetPopoverScrollCue(): void {
@@ -7803,7 +7807,7 @@ export function mountHud(
     }
     const raf = globalThis.requestAnimationFrame;
     if (typeof raf !== 'function') {
-      syncTargetPopoverScrollCue();
+      syncTargetPopoverScrollCue(true);
       return;
     }
     let completedSync = false;
@@ -7811,14 +7815,14 @@ export function mountHud(
       const rafId = raf(() => {
         completedSync = true;
         targetPopScrollCueRaf = null;
-        syncTargetPopoverScrollCue();
+        syncTargetPopoverScrollCue(true);
       });
       if (!completedSync) {
         targetPopScrollCueRaf = rafId;
       }
     } catch {
       targetPopScrollCueRaf = null;
-      syncTargetPopoverScrollCue();
+      syncTargetPopoverScrollCue(true);
     }
   }
 
@@ -8853,6 +8857,7 @@ export function mountHud(
     if (wasTargetPopHidden || inspectedTargetChanged) {
       lastRenderedInspectedTargetKey = inspectedEntry.key;
       resetTargetPopoverScrollTopSafe();
+      resetTargetPopoverScrollCue();
     }
     if (
       hadFocusInTargetTabs &&
@@ -8963,6 +8968,37 @@ export function mountHud(
         battleLogCount.textContent = defaultLogCountText;
       }
     }
+  }
+
+  // R69-B9P ([R170-R2-1]): When same-target content shrinks into the <=28px runway band, measure pure content height
+  // without .nc-target-popover--scrollable::after so shortened content never gets stuck in fake overflow.
+  function remeasureTargetPopoverWithoutRunway(prevSt: number): TargetPopoverOverflowState {
+    setElementClass(targetPopover, 'nc-target-popover--scrollable', false);
+    let pureSh = 0;
+    let pureCh = 0;
+    try {
+      pureSh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+      pureCh = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+    } catch {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    if (!Number.isFinite(pureSh) || !Number.isFinite(pureCh) || pureCh <= 0 || pureSh - pureCh <= 2) {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    setElementClass(targetPopover, 'nc-target-popover--scrollable', true);
+    let fullSh = pureSh;
+    let fullCh = pureCh;
+    try {
+      if (Number.isFinite(prevSt) && prevSt > 0) {
+        (targetPopover as { scrollTop: number }).scrollTop = prevSt;
+      }
+      fullSh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+      fullCh = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+    } catch {
+      // Preserve measured pure dimensions on stub elements.
+    }
+    const clampedSt = Number.isFinite(prevSt) && prevSt > 0 ? prevSt : 0;
+    return computeTargetPopoverOverflowState(fullSh, fullCh, clampedSt);
   }
 
   function syncSkillPopover(): void {

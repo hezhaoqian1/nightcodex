@@ -47,34 +47,55 @@ export function resolveEffectiveMeasuredHz(fp: {
   readonly medianMs?: number;
   readonly effectiveHz?: number;
 }): number {
-  const hasExplicitEffectiveHz = fp.effectiveHz !== undefined;
-  const effectiveHzValid =
-    typeof fp.effectiveHz === 'number' && Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0;
-  const reportedHz = effectiveHzValid ? Math.max(1, Math.round(fp.effectiveHz!)) : 0;
-  if (fp.medianMs !== undefined) {
-    const hzFromMedian = effectiveHzFromMedianMs(fp.medianMs);
-    if (hzFromMedian <= 0) {
+  try {
+    if (typeof fp !== 'object' || fp === null || Array.isArray(fp)) {
       return 0;
     }
-    if (hasExplicitEffectiveHz && !effectiveHzValid) {
-      // [R60-5] Preserve low-Hz (<50Hz) degradation signal from medianMs (e.g. 41.7ms -> 24Hz),
-      // but NEVER fabricate canonical >=50Hz (60Hz) when effectiveHz is explicitly 0/NaN/negative.
-      return hzFromMedian < CANONICAL_MIN_60HZ ? hzFromMedian : 0;
+    const rawEffectiveHz = fp.effectiveHz;
+    const rawMedianMs = fp.medianMs;
+    const hasExplicitEffectiveHz = rawEffectiveHz !== undefined;
+    const effectiveHzValid =
+      typeof rawEffectiveHz === 'number' && Number.isFinite(rawEffectiveHz) && rawEffectiveHz > 0;
+    const reportedHz = effectiveHzValid ? Math.max(1, Math.round(rawEffectiveHz)) : 0;
+    if (rawMedianMs !== undefined) {
+      const hzFromMedian = effectiveHzFromMedianMs(rawMedianMs);
+      if (hzFromMedian <= 0) {
+        return 0;
+      }
+      if (hasExplicitEffectiveHz && !effectiveHzValid) {
+        // [R60-5] Preserve low-Hz (<50Hz) degradation signal from medianMs (e.g. 41.7ms -> 24Hz),
+        // but NEVER fabricate canonical >=50Hz (60Hz) when effectiveHz is explicitly 0/NaN/negative.
+        return hzFromMedian < CANONICAL_MIN_60HZ ? hzFromMedian : 0;
+      }
+      return reportedHz > 0 ? Math.min(hzFromMedian, reportedHz) : hzFromMedian;
     }
-    return reportedHz > 0 ? Math.min(hzFromMedian, reportedHz) : hzFromMedian;
+    return reportedHz;
+  } catch {
+    return 0;
   }
-  return reportedHz;
 }
 
 export function isLowHzFramePacing(fp: {
   readonly medianMs?: number;
   readonly effectiveHz?: number;
 }): boolean {
-  if (typeof fp.medianMs === 'number' && isLowHzMedianMs(fp.medianMs)) {
-    return true;
+  try {
+    if (typeof fp !== 'object' || fp === null || Array.isArray(fp)) {
+      return false;
+    }
+    const rawMedianMs = fp.medianMs;
+    const rawEffectiveHz = fp.effectiveHz;
+    if (typeof rawMedianMs === 'number' && isLowHzMedianMs(rawMedianMs)) {
+      return true;
+    }
+    const hz = resolveEffectiveMeasuredHz({
+      ...(rawMedianMs !== undefined ? { medianMs: rawMedianMs } : {}),
+      ...(rawEffectiveHz !== undefined ? { effectiveHz: rawEffectiveHz } : {}),
+    });
+    return hz > 0 && hz < CANONICAL_MIN_60HZ;
+  } catch {
+    return false;
   }
-  const hz = resolveEffectiveMeasuredHz(fp);
-  return hz > 0 && hz < CANONICAL_MIN_60HZ;
 }
 
 export function formatGitShaWithDirty(sha: string, porcelainOutput: string): string {

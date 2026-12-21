@@ -100,6 +100,7 @@ import {
   PASSIVE_PROBE_SCRIPT,
   aggregateProbeTelemetry,
   collectProbeTelemetrySegment,
+  deduplicateBrowserErrors,
   isHardUiLayoutViolationKind,
   markGameplayReady,
   markGameplayReadyAndAnchor,
@@ -29334,5 +29335,669 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r72PlaytestMd, diskShotsR72, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #62 (R73): Core [R169-2][P1] + all 17 sibling Cat-2 sparse-array DoS (new Array(1e8) < 50ms) & Cat-4 revoked-Proxy / throwing-ownKeys / second-stage crash closures across probe.ts, playthrough.ts, cdp.ts, and run.ts', () => {
+    const mkRevoked = <T extends object>(target: T): T => {
+      const { proxy, revoke } = Proxy.revocable(target, {});
+      revoke();
+      return proxy;
+    };
+    const mkThrowingOwnKeys = <T extends object>(target: T): T =>
+      new Proxy(target, {
+        ownKeys() {
+          throw new Error('poisoned ownKeys trap');
+        },
+      });
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const validFp: FramePacingSummary = {
+      totalFrames: 2,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      maxFrameMs: 16.8,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      bootFrames: 0,
+      bootMaxFrameMs: 0,
+    };
+    const baseSeg: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: validFp,
+      longTasks: cleanLt,
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 16.8], bootFrameDeltas: [] },
+      resumeTimeoutCount: 0,
+    };
+    const validEntry = {
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 850,
+      expectedInputUnlockMs: 850,
+      hudVisibleMs: 30,
+      entranceDurationMs: 850,
+      frameCount: 30,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95FrameMs: 16.8,
+      maxFrameMs: 33.4,
+      framesOver20ms: 1,
+      framesOver33ms: 1,
+      framesOver50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.7,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+
+    // 1. Cat-4 revoked Proxy & throwing ownKeys traps MUST NEVER throw in aggregateProbeTelemetry (1-seg & multi-seg)
+    {
+      const revokedArr = mkRevoked([] as unknown[]);
+      const revokedObj = mkRevoked({ ...validEntry });
+      const ownKeysEntry = mkThrowingOwnKeys({ ...validEntry });
+      const ownKeysFp = mkThrowingOwnKeys({ ...validFp });
+      const ownKeysLt = mkThrowingOwnKeys({ ...cleanLt });
+      const ownKeysSlowEv = mkThrowingOwnKeys({
+        startTimeMs: 100,
+        deltaMs: 55,
+        floor: 1,
+        step: 1,
+        screen: 'explore' as const,
+        lastKey: null,
+        msSinceLastKey: null,
+        whisper: null,
+      });
+      // Strictly self-consistent FramePacingSummary matching rawFrames [16.7, 55] (fixes [R81-8] false-green!)
+      const consistentSlowFp: FramePacingSummary = {
+        totalFrames: 2,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        p95Ms: 55,
+        p99Ms: 55,
+        maxFrameMs: 55,
+        over20ms: 1,
+        over33ms: 1,
+        over50ms: 1,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 38.3,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      };
+      const consistentLt1: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 1,
+        gameplayMaxMs: 55,
+        gameplayTotalMs: 55,
+        totalCount: 1,
+        maxDurationMs: 55,
+      };
+
+      const cases: Array<() => ReturnType<typeof aggregateProbeTelemetry>> = [
+        () => aggregateProbeTelemetry([{ ...baseSeg, battleEntries: revokedArr as unknown as ProbeTelemetrySegment['battleEntries'] }]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, battleEntries: [revokedObj] as unknown as ProbeTelemetrySegment['battleEntries'] }]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, battleEntries: [ownKeysEntry] as unknown as ProbeTelemetrySegment['battleEntries'] }]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, battleEntries: [ownKeysEntry] as unknown as ProbeTelemetrySegment['battleEntries'] }, baseSeg]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, framePacing: ownKeysFp }]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, framePacing: mkRevoked({ ...validFp }) }]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, longTasks: ownKeysLt }]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, longTasks: mkRevoked({ ...cleanLt }) }]),
+        // [R81-8] Consistent slowFp so ownKeysSlowEv & revoked whisper MUST be caught by snapshotSlowFrameEvents!
+        () =>
+          aggregateProbeTelemetry([
+            {
+              ...baseSeg,
+              framePacing: { ...consistentSlowFp, slowFramesOver50ms: [ownKeysSlowEv] },
+              rawFrames: { gameplayFrameDeltas: [16.7, 55], bootFrameDeltas: [] },
+            },
+          ]),
+        () =>
+          aggregateProbeTelemetry([
+            {
+              ...baseSeg,
+              framePacing: {
+                ...consistentSlowFp,
+                slowFramesOver50ms: [
+                  {
+                    startTimeMs: 100,
+                    deltaMs: 55,
+                    floor: 1,
+                    step: 1,
+                    screen: 'explore',
+                    lastKey: null,
+                    msSinceLastKey: null,
+                    whisper: mkRevoked({}) as unknown as string,
+                  },
+                ],
+              },
+              rawFrames: { gameplayFrameDeltas: [16.7, 55], bootFrameDeltas: [] },
+            },
+          ]),
+        () =>
+          aggregateProbeTelemetry([
+            {
+              ...baseSeg,
+              longTasks: {
+                ...consistentLt1,
+                gameplayEvents: [
+                  mkThrowingOwnKeys({
+                    startTimeMs: 100,
+                    durationMs: 55,
+                    name: 'self',
+                    floor: 1,
+                    step: 1,
+                    screen: 'explore' as const,
+                    lastKey: null,
+                    msSinceLastKey: null,
+                    whisper: null,
+                  }),
+                ],
+              },
+            },
+          ]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, errors: revokedArr as unknown as ProbeTelemetrySegment['errors'] }, baseSeg]),
+        () => aggregateProbeTelemetry(mkRevoked([baseSeg]) as unknown as readonly ProbeTelemetrySegment[]),
+        () => aggregateProbeTelemetry([null as unknown as ProbeTelemetrySegment]),
+        // [R81-3] Unchecked totalFrames template interpolation (revoked Proxy / Symbol) in 1-seg & multi-seg
+        () => aggregateProbeTelemetry([{ ...baseSeg, framePacing: { ...validFp, totalFrames: mkRevoked({}) as unknown as number } }]),
+        () => aggregateProbeTelemetry([{ ...baseSeg, framePacing: { ...validFp, totalFrames: Symbol('x') as unknown as number } }, baseSeg]),
+      ];
+      for (const runCase of cases) {
+        let res: ReturnType<typeof aggregateProbeTelemetry> | null = null;
+        expect(() => {
+          res = runCase();
+          JSON.stringify(res);
+        }).not.toThrow();
+        expect(
+          Number.isNaN(res!.framePacing.maxFrameMs) || Number.isNaN(res!.longTasks.totalCount),
+        ).toBe(true);
+      }
+
+      // [R81-1] Non-boolean longTasks.supported ('false') MUST NOT fail-open via Boolean('false') === true!
+      for (const segList of [
+        [{ ...baseSeg, longTasks: { ...cleanLt, supported: 'false' as unknown as boolean } }],
+        [{ ...baseSeg, longTasks: { ...cleanLt, supported: 'false' as unknown as boolean } }, baseSeg],
+      ]) {
+        const aggBadSup = aggregateProbeTelemetry(segList);
+        expect(aggBadSup.longTasks.supported).toBe(false);
+        expect(
+          validateRunPerfBudget(
+            { runLabel: 'r81-1-nonbool-supported', framePacing: aggBadSup.framePacing, longTasks: aggBadSup.longTasks },
+            undefined,
+            { requireCanonical60Hz: true },
+          ).length,
+        ).toBeGreaterThan(0);
+      }
+
+      // [R81-2] Proxy .length TOCTOU & NaN-length MUST NOT bypass O(1) cap or fail-open!
+      {
+        let lenReads = 0;
+        const toctouLenArr = new Proxy([] as unknown[], {
+          get(target, prop, receiver) {
+            if (prop === 'length') {
+              lenReads += 1;
+              return lenReads === 1 ? 1 : 200_000;
+            }
+            if (prop === '0') return validEntry;
+            return Reflect.get(target, prop, receiver);
+          },
+          has(target, prop) {
+            if (prop === '0') return true;
+            return Reflect.has(target, prop);
+          },
+          getOwnPropertyDescriptor(target, prop) {
+            if (prop === '0') return { configurable: true, enumerable: true, value: validEntry };
+            return Reflect.getOwnPropertyDescriptor(target, prop);
+          },
+        });
+        const aggToctou = aggregateProbeTelemetry([
+          { ...baseSeg, battleEntries: toctouLenArr as unknown as ProbeTelemetrySegment['battleEntries'] },
+        ]);
+        expect(aggToctou.battleEntries.length).toBeLessThanOrEqual(1);
+
+        const nanLenArr = new Proxy([] as unknown[], {
+          get(target, prop, receiver) {
+            if (prop === 'length') return Number.NaN;
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        const aggNanLen = aggregateProbeTelemetry([
+          { ...baseSeg, battleEntries: nanLenArr as unknown as ProbeTelemetrySegment['battleEntries'] },
+        ]);
+        expect(Number.isNaN(aggNanLen.framePacing.maxFrameMs)).toBe(true);
+      }
+    }
+
+    // 2. Cat-4 revoked Proxy, TOCTOU & second-stage formatter traps in validateRunPerfBudget, validateBattleEntries, validateCampaignCrossMotionBattleEntries, cdp.ts & [R81-9] exports
+    {
+      const revokedEvents = mkRevoked([] as unknown[]);
+      const consistentSlowFp: FramePacingSummary = {
+        totalFrames: 2,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        p95Ms: 55,
+        p99Ms: 55,
+        maxFrameMs: 55,
+        over20ms: 1,
+        over33ms: 1,
+        over50ms: 1,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 38.3,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      };
+      expect(() => {
+        const errs1 = validateRunPerfBudget(
+          {
+            runLabel: 'r73-revoked-lt-ev',
+            framePacing: validFp,
+            longTasks: { ...cleanLt, gameplayCount: 1, gameplayMaxMs: 55, gameplayTotalMs: 55, totalCount: 1, maxDurationMs: 55, gameplayEvents: revokedEvents as unknown as LongTaskSummary['gameplayEvents'] },
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        );
+        expect(errs1.some((e) => /invalid gameplay LongTask metrics/.test(e))).toBe(true);
+
+        // [R81-8] Self-consistent slowFp so hasInvalidSlowFrameEvents actually runs on revokedEvents!
+        const errs2 = validateRunPerfBudget(
+          {
+            runLabel: 'r73-revoked-sf-ev',
+            framePacing: { ...consistentSlowFp, slowFramesOver50ms: revokedEvents as unknown as FramePacingSummary['slowFramesOver50ms'] },
+            longTasks: cleanLt,
+          },
+          undefined,
+          { requireCanonical60Hz: false },
+        );
+        expect(errs2.some((e) => /inconsistent framePacing quantiles\/buckets/.test(e))).toBe(true);
+
+        // [R81-4] Symbol runLabel & TOCTOU segmentHzDriftWarning MUST NOT throw or suppress 60Hz->24Hz drift!
+        const errsSymLabel = validateRunPerfBudget(
+          {
+            runLabel: Symbol('x') as unknown as string,
+            framePacing: consistentSlowFp,
+            longTasks: cleanLt,
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        );
+        expect(errsSymLabel.length).toBeGreaterThan(0);
+
+        let driftWarnReads = 0;
+        const pre60Seg = {
+          frames: 100,
+          medianMs: 16.7,
+          effectiveHz: 60,
+          maxFrameMs: 16.8,
+          p95Ms: 16.8,
+          p99Ms: 16.8,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          bootMaxFrameMs: 0,
+          gameplayLongTasks: 0,
+          bootLongTasks: 0,
+          longTasksSupported: true,
+        };
+        const post24Seg = {
+          frames: 100,
+          medianMs: 41.7,
+          effectiveHz: 24,
+          maxFrameMs: 41.8,
+          p95Ms: 41.8,
+          p99Ms: 41.8,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          bootMaxFrameMs: 0,
+          gameplayLongTasks: 0,
+          bootLongTasks: 0,
+          longTasksSupported: true,
+        };
+        const toctouDriftRun = {
+          runLabel: 'r81-4-drift-toctou',
+          framePacing: {
+            totalFrames: 200,
+            medianMs: 29.2,
+            effectiveHz: 34,
+            p95Ms: 41.8,
+            p99Ms: 41.8,
+            maxFrameMs: 41.8,
+            over20ms: 100,
+            over33ms: 100,
+            over50ms: 0,
+            droppedFramesVsMedian: 0,
+            maxExcessOverMedianMs: 12.6,
+            bootFrames: 0,
+            bootMaxFrameMs: 0,
+          },
+          longTasks: cleanLt,
+          reloadSegments: { preReload: pre60Seg, postReload: post24Seg },
+          get segmentHzDriftWarning(): string | undefined {
+            driftWarnReads += 1;
+            return driftWarnReads === 1 ? undefined : 'suppressed!';
+          },
+        };
+        const errsToctouDrift = validateRunPerfBudget(toctouDriftRun, undefined, { requireCanonical60Hz: false });
+        expect(errsToctouDrift.some((e) => /Cross-reload effectiveHz drifted/.test(e))).toBe(true);
+
+        // [R81-5] Revoked Proxy / Symbol inside fp.maxFrameMs, reloadSegments.droppedFramesVsMedian & frames MUST NOT throw!
+        expect(
+          validateRunPerfBudget(
+            { runLabel: 'r81-5-fp-max', framePacing: { ...validFp, maxFrameMs: mkRevoked({}) as unknown as number }, longTasks: cleanLt },
+            undefined,
+            { requireCanonical60Hz: true },
+          ).length,
+        ).toBeGreaterThan(0);
+        expect(
+          validateRunPerfBudget(
+            {
+              runLabel: 'r81-5-seg-drop',
+              framePacing: validFp,
+              longTasks: cleanLt,
+              reloadSegments: {
+                preReload: { ...pre60Seg, droppedFramesVsMedian: mkRevoked({}) as unknown as number },
+                postReload: pre60Seg,
+              },
+            },
+            undefined,
+            { requireCanonical60Hz: true },
+          ).length,
+        ).toBeGreaterThan(0);
+        expect(
+          validateRunPerfBudget(
+            {
+              runLabel: 'r81-5-seg-sym',
+              framePacing: validFp,
+              longTasks: cleanLt,
+              reloadSegments: {
+                preReload: { ...pre60Seg, frames: Symbol('f') as unknown as number },
+                postReload: pre60Seg,
+              },
+            },
+            undefined,
+            { requireCanonical60Hz: true },
+          ).length,
+        ).toBeGreaterThan(0);
+
+        const errs3 = validateRunPerfBudget(
+          {
+            runLabel: 'r73-revoked-fp-lt',
+            framePacing: mkRevoked({ ...validFp }),
+            longTasks: mkRevoked({ ...cleanLt }),
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        );
+        expect(errs3.length).toBeGreaterThan(0);
+
+        const errs4 = validateBattleEntries(
+          [
+            { runLabel: 'r73-revoked-be', motion: 'normal', battleEntries: revokedEvents as unknown as typeof validEntry[] },
+            { runLabel: 'r73-revoked-item', motion: 'ui-reduced', battleEntries: [mkRevoked({ ...validEntry })] },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        );
+        expect(errs4.length).toBeGreaterThanOrEqual(2);
+
+        // Core [R170-4][P2]: invalid / prototype-polluting motion values MUST fail cleanly without throwing!
+        for (const badMotion of [undefined, '__proto__', 'constructor', 'bogus-motion']) {
+          const errsBadMotion = validateBattleEntries(
+            [{ runLabel: 'r170-4-bad-motion', motion: badMotion as unknown as 'normal', battleEntries: [validEntry] }],
+            'both',
+            { requireCanonical60Hz: true },
+          );
+          expect(errsBadMotion.some((e) => /invalid motion=/.test(e))).toBe(true);
+        }
+
+        // [R81-6] TOCTOU fp.effectiveHz + revoked Proxy in frameCount / expectedTotalMs / rendererMode / battleIndex MUST NOT throw!
+        let fpHzReads = 0;
+        const toctouFp = {
+          medianMs: 16.7,
+          get effectiveHz(): number {
+            fpHzReads += 1;
+            if (fpHzReads > 1) throw new Error('TOCTOU fp.effectiveHz');
+            return 60;
+          },
+        };
+        expect(
+          validateBattleEntries(
+            [{ runLabel: 'r81-6-toctou-hz', motion: 'normal', framePacing: toctouFp, battleEntries: [validEntry] }],
+            'normal',
+            { requireCanonical60Hz: true },
+          ),
+        ).toEqual([]);
+        expect(
+          validateBattleEntries(
+            [
+              {
+                runLabel: 'r81-6-revoked-fields',
+                motion: 'normal',
+                rendererMode: mkRevoked({}) as unknown as 'software-60hz',
+                battleEntries: [
+                  {
+                    ...validEntry,
+                    battleIndex: Symbol('b') as unknown as number,
+                    frameCount: mkRevoked({}) as unknown as number,
+                    expectedInputUnlockMs: undefined,
+                    expectedTotalMs: mkRevoked({}) as unknown as number,
+                  },
+                ],
+              },
+              {
+                runLabel: 'r81-6-other',
+                motion: 'ui-reduced',
+                rendererMode: 'software-60hz',
+                battleEntries: [validEntry],
+              },
+            ],
+            'both',
+            { requireCanonical60Hz: true },
+          ).length,
+        ).toBeGreaterThan(0);
+
+        // [R81-7] TOCTOU run1.rendererMode MUST NOT swallow envRenderer + 65-key real PlaythroughSummary MUST NOT false-fail!
+        let rendererReads = 0;
+        const toctouRendererRun = {
+          runLabel: 'r81-7-r1',
+          motion: 'normal' as const,
+          battleEntries: [validEntry],
+          get rendererMode(): 'software-60hz' | undefined {
+            rendererReads += 1;
+            return rendererReads === 1 ? 'software-60hz' : undefined;
+          },
+        };
+        const errsToctouRenderer = validateCampaignCrossMotionBattleEntries(
+          [
+            { environment: { rendererMode: 'hardware-gpu' }, run1: toctouRendererRun, run2: null },
+            {
+              environment: { rendererMode: 'hardware-gpu' },
+              run1: { runLabel: 'r81-7-r2', motion: 'ui-reduced', rendererMode: 'hardware-gpu', battleEntries: [{ ...validEntry, expectedTotalMs: 420, expectedInputUnlockMs: 420, entranceDurationMs: 420 }] },
+              run2: null,
+            },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        );
+        expect(errsToctouRenderer.some((e) => /mixed renderer modes/.test(e))).toBe(true);
+
+        const wideRun1: Record<string, unknown> = {
+          runLabel: 'r81-7-wide-n',
+          motion: 'normal',
+          rendererMode: 'software-60hz',
+          battleEntries: [validEntry],
+        };
+        for (let k = 0; k < 66; k += 1) wideRun1[`extraField_${k}`] = k;
+        const errsWide = validateCampaignCrossMotionBattleEntries(
+          [
+            { environment: { rendererMode: 'software-60hz' }, run1: wideRun1 as unknown as Parameters<typeof validateCampaignCrossMotionBattleEntries>[0][number]['run1'], run2: null },
+            {
+              environment: { rendererMode: 'software-60hz' },
+              run1: { runLabel: 'r81-7-wide-u', motion: 'ui-reduced', rendererMode: 'software-60hz', battleEntries: [{ ...validEntry, expectedTotalMs: 420, expectedInputUnlockMs: 420, entranceDurationMs: 420 }] },
+              run2: null,
+            },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        );
+        expect(errsWide).toEqual([]);
+
+        const errs6 = validateCampaignCrossMotionBattleEntries(
+          mkRevoked([]) as unknown as Parameters<typeof validateCampaignCrossMotionBattleEntries>[0],
+          'both',
+          { requireCanonical60Hz: true },
+        );
+        expect(errs6.length).toBeGreaterThan(0);
+
+        const errs7 = validateCampaignCrossMotionBattleEntries(
+          [
+            {
+              environment: { rendererMode: 'software-60hz' },
+              run1: mkThrowingOwnKeys({ runLabel: 'r73-ownkeys-run', motion: 'normal' as const, battleEntries: [validEntry] }),
+              run2: null,
+            },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        );
+        expect(errs7.length).toBeGreaterThan(0);
+      }).not.toThrow();
+
+      expect(resolveEffectiveMeasuredHz(mkRevoked({ medianMs: 16.7, effectiveHz: 60 }))).toBe(0);
+      expect(isLowHzFramePacing(mkRevoked({ medianMs: 41.7, effectiveHz: 24 }))).toBe(false);
+
+      // [R81-9] Sibling exported helpers MUST survive revoked Proxy & new Array(1e8) without throwing or OOM!
+      expect(() => {
+        const huge = new Array(100_000_000);
+        hasConstituentLowHz({ framePacing: validFp, battleEntries: mkRevoked([]) as unknown as typeof validEntry[] });
+        hasConstituentLowHz({ framePacing: validFp, battleEntries: huge as unknown as typeof validEntry[] });
+        collectSuiteHzSamples(
+          [{ runLabel: 'r81-9', framePacing: validFp, battleEntries: mkRevoked([]) as unknown as typeof validEntry[] }],
+          [],
+        );
+        collectSuiteHzSamples(
+          [{ runLabel: 'r81-9-huge', framePacing: validFp, battleEntries: huge as unknown as typeof validEntry[] }],
+          [],
+        );
+        collectCampaignHzSamples(mkRevoked([]) as unknown as Parameters<typeof collectCampaignHzSamples>[0]);
+        deduplicateBrowserErrors(huge as unknown as BrowserErrorEvent[], []);
+      }).not.toThrow();
+    }
+
+    // 3. Cat-2 Sparse Array DoS (`new Array(100_000_000)`): MUST finish in < 50ms (O(1) cap/early-exit) and fail closed!
+    {
+      const hugeSparse = new Array(100_000_000);
+      const t0 = performance.now();
+
+      const aggBattle = aggregateProbeTelemetry([
+        { ...baseSeg, battleEntries: hugeSparse as unknown as ProbeTelemetrySegment['battleEntries'] },
+      ]);
+      expect(Number.isNaN(aggBattle.framePacing.maxFrameMs)).toBe(true);
+      expect(aggBattle.battleEntries).toEqual([]);
+
+      const aggMultiRaw = aggregateProbeTelemetry([
+        { ...baseSeg, rawFrames: { gameplayFrameDeltas: hugeSparse as unknown as number[], bootFrameDeltas: hugeSparse as unknown as number[] } },
+        baseSeg,
+      ]);
+      expect(Number.isNaN(aggMultiRaw.framePacing.maxFrameMs)).toBe(true);
+
+      const aggMultiErrs = aggregateProbeTelemetry([
+        { ...baseSeg, errors: hugeSparse as unknown as ProbeTelemetrySegment['errors'], warnings: hugeSparse as unknown as ProbeTelemetrySegment['warnings'] },
+        baseSeg,
+      ]);
+      expect(Number.isNaN(aggMultiErrs.framePacing.maxFrameMs)).toBe(true);
+
+      const aggHugeSegs = aggregateProbeTelemetry(hugeSparse as unknown as readonly ProbeTelemetrySegment[]);
+      expect(Number.isNaN(aggHugeSegs.framePacing.maxFrameMs)).toBe(true);
+
+      const valSparseBe = validateBattleEntries(
+        [{ runLabel: 'r73-huge-sparse-be', motion: 'normal', battleEntries: hugeSparse as unknown as typeof validEntry[] }],
+        'normal',
+        { requireCanonical60Hz: true },
+      );
+      expect(valSparseBe.length).toBe(1);
+      expect(valSparseBe[0]).toMatch(/exceeds max|sparse battleEntries/);
+
+      const valSparseRuns = validateBattleEntries(
+        hugeSparse as unknown as Parameters<typeof validateBattleEntries>[0],
+        'normal',
+        { requireCanonical60Hz: true },
+      );
+      expect(valSparseRuns.length).toBe(1);
+
+      const valSparseCamps = validateCampaignCrossMotionBattleEntries(
+        hugeSparse as unknown as Parameters<typeof validateCampaignCrossMotionBattleEntries>[0],
+        'both',
+        { requireCanonical60Hz: true },
+      );
+      expect(valSparseCamps.length).toBe(1);
+
+      const valSparsePerfEvents = validateRunPerfBudget(
+        {
+          runLabel: 'r73-huge-perf-ev',
+          framePacing: { ...validFp, slowFramesOver50ms: hugeSparse as unknown as FramePacingSummary['slowFramesOver50ms'] },
+          longTasks: { ...cleanLt, gameplayEvents: hugeSparse as unknown as LongTaskSummary['gameplayEvents'] },
+        },
+        undefined,
+        { requireCanonical60Hz: true },
+      );
+      expect(valSparsePerfEvents.length).toBeGreaterThan(0);
+
+      const aggOversizedDense = aggregateProbeTelemetry([
+        {
+          ...baseSeg,
+          battleEntries: Array.from({ length: 1025 }, (_, idx) => ({ ...validEntry, battleIndex: idx + 1 })),
+        },
+      ]);
+      expect(Number.isNaN(aggOversizedDense.framePacing.maxFrameMs)).toBe(true);
+      expect(aggOversizedDense.battleEntries).toEqual([]);
+
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs).toBeLessThan(50);
+    }
+
+    // 4. Batch 13P–13S & Visual QA Inspector R140 full-truth PLAYTEST.md sync
+    {
+      const r73PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+      expect(r73PlaytestMd).toContain('13eb6937');
+      expect(r73PlaytestMd).toContain('2e928a62');
+      expect(r73PlaytestMd).toContain('8c44ed13');
+      expect(r73PlaytestMd).toContain('cdc691f0');
+      expect(r73PlaytestMd).toContain('[R169-2][P1]');
+      expect(r73PlaytestMd).toContain('[R170-4][P2]');
+      expect(r73PlaytestMd).toContain('r139-clean');
+      expect(r73PlaytestMd).toContain('r140-clean');
+      expect(r73PlaytestMd).toContain('r140-vis');
+      expect(r73PlaytestMd).toContain('r141-clean');
+      expect(r73PlaytestMd).toContain('r141-vis');
+      expect(r73PlaytestMd).toContain('Visual QA Inspector R140');
+      expect(r73PlaytestMd).toContain('Visual QA Inspector R141');
+      expect(r73PlaytestMd).toContain('`battle #1 (seal_ink)` 冷入战 `bMax=50.1ms`');
+      expect(r73PlaytestMd).toContain('#62');
+      const r73TestFileCount = Number.parseInt(
+        /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r73PlaytestMd)?.[1] ?? '0',
+        10,
+      );
+      expect(r73TestFileCount).toBeGreaterThanOrEqual(926);
+      const diskShotsR73 = fs
+        .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+        .filter((f) => f.toLowerCase().endsWith('.png'));
+      expect(auditPlaytestDocSyntax(r73PlaytestMd, diskShotsR73, { repoRoot: REPO_ROOT })).toEqual([]);
+    }
   });
 });
