@@ -744,18 +744,188 @@ describe('[Wave R167-Scout] Wall-separated roamer scout BFS parity & honest walk
     expect(infRange).not.toBeNull();
     expect(infRange!.distance).toBe(2);
 
-    // Oversized BFS box (64x64 grid with maxRange=1000 -> bfsMaxDepth=32 -> boxArea=4096 > 2048) fails closed safely
+    // [1646d47f P1-2] Distant malformed/hole/throwing tile outside candidate 1-tile padded box MUST NOT
+    // abort the scout and hide clean adjacent roamers (R169-5 parity with liveAdapter WALL_BFS_STEP_CTX).
+    const distantNullTiles: unknown[] = [...cleanTiles];
+    distantNullTiles[11 * width + 5] = null;
+    const distantNullRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width,
+        height,
+        playerPos: { x: 5, y: 5 },
+        tiles: distantNullTiles,
+        encounters: [makeRoamer({ id: 'enc_clean_east', pos: { x: 7, y: 5 } })],
+      }),
+    );
+    expect(distantNullRes, 'distant null tile at (5,11) must not hide clean roamer at (7,5)').not.toBeNull();
+    expect(distantNullRes!.encounterId).toBe('enc_clean_east');
+    expect(distantNullRes!.distance).toBe(2);
+
+    const distantHoleTiles = [...cleanTiles];
+    delete distantHoleTiles[11 * width + 5];
+    const distantHoleRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width,
+        height,
+        playerPos: { x: 5, y: 5 },
+        tiles: distantHoleTiles,
+        encounters: [makeRoamer({ id: 'enc_clean_hole', pos: { x: 6, y: 5 } })],
+      }),
+    );
+    expect(distantHoleRes, 'distant sparse hole at (5,11) must not hide clean adjacent roamer').not.toBeNull();
+    expect(distantHoleRes!.distance).toBe(1);
+
+    const distantNumTiles: unknown[] = [...cleanTiles];
+    distantNumTiles[5 * width + 0] = 42;
+    const distantNumRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width,
+        height,
+        playerPos: { x: 5, y: 5 },
+        tiles: distantNumTiles,
+        encounters: [makeRoamer({ id: 'enc_clean_west_mal', pos: { x: 6, y: 5 } })],
+      }),
+    );
+    expect(distantNumRes, 'distant non-string tile at (0,5) must not hide clean east roamer').not.toBeNull();
+    expect(distantNumRes!.distance).toBe(1);
+
+    const distantThrowTiles = [...cleanTiles];
+    Object.defineProperty(distantThrowTiles, 11 * width + 5, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_distant_tile');
+      },
+    });
+    const distantThrowRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width,
+        height,
+        playerPos: { x: 5, y: 5 },
+        tiles: distantThrowTiles,
+        encounters: [makeRoamer({ id: 'enc_clean_throw_far', pos: { x: 7, y: 5 } })],
+      }),
+    );
+    expect(distantThrowRes, 'distant throwing tile must not hide clean roamer').not.toBeNull();
+    expect(distantThrowRes!.distance).toBe(2);
+
+    // Corrupted tile on an earlier behind-wall encounter skips ONLY that candidate, keeping later clean roamer
+    const behindWallCorruptWalls: Array<readonly [number, number]> = [];
+    for (let y = 0; y < height; y += 1) {
+      behindWallCorruptWalls.push([8, y]);
+    }
+    const behindWallCorruptTiles: unknown[] = makeTilesGrid(width, height, behindWallCorruptWalls);
+    behindWallCorruptTiles[5 * width + 10] = null;
+    const behindWallCorruptRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width,
+        height,
+        playerPos: { x: 5, y: 5 },
+        tiles: behindWallCorruptTiles,
+        encounters: [
+          makeRoamer({ id: 'enc_corrupt_behind_wall', pos: { x: 10, y: 5 } }),
+          makeRoamer({ id: 'enc_clean_after_corrupt', pos: { x: 6, y: 5 } }),
+        ],
+      }),
+    );
+    expect(
+      behindWallCorruptRes,
+      'corrupted tile on behind-wall encounter #1 must not hide clean encounter #2',
+    ).not.toBeNull();
+    expect(behindWallCorruptRes!.encounterId).toBe('enc_clean_after_corrupt');
+    expect(behindWallCorruptRes!.distance).toBe(1);
+
+    // [1646d47f P2-1] Position-independent 64x64 BFS capacity (4096 cells) + optional height inference
     const bigTiles = makeTilesGrid(64, 64);
+    const bigVisible = makeAllVisible(64, 64);
+    const cornerBigRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width: 64,
+        height: 64,
+        playerPos: { x: 2, y: 2 },
+        tiles: bigTiles,
+        visible: bigVisible,
+        maxRange: 22,
+        encounters: [makeRoamer({ id: 'enc_big_corner', pos: { x: 3, y: 2 } })],
+      }),
+    );
+    const centerBigRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width: 64,
+        height: 64,
+        playerPos: { x: 32, y: 32 },
+        tiles: bigTiles,
+        visible: bigVisible,
+        maxRange: 22,
+        encounters: [makeRoamer({ id: 'enc_big_center', pos: { x: 33, y: 32 } })],
+      }),
+    );
+    const centerHugeRangeRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width: 64,
+        height: 64,
+        playerPos: { x: 32, y: 32 },
+        tiles: bigTiles,
+        visible: bigVisible,
+        maxRange: 1000,
+        encounters: [makeRoamer({ id: 'enc_big_huge_range', pos: { x: 34, y: 32 } })],
+      }),
+    );
+    expect(cornerBigRes?.distance).toBe(1);
+    expect(centerBigRes?.distance).toBe(1);
+    expect(centerHugeRangeRes?.distance).toBe(2);
+
+    // Truly oversized grid (65x65 = 4225 > 4096) still fails closed safely
     expect(
       resolveNearbyRoamerScout(
         makeScoutInput({
-          width: 64,
-          height: 64,
+          width: 65,
+          height: 65,
           playerPos: { x: 32, y: 32 },
-          tiles: bigTiles,
-          visible: makeAllVisible(64, 64),
-          maxRange: 1000,
-          encounters: [makeRoamer({ id: 'enc_big', pos: { x: 34, y: 32 } })],
+          tiles: makeTilesGrid(65, 65),
+          visible: makeAllVisible(65, 65),
+          maxRange: 6,
+          encounters: [makeRoamer({ id: 'enc_over_4096', pos: { x: 33, y: 32 } })],
+        }),
+      ),
+    ).toBeNull();
+
+    // Omitting optional height when tiles.length is evenly divisible by width infers tileGridHeight cleanly
+    const inferredOpenRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width,
+        height: undefined,
+        playerPos: { x: 5, y: 5 },
+        tiles: cleanTiles,
+        visible: makeAllVisible(width, height),
+        encounters: [makeRoamer({ id: 'enc_infer_open', pos: { x: 7, y: 5 } })],
+      }),
+    );
+    expect(inferredOpenRes, 'omitted height with evenly divisible tiles must infer height').not.toBeNull();
+    expect(inferredOpenRes!.distance).toBe(2);
+
+    const inferredWallRes = resolveNearbyRoamerScout(
+      makeScoutInput({
+        width,
+        height: undefined,
+        playerPos: { x: 5, y: 5 },
+        tiles: makeTilesGrid(width, height, behindWallCorruptWalls),
+        visible: makeAllVisible(width, height),
+        encounters: [makeRoamer({ id: 'enc_infer_wall', pos: { x: 9, y: 5 } })],
+      }),
+    );
+    expect(inferredWallRes, 'omitted height still filters wall-separated roamers').toBeNull();
+
+    // Non-divisible tiles length with omitted height still fails closed
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutInput({
+          width,
+          height: undefined,
+          playerPos: { x: 5, y: 5 },
+          tiles: cleanTiles.slice(0, 250),
+          visible: makeAllVisible(width, height),
+          encounters: [makeRoamer({ id: 'enc_infer_bad_len', pos: { x: 7, y: 5 } })],
         }),
       ),
     ).toBeNull();

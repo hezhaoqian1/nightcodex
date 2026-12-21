@@ -21,6 +21,7 @@ import type {
   TileKind,
   WuXingRelation,
 } from '../sim/index';
+import { readEotWarningDefenseMeta } from '../ui/liveAdapter';
 import type { OnboardingHintView, SkillSlotView, UiViewModel, UnitView } from '../ui/viewModel';
 
 export interface SimpleRect {
@@ -7998,24 +7999,37 @@ function resolveBossBattleTacticalHintImpl(
           corrodeDmg + echoDmg + passiveDmg > 0;
         const rawTotalRounded = hasValidTotalDmg ? Math.round(rawTotalDmg as number) : 0;
         const rawNetRounded = hasDirectNetHpDmg ? Math.round(rawNetHpDmg as number) : 0;
+        const eotDefenseMeta = canUseTwoPhaseEot ? readEotWarningDefenseMeta(eotRecord) : undefined;
+        const hasExplicitPhase3Meta = eotDefenseMeta !== undefined;
+        const phase3StepsFromMeta = eotDefenseMeta?.phase3Steps;
         const effectiveTotalForTwoPhase = canUseTwoPhaseEot
           ? Math.max(
               corrodeDmg + echoDmg + passiveDmg,
               rawTotalRounded,
-              hasDirectNetHpDmg ? rawNetRounded + baseShieldForEot : 0,
+              !hasExplicitPhase3Meta && hasDirectNetHpDmg ? rawNetRounded + baseShieldForEot : 0,
             )
           : 0;
         const hasPiercedEotPassive =
           canUseTwoPhaseEot &&
+          !hasExplicitPhase3Meta &&
           passiveDmg > 0 &&
           hasDirectNetHpDmg &&
           hasValidTotalDmg &&
           baseShieldForEot > 0 &&
           rawNetRounded + baseShieldForEot > rawTotalRounded;
-        const phase3BaseDmg = hasPiercedEotPassive
-          ? Math.max(0, Math.max(0, rawTotalRounded - rawNetRounded) - corrodeDmg)
-          : Math.max(echoDmg, effectiveTotalForTwoPhase - corrodeDmg);
-        const phase3PierceDmg = hasPiercedEotPassive ? rawNetRounded : 0;
+        const phase3PierceDmg = hasExplicitPhase3Meta
+          ? Math.max(
+              0,
+              Math.min(MAX_COACH_SUPPORT_VALUE, Math.round(eotDefenseMeta.piercedPassiveDamage)),
+            )
+          : hasPiercedEotPassive
+            ? rawNetRounded
+            : 0;
+        const phase3BaseDmg = hasExplicitPhase3Meta
+          ? Math.max(0, effectiveTotalForTwoPhase - corrodeDmg - phase3PierceDmg)
+          : hasPiercedEotPassive
+            ? Math.max(0, Math.max(0, rawTotalRounded - rawNetRounded) - corrodeDmg)
+            : Math.max(echoDmg, effectiveTotalForTwoPhase - corrodeDmg);
 
         const simSurvivesTwoPhaseEot = (
           startHp: number,
@@ -8062,8 +8076,31 @@ function resolveBossBattleTacticalHintImpl(
             postCastCharge,
             postCastChargeLock,
           );
-          const blocked3 = Math.min(afterPassive.shield, phase3BaseDmg);
-          const hp3 = afterPassive.hp - (phase3BaseDmg - blocked3) - phase3PierceDmg;
+          let hp3 = afterPassive.hp;
+          let sh3 = afterPassive.shield;
+          if (phase3StepsFromMeta !== undefined && phase3StepsFromMeta.length >= 2) {
+            for (let si = 0; si + 1 < phase3StepsFromMeta.length; si += 2) {
+              const stepKind = phase3StepsFromMeta[si]!;
+              const stepAmt = phase3StepsFromMeta[si + 1]!;
+              if (stepKind === 0) {
+                const blockedStep = Math.min(sh3, stepAmt);
+                sh3 -= blockedStep;
+                hp3 -= stepAmt - blockedStep;
+              } else if (stepKind === 1) {
+                hp3 -= stepAmt;
+              } else if (stepKind === 2) {
+                sh3 = Math.max(0, sh3 - stepAmt);
+              } else if (stepKind === 3) {
+                sh3 = 0;
+              }
+              if (hp3 <= 0) {
+                break;
+              }
+            }
+          } else {
+            const blocked3 = Math.min(sh3, phase3BaseDmg);
+            hp3 = hp3 - (phase3BaseDmg - blocked3) - phase3PierceDmg;
+          }
           return {
             survived: hp3 > 0,
             passiveGrantedDefense: afterPassive.grantedDefense,
@@ -11446,16 +11483,25 @@ const MAX_ROAMER_SCOUT_CODEX_IDS = 512;
 const MAX_ROAMER_SCOUT_SPECIES_ENTRIES = 512;
 const ROAMER_BFS_DETOUR_TOLERANCE = 2;
 const MAX_ROAMER_BFS_DEPTH = 32;
-const MAX_ROAMER_BFS_BOX_CELLS = 2048;
 const MAX_ROAMER_BFS_GRID_CELLS = 4096;
 const ROAMER_BFS_WALL = 0xfffe;
 const ROAMER_BFS_BLOCKED = 0xffff;
-const ROAMER_BFS_VISITED = new Uint32Array(MAX_ROAMER_BFS_BOX_CELLS);
-const ROAMER_BFS_DIST = new Uint16Array(MAX_ROAMER_BFS_BOX_CELLS);
-const ROAMER_BFS_QUEUE_X = new Int32Array(MAX_ROAMER_BFS_BOX_CELLS);
-const ROAMER_BFS_QUEUE_Y = new Int32Array(MAX_ROAMER_BFS_BOX_CELLS);
+const ROAMER_BFS_VISITED = new Uint32Array(MAX_ROAMER_BFS_GRID_CELLS);
+const ROAMER_BFS_DIST = new Uint16Array(MAX_ROAMER_BFS_GRID_CELLS);
+const ROAMER_BFS_QUEUE_X = new Int32Array(MAX_ROAMER_BFS_GRID_CELLS);
+const ROAMER_BFS_QUEUE_Y = new Int32Array(MAX_ROAMER_BFS_GRID_CELLS);
+const ROAMER_FALLBACK_VISITED = new Uint32Array(MAX_ROAMER_BFS_GRID_CELLS);
+const ROAMER_FALLBACK_QUEUE_X = new Int32Array(MAX_ROAMER_BFS_GRID_CELLS);
+const ROAMER_FALLBACK_QUEUE_Y = new Int32Array(MAX_ROAMER_BFS_GRID_CELLS);
+const ROAMER_FALLBACK_QUEUE_D = new Uint16Array(MAX_ROAMER_BFS_GRID_CELLS);
 let roamerBfsVisitStamp = 0;
+let roamerFallbackVisitStamp = 0;
 let roamerBfsInUse = false;
+let roamerBfsHasMalformed = false;
+let roamerBfsMalMinX = 0;
+let roamerBfsMalMaxX = -1;
+let roamerBfsMalMinY = 0;
+let roamerBfsMalMaxY = -1;
 
 function isWalkableRoamerTileKind(tile: string): boolean {
   return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
@@ -11478,11 +11524,16 @@ function readOwnRoamerTileSafe(tiles: readonly unknown[], idx: number): string |
  * from `(px, py)` up to `bfsMaxDepth` inside `[minX..maxX] x [minY..maxY]`.
  * Caller MUST hold `roamerBfsInUse === true` and release it in `finally`.
  *
- * Returns a positive stamp on success, or `0` on malformed/throwing tile read or overflow.
+ * Mirrors `WALL_BFS_STEP_CTX` (`[R169-5]`): malformed/hole/throwing cells are marked
+ * `ROAMER_BFS_BLOCKED` while tracking `[roamerBfsMalMinX..MaxX] x [MinY..MaxY]` so
+ * distant malformed cells never hide clean nearby roamers.
+ *
+ * Returns a positive stamp on success, or `0` on queue overflow.
  */
 function populateRoamerSingleSourceBfs(
   tiles: readonly unknown[],
   width: number,
+  height: number,
   px: number,
   py: number,
   bfsMaxDepth: number,
@@ -11498,6 +11549,11 @@ function populateRoamerSingleSourceBfs(
     roamerBfsVisitStamp = 1;
   }
   const stamp = roamerBfsVisitStamp;
+  roamerBfsHasMalformed = false;
+  roamerBfsMalMinX = width;
+  roamerBfsMalMaxX = -1;
+  roamerBfsMalMinY = height;
+  roamerBfsMalMaxY = -1;
   let head = 0;
   let tail = 0;
   const startLocalIdx = (py - minY) * boxW + (px - minX);
@@ -11527,15 +11583,21 @@ function populateRoamerSingleSourceBfs(
         continue;
       }
       const tile = readOwnRoamerTileSafe(tiles, ny * width + nx);
-      if (tile === null) {
-        return 0;
-      }
       ROAMER_BFS_VISITED[nLocalIdx] = stamp;
+      if (tile === null) {
+        ROAMER_BFS_DIST[nLocalIdx] = ROAMER_BFS_BLOCKED;
+        roamerBfsHasMalformed = true;
+        if (nx < roamerBfsMalMinX) roamerBfsMalMinX = nx;
+        if (nx > roamerBfsMalMaxX) roamerBfsMalMaxX = nx;
+        if (ny < roamerBfsMalMinY) roamerBfsMalMinY = ny;
+        if (ny > roamerBfsMalMaxY) roamerBfsMalMaxY = ny;
+        continue;
+      }
       if (!isWalkableRoamerTileKind(tile)) {
         ROAMER_BFS_DIST[nLocalIdx] = tile === 'wall' ? ROAMER_BFS_WALL : ROAMER_BFS_BLOCKED;
         continue;
       }
-      if (tail >= MAX_ROAMER_BFS_BOX_CELLS) {
+      if (tail >= MAX_ROAMER_BFS_GRID_CELLS) {
         return 0;
       }
       ROAMER_BFS_DIST[nLocalIdx] = nextDist;
@@ -11548,18 +11610,118 @@ function populateRoamerSingleSourceBfs(
 }
 
 /**
+ * Tight per-candidate 1-tile padded bounding-box BFS fallback when the candidate's
+ * padded box overlaps a malformed cell encountered during single-source BFS.
+ * Fails closed (`-2`) if any cell visited inside this candidate's padded box is malformed.
+ */
+function resolveRoamerBoxFallbackWalkDist(
+  tiles: readonly unknown[],
+  width: number,
+  px: number,
+  py: number,
+  ex: number,
+  ey: number,
+  directDist: number,
+  maxAllowedWalkDist: number,
+  candMinX: number,
+  candMaxX: number,
+  candMinY: number,
+  candMaxY: number,
+): number {
+  const targetTile = readOwnRoamerTileSafe(tiles, ey * width + ex);
+  if (targetTile === null) {
+    return -2;
+  }
+  if (!isWalkableRoamerTileKind(targetTile) && targetTile !== 'wall') {
+    return -1;
+  }
+  if (directDist === 0) {
+    return 0;
+  }
+  if (directDist === 1) {
+    return 1 <= maxAllowedWalkDist ? 1 : -1;
+  }
+  const candBoxW = candMaxX - candMinX + 1;
+  const candBoxArea = candBoxW * (candMaxY - candMinY + 1);
+  if (candBoxArea <= 0 || candBoxArea > MAX_ROAMER_BFS_GRID_CELLS) {
+    return -2;
+  }
+  roamerFallbackVisitStamp = (roamerFallbackVisitStamp + 1) >>> 0;
+  if (roamerFallbackVisitStamp === 0) {
+    ROAMER_FALLBACK_VISITED.fill(0);
+    roamerFallbackVisitStamp = 1;
+  }
+  const fbStamp = roamerFallbackVisitStamp;
+  let head = 0;
+  let tail = 0;
+  ROAMER_FALLBACK_VISITED[(py - candMinY) * candBoxW + (px - candMinX)] = fbStamp;
+  ROAMER_FALLBACK_QUEUE_X[tail] = px;
+  ROAMER_FALLBACK_QUEUE_Y[tail] = py;
+  ROAMER_FALLBACK_QUEUE_D[tail] = 0;
+  tail += 1;
+
+  while (head < tail) {
+    const cx = ROAMER_FALLBACK_QUEUE_X[head]!;
+    const cy = ROAMER_FALLBACK_QUEUE_Y[head]!;
+    const cd = ROAMER_FALLBACK_QUEUE_D[head]!;
+    head += 1;
+    const nextDist = cd + 1;
+    if (nextDist > maxAllowedWalkDist) {
+      continue;
+    }
+    for (let dir = 0; dir < 4; dir += 1) {
+      const nx = dir === 0 ? cx + 1 : dir === 1 ? cx - 1 : cx;
+      const ny = dir === 2 ? cy + 1 : dir === 3 ? cy - 1 : cy;
+      if (nx < candMinX || nx > candMaxX || ny < candMinY || ny > candMaxY) {
+        continue;
+      }
+      if (nx === ex && ny === ey) {
+        return nextDist;
+      }
+      const rem = Math.abs(ex - nx) + Math.abs(ey - ny);
+      if (nextDist + rem > maxAllowedWalkDist) {
+        continue;
+      }
+      const localIdx = (ny - candMinY) * candBoxW + (nx - candMinX);
+      if (ROAMER_FALLBACK_VISITED[localIdx] === fbStamp) {
+        continue;
+      }
+      ROAMER_FALLBACK_VISITED[localIdx] = fbStamp;
+      const tile = readOwnRoamerTileSafe(tiles, ny * width + nx);
+      if (tile === null) {
+        return -2;
+      }
+      if (!isWalkableRoamerTileKind(tile)) {
+        continue;
+      }
+      if (tail >= MAX_ROAMER_BFS_GRID_CELLS) {
+        return -2;
+      }
+      ROAMER_FALLBACK_QUEUE_X[tail] = nx;
+      ROAMER_FALLBACK_QUEUE_Y[tail] = ny;
+      ROAMER_FALLBACK_QUEUE_D[tail] = nextDist;
+      tail += 1;
+    }
+  }
+  return -1;
+}
+
+/**
  * Looks up the bounded walkable step distance from `(px, py)` to `(ex, ey)` using the
- * active single-source BFS stamp.
+ * active single-source BFS stamp (falling back to tight per-candidate padded box BFS
+ * only when the candidate's padded box intersects a malformed tile).
  *
  * Returns:
  * - `>= 0`: honest walkable step distance within `min(directDist + 2, bfsMaxDepth)`.
  * - `-1`: wall-separated, out-of-bounds, unknown non-walkable tile, or detour too long (skip).
- * - `-2`: malformed/hole/throwing tile read at `(ex, ey)` (fail closed).
+ * - `-2`: malformed/hole/throwing tile read affecting this candidate (skip candidate).
  */
 function resolveRoamerBfsWalkDist(
   tiles: readonly unknown[],
   width: number,
   height: number,
+  px: number,
+  py: number,
   stamp: number,
   minX: number,
   maxX: number,
@@ -11578,6 +11740,32 @@ function resolveRoamerBfsWalkDist(
     return -1;
   }
   const maxAllowedWalkDist = Math.min(directDist + ROAMER_BFS_DETOUR_TOLERANCE, bfsMaxDepth);
+  const candMinX = Math.max(0, Math.min(px, ex) - 1);
+  const candMaxX = Math.min(width - 1, Math.max(px, ex) + 1);
+  const candMinY = Math.max(0, Math.min(py, ey) - 1);
+  const candMaxY = Math.min(height - 1, Math.max(py, ey) + 1);
+  const boxDisjointFromMalformed =
+    !roamerBfsHasMalformed ||
+    candMaxX < roamerBfsMalMinX ||
+    candMinX > roamerBfsMalMaxX ||
+    candMaxY < roamerBfsMalMinY ||
+    candMinY > roamerBfsMalMaxY;
+  if (!boxDisjointFromMalformed) {
+    return resolveRoamerBoxFallbackWalkDist(
+      tiles,
+      width,
+      px,
+      py,
+      ex,
+      ey,
+      directDist,
+      maxAllowedWalkDist,
+      candMinX,
+      candMaxX,
+      candMinY,
+      candMaxY,
+    );
+  }
   const localIdx = (ey - minY) * boxW + (ex - minX);
   if (ROAMER_BFS_VISITED[localIdx] === stamp) {
     const cachedDist = ROAMER_BFS_DIST[localIdx]!;
@@ -12091,26 +12279,38 @@ export function resolveNearbyRoamerScout(
         }
         tileGridWidth =
           typeof rawWidth === 'number' && Number.isInteger(rawWidth) && rawWidth > 0 ? rawWidth : 0;
-        tileGridHeight =
-          typeof rawHeight === 'number' && Number.isInteger(rawHeight) && rawHeight > 0
-            ? rawHeight
-            : 0;
+        const rawTilesLen = rawTiles.length;
         if (
           tileGridWidth <= 0 ||
-          tileGridHeight <= 0 ||
           tileGridWidth > MAX_ROAMER_BFS_GRID_CELLS ||
+          typeof rawTilesLen !== 'number' ||
+          !Number.isInteger(rawTilesLen) ||
+          rawTilesLen <= 0 ||
+          rawTilesLen > MAX_ROAMER_BFS_GRID_CELLS
+        ) {
+          return null;
+        }
+        if (rawHeight === undefined) {
+          if (rawTilesLen % tileGridWidth !== 0) {
+            return null;
+          }
+          tileGridHeight = rawTilesLen / tileGridWidth;
+        } else {
+          tileGridHeight =
+            typeof rawHeight === 'number' && Number.isInteger(rawHeight) && rawHeight > 0
+              ? rawHeight
+              : 0;
+        }
+        if (
+          tileGridHeight <= 0 ||
           tileGridHeight > MAX_ROAMER_BFS_GRID_CELLS
         ) {
           return null;
         }
         const tileGridTotal = tileGridWidth * tileGridHeight;
-        if (!Number.isSafeInteger(tileGridTotal) || tileGridTotal > MAX_ROAMER_BFS_GRID_CELLS) {
-          return null;
-        }
-        const rawTilesLen = rawTiles.length;
         if (
-          typeof rawTilesLen !== 'number' ||
-          !Number.isInteger(rawTilesLen) ||
+          !Number.isSafeInteger(tileGridTotal) ||
+          tileGridTotal > MAX_ROAMER_BFS_GRID_CELLS ||
           rawTilesLen !== tileGridTotal
         ) {
           return null;
@@ -12129,7 +12329,7 @@ export function resolveNearbyRoamerScout(
         bfsBoxW = bfsMaxX - bfsMinX + 1;
         const bfsBoxH = bfsMaxY - bfsMinY + 1;
         const bfsBoxArea = bfsBoxW * bfsBoxH;
-        if (bfsBoxArea <= 0 || bfsBoxArea > MAX_ROAMER_BFS_BOX_CELLS) {
+        if (bfsBoxArea <= 0 || bfsBoxArea > MAX_ROAMER_BFS_GRID_CELLS) {
           return null;
         }
         const startTile = readOwnRoamerTileSafe(rawTiles, py * tileGridWidth + px);
@@ -12193,6 +12393,7 @@ export function resolveNearbyRoamerScout(
             bfsStamp = populateRoamerSingleSourceBfs(
               tilesGrid,
               tileGridWidth,
+              tileGridHeight,
               px,
               py,
               bfsMaxDepth,
@@ -12210,6 +12411,8 @@ export function resolveNearbyRoamerScout(
             tilesGrid,
             tileGridWidth,
             tileGridHeight,
+            px,
+            py,
             bfsStamp,
             bfsMinX,
             bfsMaxX,
@@ -12221,9 +12424,6 @@ export function resolveNearbyRoamerScout(
             directDist,
             bfsMaxDepth,
           );
-          if (walkDist === -2) {
-            return null;
-          }
           if (walkDist < 0) {
             continue;
           }

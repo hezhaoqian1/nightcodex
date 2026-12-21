@@ -1002,6 +1002,346 @@ describe('Wave R150: Boss Coach Priority 6 (回末危急) Enemy on_turn_end Pass
       expect(pierceHealHint!.text).toContain('敌方回末「穿甲寒刃」');
       expect(pierceHealHint!.text).toContain('空井安魂');
       assertCleanCoachCopy(pierceHealHint!.stepTag, pierceHealHint!.text, 'pierceShield recommends heal');
+
+      // [1646d47f P1-1] Repro Cases A1/A2/1a/1b/2/3/4/E1/E2 + Phase-1 corrode -> Phase-3 pierce:
+      // Case A1 & A2: baseShield = 0 + pierceShield passive (14 dmg) -> never suppress via seal_rebound or recommend deadly seal_bulwark
+      const unshieldedReboundVictim = makeUnit(
+        'seal_stele',
+        'ally_pierce_a1',
+        'front',
+        {
+          hp: 14,
+          maxHp: 110,
+          shield: 0,
+          atk: 4,
+          def: 10,
+          spd: 30,
+          skillIds: ['seal_etch', 'seal_bulwark', 'seal_rebound'],
+        },
+        customPack,
+      );
+      const caseA1Fix = buildBossPassiveEotFixture({
+        archetypeId: 'f3_abyss',
+        bossSpeciesId: 'corrode_abyss',
+        bossSkillIds: ['seal_bulwark', piercePassive.id],
+        party: [unshieldedReboundVictim, safeBench],
+        content: customPack,
+      });
+      expect(
+        step(caseA1Fix.state, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      expect(
+        step(caseA1Fix.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      const caseA1Hint = resolveBossBattleTacticalHint(caseA1Fix.state, caseA1Fix.vm, customPack);
+      expect(caseA1Hint, 'Case A1/A2 must NOT suppress or recommend deadly seal_bulwark').not.toBeNull();
+      expect(caseA1Hint!.stepTag).toBe('回末危急');
+      expect(caseA1Hint!.highlightAction).toBeNull();
+      expect(caseA1Hint!.text).not.toContain('镇石覆印');
+
+      // Case 1a/1b: baseShield = 2 exhausted by 1-stack corrode (2 dmg) + pierce (14 dmg), hp = 14
+      const corrodeExhaustVictim = makeUnit(
+        'seal_stele',
+        'ally_pierce_1ab',
+        'front',
+        {
+          hp: 14,
+          maxHp: 110,
+          shield: 2,
+          atk: 4,
+          def: 10,
+          spd: 30,
+          statuses: [{ id: 'corrode', stacks: 1, duration: 2 }],
+          skillIds: ['seal_etch', 'seal_bulwark', 'seal_rebound'],
+        },
+        customPack,
+      );
+      const case1abFix = buildBossPassiveEotFixture({
+        archetypeId: 'f3_abyss',
+        bossSpeciesId: 'corrode_abyss',
+        bossSkillIds: ['seal_bulwark', piercePassive.id],
+        party: [corrodeExhaustVictim, safeBench],
+        content: customPack,
+      });
+      expect(
+        step(case1abFix.state, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      expect(
+        step(case1abFix.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      const case1abHint = resolveBossBattleTacticalHint(case1abFix.state, case1abFix.vm, customPack);
+      expect(case1abHint, 'Case 1a/1b must NOT suppress or recommend seal_bulwark').not.toBeNull();
+      expect(case1abHint!.stepTag).toBe('回末危急');
+      expect(case1abHint!.highlightAction).toBeNull();
+      expect(case1abHint!.text).not.toContain('镇石覆印');
+
+      // Case 2/3: baseShield = 4 exhausted by Boss corrode_seep + Escort pierce (14 dmg)
+      const pierceEscort = makeUnit(
+        'echo_knell',
+        'escort_pierce',
+        'back',
+        {
+          hp: 120,
+          maxHp: 120,
+          atk: 20,
+          def: 8,
+          spd: 6,
+          skillIds: ['seal_bulwark', piercePassive.id],
+        },
+        customPack,
+      );
+      const buildCase23 = (hpVal: number, shieldVal: number, skillIds: readonly string[]) => {
+        const victim = makeUnit(
+          'seal_stele',
+          `ally_pierce_23_${hpVal}_${shieldVal}_${skillIds.length}`,
+          'front',
+          {
+            hp: hpVal,
+            maxHp: 110,
+            shield: shieldVal,
+            atk: 4,
+            def: 10,
+            spd: 30,
+            skillIds: [...skillIds],
+          },
+          customPack,
+        );
+        const base = buildBossPassiveEotFixture({
+          archetypeId: 'f3_abyss',
+          bossSpeciesId: 'corrode_abyss',
+          bossSkillIds: ['seal_bulwark', 'corrode_seep'],
+          party: [victim, safeBench],
+          content: customPack,
+        });
+        const st: RunState = {
+          ...base.state,
+          battle: {
+            ...base.state.battle!,
+            enemies: [base.state.battle!.enemies[0]!, pierceEscort],
+          },
+        };
+        return { state: st, vm: projectRunStateToViewModel(st, { content: customPack }) };
+      };
+      const case23Die = buildCase23(14, 4, ['seal_etch', 'seal_bulwark', 'seal_rebound']);
+      expect(
+        step(case23Die.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      const case23DieHint = resolveBossBattleTacticalHint(case23Die.state, case23Die.vm, customPack);
+      expect(case23DieHint, 'Case 2/3 hp=14 must NOT suppress or recommend seal_bulwark').not.toBeNull();
+      expect(case23DieHint!.highlightAction).toBeNull();
+      expect(case23DieHint!.text).not.toContain('镇石覆印');
+
+      // With seal_rebound at hp=16, shield=3: seal_rebound blocks corrode_seep leaving 16 > 15 pierce -> real step() survives -> [F2] suppresses!
+      const case23ReboundLive = buildCase23(16, 3, ['echo_bell', 'seal_bulwark', 'seal_rebound']);
+      expect(
+        step(case23ReboundLive.state, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBeGreaterThan(0);
+      expect(
+        resolveBossBattleTacticalHint(case23ReboundLive.state, case23ReboundLive.vm, customPack),
+      ).toBeNull();
+
+      // Without seal_rebound at hp=16, shield=3: [J] echo_bell spills corrode_seep + pierce = 16 -> dies (hp=0), [K] seal_bulwark blocks corrode_seep and survives pierce (hp=1) -> recommends [K]!
+      const case23Live = buildCase23(16, 3, ['echo_bell', 'seal_bulwark']);
+      expect(
+        step(case23Live.state, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      expect(
+        step(case23Live.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBeGreaterThan(0);
+      const case23LiveHint = resolveBossBattleTacticalHint(case23Live.state, case23Live.vm, customPack);
+      expect(case23LiveHint, 'Case 2/3 hp=16 shield blocks normal passive and survives pierce').not.toBeNull();
+      expect(case23LiveHint!.highlightAction).toBe('skill1');
+      expect(case23LiveHint!.text).toContain('镇石覆印');
+
+      // Case 4: baseShield = 5, hp = 16, Boss pierce (14) + pending_echo (8) + Escort pierce2 (7)
+      // Baseline kills active during Boss pending_echo BEFORE Escort acts; casting seal_bulwark lets active
+      // survive Boss pending_echo only to die to Escort pierce2!
+      const piercePassive2: SkillDef = {
+        ...piercePassive,
+        id: 'test_enemy_eot_pierce_2',
+        name: '穿甲余刺',
+        effects: [{ kind: 'damage', power: 5, pierceShield: true }],
+      };
+      const packCase4: ContentPack = {
+        ...customPack,
+        skills: [...customPack.skills, piercePassive2],
+      };
+      const escortPierce2 = makeUnit(
+        'echo_knell',
+        'escort_pierce2',
+        'back',
+        {
+          hp: 120,
+          maxHp: 120,
+          atk: 20,
+          def: 8,
+          spd: 6,
+          skillIds: ['seal_bulwark', piercePassive2.id],
+        },
+        packCase4,
+      );
+      const victimCase4 = makeUnit(
+        'seal_stele',
+        'ally_pierce_case4',
+        'front',
+        {
+          hp: 16,
+          maxHp: 110,
+          shield: 5,
+          atk: 4,
+          def: 10,
+          spd: 30,
+          skillIds: ['seal_etch', 'seal_bulwark'],
+        },
+        packCase4,
+      );
+      const baseCase4 = buildBossPassiveEotFixture({
+        archetypeId: 'f3_abyss',
+        bossSpeciesId: 'corrode_abyss',
+        bossSkillIds: ['seal_bulwark', piercePassive.id],
+        bossStatuses: [{ id: 'pending_echo', stacks: 8, duration: 1 }],
+        party: [victimCase4, safeBench],
+        content: packCase4,
+      });
+      const stateCase4: RunState = {
+        ...baseCase4.state,
+        battle: {
+          ...baseCase4.state.battle!,
+          enemies: [baseCase4.state.battle!.enemies[0]!, escortPierce2],
+        },
+      };
+      const vmCase4 = projectRunStateToViewModel(stateCase4, { content: packCase4 });
+      expect(
+        step(stateCase4, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, packCase4)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      const hintCase4 = resolveBossBattleTacticalHint(stateCase4, vmCase4, packCase4);
+      expect(hintCase4, 'Case 4 must NOT recommend deadly seal_bulwark').not.toBeNull();
+      expect(hintCase4!.highlightAction).toBeNull();
+      expect(hintCase4!.text).not.toContain('镇石覆印');
+
+      // Case E1 (finite strip_shield + normal dmg): casting seal_bulwark genuinely survives -> MUST recommend [K]
+      // Case E2 (full strip_shield without power + normal dmg): casting seal_bulwark is stripped to 0 -> MUST NOT recommend [K]
+      const finiteStripPassive: SkillDef = {
+        ...piercePassive,
+        id: 'test_enemy_eot_finite_strip',
+        name: '裂盾重压',
+        effects: [
+          { kind: 'strip_shield', power: 5 },
+          { kind: 'damage', power: 35 },
+        ],
+      };
+      const fullStripPassive: SkillDef = {
+        ...piercePassive,
+        id: 'test_enemy_eot_full_strip',
+        name: '碎壁绝杀',
+        effects: [
+          { kind: 'strip_shield' },
+          { kind: 'damage', power: 35 },
+        ],
+      };
+      const packStrip: ContentPack = {
+        ...customPack,
+        skills: [...customPack.skills, finiteStripPassive, fullStripPassive],
+      };
+      const stripVictim = makeUnit(
+        'seal_stele',
+        'ally_strip_e',
+        'front',
+        {
+          hp: 22,
+          maxHp: 110,
+          shield: 20,
+          atk: 4,
+          def: 10,
+          spd: 30,
+          skillIds: ['echo_bell', 'seal_bulwark'],
+        },
+        packStrip,
+      );
+      const caseE1Fix = buildBossPassiveEotFixture({
+        archetypeId: 'f3_abyss',
+        bossSpeciesId: 'corrode_abyss',
+        bossSkillIds: ['seal_bulwark', finiteStripPassive.id],
+        party: [stripVictim, safeBench],
+        content: packStrip,
+      });
+      expect(caseE1Fix.vm.battle?.allies[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(
+        step(caseE1Fix.state, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, packStrip)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      expect(
+        step(caseE1Fix.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, packStrip)
+          .party.members[0]!.hp,
+      ).toBeGreaterThan(0);
+      const hintE1 = resolveBossBattleTacticalHint(caseE1Fix.state, caseE1Fix.vm, packStrip);
+      expect(hintE1, 'Case E1 finite strip_shield: seal_bulwark genuinely saves').not.toBeNull();
+      expect(hintE1!.highlightAction).toBe('skill1');
+      expect(hintE1!.text).toContain('镇石覆印');
+
+      const caseE2Fix = buildBossPassiveEotFixture({
+        archetypeId: 'f3_abyss',
+        bossSpeciesId: 'corrode_abyss',
+        bossSkillIds: ['seal_bulwark', fullStripPassive.id],
+        party: [{ ...stripVictim, shield: 0 }, safeBench],
+        content: packStrip,
+      });
+      expect(caseE2Fix.vm.battle?.allies[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(
+        step(caseE2Fix.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, packStrip)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      const hintE2 = resolveBossBattleTacticalHint(caseE2Fix.state, caseE2Fix.vm, packStrip);
+      expect(hintE2, 'Case E2 full strip_shield: seal_bulwark is stripped to 0 and lethal').not.toBeNull();
+      expect(hintE2!.highlightAction).toBeNull();
+      expect(hintE2!.text).not.toContain('镇石覆印');
+
+      // Phase-1 corrode lethal baseline (hp = 2, corrode = 1) + Boss pierce (14):
+      // Casting seal_bulwark survives Phase-1 corrode then dies to Boss pierce -> MUST NOT recommend seal_bulwark!
+      const phase1DieVictim = makeUnit(
+        'seal_stele',
+        'ally_p1_corrode_p3_pierce',
+        'front',
+        {
+          hp: 2,
+          maxHp: 110,
+          shield: 0,
+          atk: 4,
+          def: 10,
+          spd: 30,
+          statuses: [{ id: 'corrode', stacks: 1, duration: 2 }],
+          skillIds: ['seal_etch', 'seal_bulwark'],
+        },
+        customPack,
+      );
+      const phase1DieFix = buildBossPassiveEotFixture({
+        archetypeId: 'f3_abyss',
+        bossSpeciesId: 'corrode_abyss',
+        bossSkillIds: ['seal_bulwark', piercePassive.id],
+        party: [phase1DieVictim, safeBench],
+        content: customPack,
+      });
+      expect(
+        step(phase1DieFix.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, customPack)
+          .party.members[0]!.hp,
+      ).toBe(0);
+      const phase1DieHint = resolveBossBattleTacticalHint(
+        phase1DieFix.state,
+        phase1DieFix.vm,
+        customPack,
+      );
+      expect(phase1DieHint).not.toBeNull();
+      expect(phase1DieHint!.highlightAction).toBeNull();
+      expect(phase1DieHint!.text).not.toContain('镇石覆印');
     });
   });
 
