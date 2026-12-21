@@ -130,6 +130,7 @@ import {
   hasActiveDownsideRelicInShadow,
   inspectDeepLiveBattlePopovers,
   inspectLiveBattlePopovers,
+  isR48PactSetupHint,
   playRunOnPage,
   resetSceneMirrorsOnReload,
   resolveBattleAutoScreenshotName,
@@ -4452,7 +4453,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     };
     const cleanReloadSeg = {
       ...degradedReloadSeg,
-      medianMs: 16.7,
+      medianMs: 16.67,
       effectiveHz: 60,
       maxFrameMs: 16.8,
       p95Ms: 16.8,
@@ -24804,7 +24805,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r65PlaytestMd).toContain('1a6d4a62');
     expect(r65PlaytestMd).toContain('8b16ef4c');
     expect(r65PlaytestMd).toContain('160');
-    expect(r65PlaytestMd).toContain('src/ui/hud.ts:8911-8938');
+    expect(r65PlaytestMd).toContain('resetBattleLogCache()');
+    expect(r65PlaytestMd).toMatch(/src\/ui\/hud\.ts:\d+-\d+`\s*`resetBattleLogCache\(\)`/);
     const r65TestFileCount = Number.parseInt(
       /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r65PlaytestMd)?.[1] ?? '0',
       10,
@@ -26201,33 +26203,45 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       Object.defineProperty(globalThis, 'document', { value: docObj, configurable: true, writable: true });
       Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
 
-      const scene = new ExploreScene({
-        uiContainer: host as unknown as HTMLElement,
-      }) as unknown as {
+      const restoreGlobals = () => {
+        if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+        else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true, writable: true });
+        if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+        else Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true, writable: true });
+        if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+        else Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true, writable: true });
+      };
+
+      type BootedScene = {
         runState: RunState | null;
         declinedEliteTrialKeys: Set<string>;
         create(): void;
         dispose(): void;
         dispatch(input: Input): void;
       };
-      scene.create();
+      let scene: BootedScene | null = null;
+      const cleanup = () => {
+        try {
+          scene?.dispose();
+        } catch {
+          // best-effort teardown
+        }
+        restoreGlobals();
+      };
+      try {
+        scene = new ExploreScene({
+          uiContainer: host as unknown as HTMLElement,
+        }) as unknown as BootedScene;
+        scene.create();
+      } catch (err) {
+        cleanup();
+        throw err;
+      }
       return {
         scene,
         storage: storage as StorageLike,
         storageMap,
-        cleanup: () => {
-          try {
-            scene.dispose();
-          } catch {
-            // best-effort teardown
-          }
-          if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
-          else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true, writable: true });
-          if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
-          else Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true, writable: true });
-          if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
-          else Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true, writable: true });
-        },
+        cleanup,
       };
     };
 
@@ -27765,25 +27779,36 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         Object.defineProperty(globalThis, 'window', { value: winObj, configurable: true, writable: true });
         Object.defineProperty(globalThis, 'document', { value: docObj, configurable: true, writable: true });
         Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
-        const scene = new ExploreScene({ uiContainer: host as unknown as HTMLElement }) as unknown as {
+        const restoreGlobals = () => {
+          if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+          else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true, writable: true });
+          if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+          else Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true, writable: true });
+          if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+          else Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true, writable: true });
+        };
+        type BootedSceneR69 = {
           runState: RunState | null;
           declinedEliteTrialKeys: Set<string>;
           create(): void;
           dispose(): void;
           dispatch(input: Input): void;
         };
-        scene.create();
+        let scene: BootedSceneR69 | null = null;
+        const cleanup = () => {
+          try { scene?.dispose(); } catch { /* best effort */ }
+          restoreGlobals();
+        };
+        try {
+          scene = new ExploreScene({ uiContainer: host as unknown as HTMLElement }) as unknown as BootedSceneR69;
+          scene.create();
+        } catch (err) {
+          cleanup();
+          throw err;
+        }
         return {
           scene,
-          cleanup: () => {
-            try { scene.dispose(); } catch { /* best effort */ }
-            if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
-            else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true, writable: true });
-            if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
-            else Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true, writable: true });
-            if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
-            else Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true, writable: true });
-          },
+          cleanup,
         };
       };
 
@@ -28790,7 +28815,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         ),
       ).toEqual([]);
 
-      // Case 1C: Forged cross-bucket & directional-monotonic droppedFramesVsMedian MUST STILL FAIL!
+      // Case 1C: Forged cross-bucket droppedFramesVsMedian & exact quantile-envelope violations MUST FAIL!
       expect(
         validateRunPerfBudget(
           {
@@ -28809,8 +28834,23 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(
         validateRunPerfBudget(
           {
-            runLabel: 'r79-forged-monotonic-up',
-            framePacing: { ...aggA.framePacing, medianMs: 16.78, droppedFramesVsMedian: 2, over20ms: 2 },
+            runLabel: 'r79-forged-cross-bucket-low',
+            framePacing: { ...aggA.framePacing, over20ms: 2, over33ms: 2, maxFrameMs: 35.0, droppedFramesVsMedian: 2 },
+            longTasks: aggA.longTasks,
+            reloadSegments: {
+              preReload: { ...toReloadSegmentMetrics(preA), maxFrameMs: 35.0, droppedFramesVsMedian: 0 },
+              postReload: { ...toReloadSegmentMetrics(postA), droppedFramesVsMedian: 0 },
+            },
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        ).some((e) => /inconsistent reloadSegments rollup/.test(e)),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          {
+            runLabel: 'r80-forged-quantile-envelope',
+            framePacing: { ...aggA.framePacing, medianMs: 16.78, p95Ms: 16.78, p99Ms: 16.78, droppedFramesVsMedian: 0 },
             longTasks: aggA.longTasks,
             reloadSegments: {
               preReload: toReloadSegmentMetrics(preA),
@@ -29012,5 +29052,287 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r71PlaytestMd, diskShotsR71, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #61 (R72): Red-Team Retro-Audit R80 all 8 closures ([R80-1..8]) — partial scroll-snap scrollTop>2 guard on .nc-target-popover, isR48PactSetupHint 提契： prefix vs 4d564ffd standalone 契修 note, motion=both missing-normal/empty/[null]/sparse fail-closed, exact ±1e-6 quantile envelope, non-empty/peak slowFramesOver50ms & gameplayEvents, Rule 6 JSON/spaced/pause/无 guards, try/catch scene boot & PLAYTEST.md Batch 13N-13O full-truth sync', async () => {
+    // 1. [R80-1][Class 1 · P1]: Partial scroll-snap-type auto-scroll (`scrollTop=40` on `320x164` popover with cue still visible & reached=false) MUST fail, while clean `scrollTop=0` passes!
+    {
+      const runTargetScrollMock = async (initialScrollTop: number) => {
+        let open = false;
+        let scrollTop = initialScrollTop;
+        const mockPage = {
+          pressKey: async (key: string) => {
+            if (key === 'KeyT') {
+              open = !open;
+              if (open) scrollTop = initialScrollTop;
+            } else if (key === 'Escape') {
+              open = false;
+            } else if (key === 'ArrowDown') {
+              scrollTop = Math.min(156, scrollTop + 28);
+            } else if (key === 'PageDown') {
+              scrollTop = 156;
+            } else if (key === 'PageUp') {
+              scrollTop = initialScrollTop;
+            }
+          },
+          waitAnimationFrame: async () => {},
+          evaluate: async <T,>(expr: string): Promise<T> => {
+            if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+            if (expr.includes('nc-target-popover--overflow')) {
+              return {
+                scrollHeight: 320,
+                clientHeight: 164,
+                scrollTop,
+                hasOverflowClass: scrollTop < 150,
+                cueMounted: true,
+                cueVisible: true,
+                hasReachedClass: scrollTop >= 150,
+              } as unknown as T;
+            }
+            if (expr.includes('getBoundingClientRect') && expr.includes('nc-target-popover')) {
+              return open as unknown as T;
+            }
+            if (expr.includes('nc-target-pop-tabs')) return 2 as unknown as T;
+            if (expr.includes('blur')) return undefined as unknown as T;
+            return open as unknown as T;
+          },
+        } as unknown as Parameters<typeof inspectDeepLiveBattlePopovers>[0];
+        return inspectDeepLiveBattlePopovers(
+          mockPage,
+          new Set(['target-overflow-keyboard-scroll']),
+          { battleTurn: 1, livingEnemies: 2, isBoss: true },
+        );
+      };
+
+      const snappedRes = await runTargetScrollMock(40);
+      expect(snappedRes.failedCheckpoints).toContain('target-overflow-keyboard-scroll');
+      expect(snappedRes.errors.some((e) => e.includes('scrollTop=40'))).toBe(true);
+      const cleanRes = await runTargetScrollMock(0);
+      expect(cleanRes.errors).toEqual([]);
+      expect(cleanRes.completedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    }
+
+    // 2. [R80-2][Class 1 · P2]: Batch 13N `@mon-combat 4d564ffd` standalone negative-net Elite Trial note MUST NOT be counted as R48 `提契：` skill hint!
+    expect(
+      isR48PactSetupHint({
+        pactHintVisible: true,
+        pactHintText: '◇ 契修 -10%（含试炼 +15%）',
+      }),
+    ).toBe(false);
+    expect(
+      isR48PactSetupHint({
+        pactHintVisible: true,
+        pactHintText: '◇ 提契：[J]苔露蚀 (+18%)（含试炼 +15%）',
+      }),
+    ).toBe(true);
+    expect(
+      isR48PactSetupHint({
+        pactHintVisible: true,
+        pactHintText: '◇ 提契：切[2]碑印兽→[K]镇碑印 (+22%)',
+      }),
+    ).toBe(true);
+
+    // 3. [R80-3][Class 3 · P1]: `motion=both` missing `normal`, empty inputs, and `[null]`/sparse `battleEntries` in campaign cross-motion MUST ALL fail closed!
+    {
+      const mkBe = (dur: number, exp: number) => ({
+        battleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_ink',
+        expectedTotalMs: exp,
+        expectedInputUnlockMs: exp,
+        hudVisibleMs: 30,
+        entranceDurationMs: dur,
+        frameCount: 30,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        p95FrameMs: 16.8,
+        maxFrameMs: 33.4,
+        framesOver20ms: 1,
+        framesOver33ms: 1,
+        framesOver50ms: 0,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 16.7,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+      });
+      const osRun = { seed: 42, runLabel: 'os-s42', motion: 'os-reduced' as const, battleEntries: [mkBe(850, 850)] };
+      const uiReg = { seed: 42, runLabel: 'ui-s42', motion: 'ui-reduced' as const, battleEntries: [mkBe(950, 420)] };
+
+      expect(
+        validateBattleEntries([osRun, uiReg], 'both', { requireCanonical60Hz: true }).some((e) =>
+          /missing baseline 'normal'/.test(e),
+        ),
+      ).toBe(true);
+      expect(
+        validateCampaignCrossMotionBattleEntries(
+          [
+            { run1: osRun, run2: null },
+            { run1: uiReg, run2: null },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        ).some((e) => /missing baseline 'normal'/.test(e)),
+      ).toBe(true);
+      expect(
+        validateBattleEntries([], 'both', { requireCanonical60Hz: true }).some((e) =>
+          /no runs provided/.test(e),
+        ),
+      ).toBe(true);
+      expect(
+        validateCampaignCrossMotionBattleEntries(
+          [{ run1: null, run2: null }],
+          'both',
+          { requireCanonical60Hz: true },
+        ).some((e) => /no runs provided/.test(e)),
+      ).toBe(true);
+      const sparseBe = new Array(1) as unknown as typeof osRun.battleEntries;
+      expect(
+        validateCampaignCrossMotionBattleEntries(
+          [
+            { run1: { seed: 42, runLabel: 'n', motion: 'normal', battleEntries: [null] as unknown as typeof osRun.battleEntries }, run2: null },
+            { run1: { seed: 42, runLabel: 'u', motion: 'ui-reduced', battleEntries: sparseBe }, run2: null },
+          ],
+          'both',
+          { requireCanonical60Hz: true },
+        ).some((e) => /invalid battleEntries\[0\]|sparse battleEntries hole/.test(e)),
+      ).toBe(true);
+    }
+
+    // 4. [R80-5][Class 3 · P1]: Empty or peak-omitting `slowFramesOver50ms` & empty `gameplayEvents: []` with positive counts MUST fail closed in BOTH `aggregateProbeTelemetry` and `validateRunPerfBudget`!
+    {
+      const cleanLt: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      };
+      const raw24 = [...Array.from({ length: 98 }, () => 41.7), 50.1, 83.4];
+      const baseFp24: FramePacingSummary = {
+        totalFrames: 100,
+        medianMs: 41.7,
+        effectiveHz: 24,
+        p95Ms: 41.7,
+        p99Ms: 50.1,
+        maxFrameMs: 83.4,
+        over20ms: 100,
+        over33ms: 100,
+        over50ms: 2,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 41.7,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      };
+      const hidePeakFp: FramePacingSummary = {
+        ...baseFp24,
+        slowFramesOver50ms: [
+          { startTimeMs: 100, deltaMs: 50.1, floor: 1, step: 1, screen: 'explore', lastKey: null, msSinceLastKey: null, whisper: null },
+        ],
+      };
+      const emptySfFp: FramePacingSummary = { ...baseFp24, slowFramesOver50ms: [] };
+      const emptyLtEv: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 2,
+        gameplayMaxMs: 60,
+        gameplayTotalMs: 120,
+        totalCount: 2,
+        maxDurationMs: 60,
+        gameplayEvents: [],
+      };
+
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([
+            { errors: [], warnings: [], framePacing: hidePeakFp, longTasks: cleanLt, battleEntries: [], rawFrames: { gameplayFrameDeltas: raw24, bootFrameDeltas: [] }, resumeTimeoutCount: 0 },
+          ]).framePacing.maxFrameMs,
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r80-24hz-hide-peak', framePacing: hidePeakFp, longTasks: cleanLt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+      ).toBe(true);
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([
+            { errors: [], warnings: [], framePacing: emptySfFp, longTasks: cleanLt, battleEntries: [], rawFrames: { gameplayFrameDeltas: raw24, bootFrameDeltas: [] }, resumeTimeoutCount: 0 },
+          ]).framePacing.maxFrameMs,
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r80-24hz-empty-sf', framePacing: emptySfFp, longTasks: cleanLt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+      ).toBe(true);
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([
+            { errors: [], warnings: [], framePacing: { ...baseFp24, over50ms: 0, maxFrameMs: 41.7, p99Ms: 41.7, droppedFramesVsMedian: 0, maxExcessOverMedianMs: 0 }, longTasks: emptyLtEv, battleEntries: [], rawFrames: { gameplayFrameDeltas: Array.from({ length: 100 }, () => 41.7), bootFrameDeltas: [] }, resumeTimeoutCount: 0 },
+          ]).longTasks.totalCount,
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r80-empty-lt-events', framePacing: { ...baseFp24, over50ms: 0, maxFrameMs: 41.7, p99Ms: 41.7, droppedFramesVsMedian: 0, maxExcessOverMedianMs: 0 }, longTasks: emptyLtEv },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+    }
+
+    // 5. [R80-6][Class 3 · P2]: Rule 6 JSON `"screenshotsEnabled": true`, spaced `shots = ON` / `VIS_EXIT = 0`, `open=`/`shotPause=`/`layoutPause=` & `无 LongTask`/`无慢帧` MUST fail!
+    const r80Rule6Bypasses = [
+      '- `{"screenshotsEnabled": true, "maxFrameMs": 50.1, "over50ms": 1}`\n',
+      '- `screenshotsEnabled: true`, `maxFrameMs: 50.1ms`, `0 LT`\n',
+      '- `shots = ON`: `max=50.1ms`, `0 LT`\n',
+      '- `r135-vis`: `basecamp-codex: open=26.0ms`, `shotPause=1850ms`, `layoutPause=1614ms`\n',
+      '- `r135-vis`: `VIS_EXIT = 0`\n',
+      '- `shots=ON` (`r136-vis`): 无 LongTask、无慢帧\n',
+    ];
+    for (const line of r80Rule6Bypasses) {
+      expect(
+        auditPlaytestDocSyntax(line, []).some((e) =>
+          /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+        ),
+        `R80 Rule 6 bypass MUST fail: ${line.trim()}`,
+      ).toBe(true);
+    }
+    const r80RedosStart = performance.now();
+    expect(auditPlaytestDocSyntax(`- "screenshotsEnabled"${' '.repeat(16000)}true ${' '.repeat(16000)}x\n`, [])).toEqual([]);
+    expect(performance.now() - r80RedosStart).toBeLessThan(250);
+
+    // 6. [R80-8][Class 4 · P2] + Batch 13N–13P full-truth PLAYTEST.md sync
+    const r72PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r72PlaytestMd).toContain('fcbb5c22');
+    expect(r72PlaytestMd).toContain('ff87e26f');
+    expect(r72PlaytestMd).toContain('96ad26a6');
+    expect(r72PlaytestMd).toContain('desync_aborted');
+    expect(r72PlaytestMd).not.toContain('src/ui/hud.ts:8911-8938');
+    expect(r72PlaytestMd).toContain('src/ui/hud.ts:8933-8966');
+    expect(r72PlaytestMd).toContain('r137-clean');
+    expect(r72PlaytestMd).toContain('r138-clean');
+    expect(r72PlaytestMd).toContain('r138-vis');
+    expect(r72PlaytestMd).toContain('r138-m2');
+    expect(r72PlaytestMd).toContain('Visual QA Inspector R138');
+    expect(r72PlaytestMd).toContain('#61');
+    const r72TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r72PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r72TestFileCount).toBeGreaterThanOrEqual(923);
+    const diskShotsR72 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r72PlaytestMd, diskShotsR72, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
