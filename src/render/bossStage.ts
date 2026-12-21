@@ -77,7 +77,40 @@ const PHASE_HALF_H = 39;
 const PHASE_PEAK_HALF_H = Math.ceil(PHASE_HALF_H * 1.1);
 const DEFEAT_HALF_H = 51;
 const clamp = (v: number, min: number, max: number): number => (v < min ? min : v > max ? max : v);
-const trimStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const MAX_BOSS_TRIM_SCAN = 1024;
+const MAX_BOSS_TRIM_LEN = 256;
+const MAX_PHASE_DETAIL_SEGS = 16;
+
+function isBossWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+// R69-B9P ([R170-2]): Pre-bounded O(1) trim avoiding unbounded full-string scan/copy on 1MB adversarial inputs.
+const trimStr = (v: unknown, maxLen = MAX_BOSS_TRIM_LEN): string => {
+  if (typeof v !== 'string' || v.length === 0) return '';
+  const limit = maxLen > 0 ? Math.min(maxLen, MAX_BOSS_TRIM_LEN) : MAX_BOSS_TRIM_LEN;
+  const scanLimit = Math.min(v.length, MAX_BOSS_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isBossWsCode(v.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(v.length, start + limit);
+  while (end > start && isBossWsCode(v.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? v.slice(start, end) : '';
+};
 const nonNegInt = (v: number, fb: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : fb);
 // R69-B9L (Core [R163-5] + [R166-R2-2]): Single-read finite Point2D snapshot preventing null/Proxy/TOCTOU double-read crashes
 const readFinitePt = (p: Point2D | null | undefined, fallback: Point2D): Point2D => {
@@ -1255,7 +1288,7 @@ export function drawBossHudBar(
             if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
             const stacks = Math.floor(rawStacks);
             if (stacks <= 0) continue;
-            const id = trimStr(safeBossProp<string | undefined>(stObj, 'id', ''));
+            const id = trimStr(safeBossProp<string | undefined>(stObj, 'id', ''), 64);
             const label = resolveStatusPillLabelFromRaw(
               safeBossProp<string | undefined>(stObj, 'label', undefined),
               id,
@@ -1756,17 +1789,24 @@ function mergePhaseDetailTag(prevDetail: string, nextDetail: string): string {
   let shieldSum = 0;
   let spdSum = 0;
   const extras: string[] = [];
+  const seenExtras = new Set<string>();
+  // R69-B9P ([R170-2]): Cap input scan <= MAX_BOSS_TRIM_LEN, split <= 16 segments, and O(1) Set dedup (eliminating O(N^2) includes DoS).
   const ingest = (raw: string): void => {
-    if (raw.length === 0) return;
-    const segs = raw.split('·');
-    for (let i = 0; i < segs.length; i += 1) {
-      const seg = segs[i]!.trim();
+    const bounded = trimStr(raw, MAX_BOSS_TRIM_LEN);
+    if (bounded.length === 0) return;
+    const segs = bounded.split('·', MAX_PHASE_DETAIL_SEGS + 1);
+    const segLimit = Math.min(segs.length, MAX_PHASE_DETAIL_SEGS);
+    for (let i = 0; i < segLimit; i += 1) {
+      const seg = trimStr(segs[i], 64);
       if (seg.length === 0) continue;
-      const shM = seg.match(/^护盾\s*\+(\d+)$/);
+      const shM = seg.match(/^护盾\s*\+(\d{1,6})$/);
       if (shM !== null) { shieldSum += Number(shM[1]); continue; }
-      const spM = seg.match(/^速度\s*\+(\d+)$/);
+      const spM = seg.match(/^速度\s*\+(\d{1,6})$/);
       if (spM !== null) { spdSum += Number(spM[1]); continue; }
-      if (!extras.includes(seg)) extras.push(seg);
+      if (!seenExtras.has(seg) && extras.length < MAX_PHASE_DETAIL_SEGS) {
+        seenExtras.add(seg);
+        extras.push(seg);
+      }
     }
   };
   ingest(prevDetail);

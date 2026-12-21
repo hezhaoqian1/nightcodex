@@ -1698,13 +1698,16 @@ export function mountEliteTrialModal(
         '保全队列气血 · 暂避双精锐锋芒',
       ),
     );
-    upsideBox.appendChild(
+    const leaveDetailEl = createEl('p', 'nc-elite-trial-reward-detail');
+    leaveDetailEl.appendChild(
       createEl(
-        'p',
-        'nc-elite-trial-reward-detail',
-        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。本座试炼坛印记长留小地图，且不惊动附近游荡异兽、不增本层敌意。',
+        'span',
+        undefined,
+        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。本座试炼坛印记长留小地图，且不惊动附近游荡异兽、',
       ),
     );
+    leaveDetailEl.appendChild(createEl('span', 'nc-nowrap', '不增本层敌意。'));
+    upsideBox.appendChild(leaveDetailEl);
     btn.appendChild(upsideBox);
 
     const downsideBox = createEl('div', 'nc-elite-trial-downside nc-elite-trial-downside--leave');
