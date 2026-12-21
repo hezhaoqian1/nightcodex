@@ -11244,6 +11244,8 @@ interface SwitchIncomingSimResult {
   readonly benchEotCorrodeDamage: number;
   readonly benchEotEchoDamage: number;
   readonly benchEotPassiveDamage: number;
+  readonly benchEotPassiveNames?: readonly string[];
+  readonly benchEotHadUnnamedPassive?: boolean;
   readonly benchFoundInParty: boolean;
   readonly benchPreTurnEndHp: number;
   readonly benchPreTurnEndShield: number;
@@ -11696,6 +11698,23 @@ function simulateUnitSwitchIncoming(
   let benchEotCorrodeDamage = 0;
   let benchEotEchoDamage = 0;
   let benchEotPassiveDamage = 0;
+  let benchEotPassiveNames: string[] | undefined;
+  let benchEotHadUnnamedPassive = false;
+  let currentEotPassiveDef: Record<string, unknown> | undefined;
+  let currentEotPassiveId = '';
+  let currentEotPassiveRecorded = false;
+  const recordBenchEotPassiveName = (pDef: Record<string, unknown>, skillId: string): void => {
+    if (currentEotPassiveRecorded) return;
+    currentEotPassiveRecorded = true;
+    const safeName = sanitizePassiveTooltipLabel(readPropSafe(pDef, 'name')) ?? sanitizePassiveTooltipLabel(skillId);
+    if (safeName === null) {
+      benchEotHadUnnamedPassive = true;
+    } else if (benchEotPassiveNames === undefined) {
+      benchEotPassiveNames = [safeName];
+    } else if (!benchEotPassiveNames.includes(safeName)) {
+      benchEotPassiveNames.push(safeName);
+    }
+  };
   let bossChargeInterruptedBySwitch = false;
   let bossInterruptPreTurnEndSnapshot: SwitchIncomingSimResult['bossInterruptPreTurnEndSnapshot'];
   let forcedPostEnterSnapshot: ForcedPostEnterSnapshot | undefined;
@@ -12572,6 +12591,9 @@ function simulateUnitSwitchIncoming(
           piercingDamage += amount;
           if (recordAsEotPassive) {
             benchEotPassiveDamage += amount;
+            if (currentEotPassiveDef !== undefined) {
+              recordBenchEotPassiveName(currentEotPassiveDef, currentEotPassiveId);
+            }
           }
         }
       } else {
@@ -12586,6 +12608,9 @@ function simulateUnitSwitchIncoming(
           benchShieldAbsorbed += blocked;
           if (recordAsEotPassive) {
             benchEotPassiveDamage += amount;
+            if (currentEotPassiveDef !== undefined) {
+              recordBenchEotPassiveName(currentEotPassiveDef, currentEotPassiveId);
+            }
           }
         }
       }
@@ -12610,7 +12635,7 @@ function simulateUnitSwitchIncoming(
           } else if (depth < 2) {
             if (shieldBroken && sourceEnemy.hp > 0 && !targetFainted) {
               deferredCascade.immediateBroken.add(targetIdx);
-              triggerEnemySimPassives(sourceEnemy, 'on_break', targetIdx, depth + 1);
+              triggerEnemySimPassives(sourceEnemy, 'on_break', targetIdx, depth + 1, recordAsEotPassive);
             }
             if (
               survivedWithHpDmg &&
@@ -12632,7 +12657,7 @@ function simulateUnitSwitchIncoming(
                   ? simFrontIdx
                   : targetIdx;
               if (effectiveBrokenIdx >= 0) {
-                triggerEnemySimPassives(sourceEnemy, 'on_break', effectiveBrokenIdx, depth + 1);
+                triggerEnemySimPassives(sourceEnemy, 'on_break', effectiveBrokenIdx, depth + 1, recordAsEotPassive);
               }
             }
             if (
@@ -12780,7 +12805,7 @@ function simulateUnitSwitchIncoming(
                   deferredCascade.broken.push(tIdx);
                 } else {
                   deferredCascade?.immediateBroken.add(tIdx);
-                  triggerEnemySimPassives(simEnemy, 'on_break', tIdx, depth + 1);
+                  triggerEnemySimPassives(simEnemy, 'on_break', tIdx, depth + 1, recordAsEotPassive);
                   if (
                     allowImmediatePromote &&
                     simFrontIdx >= 0 &&
@@ -12869,6 +12894,9 @@ function simulateUnitSwitchIncoming(
                     }
                     if (recordAsEotPassive) {
                       benchEotPassiveDamage += hitDmg;
+                      if (currentEotPassiveDef !== undefined) {
+                        recordBenchEotPassiveName(currentEotPassiveDef, currentEotPassiveId);
+                      }
                     }
                   }
                   continue;
@@ -13249,6 +13277,7 @@ function simulateUnitSwitchIncoming(
       trigger: 'on_break' | 'on_turn_end' | 'on_hit',
       primaryPartyIdx: number | undefined,
       depth: number,
+      fromTurnEnd = false,
     ): void => {
       if (depth > 2 || simEnemy.hp <= 0 || !simEnemy.isLiveOwnedIntent) {
         return;
@@ -13347,12 +13376,22 @@ function simulateUnitSwitchIncoming(
         const consumedByDetonate = deferToDetonate
           ? ([] as { from: 'self' | 'target'; statusId: string; targetIndex?: number; consumed: number }[])
           : undefined;
+        const isEotPassive = trigger === 'on_turn_end' || fromTurnEnd;
+        const prevEotPassiveDef = currentEotPassiveDef;
+        const prevEotPassiveId = currentEotPassiveId;
+        const prevEotPassiveRecorded = currentEotPassiveRecorded;
+        currentEotPassiveDef = isEotPassive ? (pDef as unknown as Record<string, unknown>) : undefined;
+        currentEotPassiveId = isEotPassive ? passiveId : '';
+        currentEotPassiveRecorded = false;
         executeEnemyStructuredSkillOnSim(simEnemy, pDef, pTargets, depth, {
-          recordAsEotPassive: trigger === 'on_turn_end',
+          recordAsEotPassive: isEotPassive,
           allowImmediatePromote: false,
           skipHpPctRecoil: true,
           ...(consumedByDetonate !== undefined ? { consumedByDetonate } : {}),
         });
+        currentEotPassiveDef = prevEotPassiveDef;
+        currentEotPassiveId = prevEotPassiveId;
+        currentEotPassiveRecorded = prevEotPassiveRecorded;
         if (deferToDetonate && costStatusId.length > 0 && costSnap !== undefined && costSnap.from !== undefined) {
           const req = Math.min(99, costSnap.amount);
           const detonated = countSimDetonatedForCost(
@@ -16847,6 +16886,8 @@ function simulateUnitSwitchIncoming(
       benchEotCorrodeDamage = 0;
       benchEotEchoDamage = 0;
       benchEotPassiveDamage = 0;
+      benchEotPassiveNames = undefined;
+      benchEotHadUnnamedPassive = false;
     } else {
       benchOnTurnEndSimulated = true;
       let benchSwitchedIn = false;
@@ -17388,7 +17429,7 @@ function simulateUnitSwitchIncoming(
                 const effectiveBrokenIdx =
                   targetIdx === prevFront && simFrontIdx !== prevFront ? simFrontIdx : targetIdx;
                 if (effectiveBrokenIdx >= 0 && (simMemberHp[effectiveBrokenIdx] ?? 0) > 0) {
-                  triggerEnemySimPassives(simEnemy, 'on_break', effectiveBrokenIdx, 1);
+                  triggerEnemySimPassives(simEnemy, 'on_break', effectiveBrokenIdx, 1, true);
                   promoteFrontIfFainted();
                 }
               }
@@ -17456,6 +17497,8 @@ function simulateUnitSwitchIncoming(
     benchEotCorrodeDamage,
     benchEotEchoDamage,
     benchEotPassiveDamage,
+    ...(benchEotPassiveNames !== undefined ? { benchEotPassiveNames } : {}),
+    ...(benchEotHadUnnamedPassive ? { benchEotHadUnnamedPassive: true } : {}),
     benchFoundInParty,
     benchPreTurnEndHp,
     benchPreTurnEndShield,
@@ -21516,6 +21559,8 @@ function computeUnitSwitchForecast(
     benchEotCorrodeDamage,
     benchEotEchoDamage,
     benchEotPassiveDamage,
+    benchEotPassiveNames,
+    benchEotHadUnnamedPassive,
     bossChargeInterruptedBySwitch,
     forcedPostEnterSnapshot,
   } = simResult;
@@ -21744,10 +21789,19 @@ function computeUnitSwitchForecast(
       eotDetailParts.push(`侵蚀 ${benchEotCorrodeDamage}`);
     }
     if (benchEotPassiveDamage > 0) {
-      eotDetailParts.push(`被动 ${benchEotPassiveDamage}`);
+      const names = benchEotPassiveNames ?? EMPTY_STRING_ARRAY_VIEW;
+      const passiveLabel =
+        names.length === 1 && !benchEotHadUnnamedPassive
+          ? `敌方「${names[0]!}」${benchEotPassiveDamage}`
+          : names.length === 2 && !benchEotHadUnnamedPassive
+            ? `敌方「${names[0]!}」「${names[1]!}」${benchEotPassiveDamage}`
+            : names.length >= 1
+              ? `敌方「${names[0]!}」等 ${benchEotPassiveDamage}`
+              : `敌方被动 ${benchEotPassiveDamage}`;
+      eotDetailParts.push(passiveLabel);
     }
     if (benchEotEchoDamage > 0) {
-      eotDetailParts.push(`余响 ${benchEotEchoDamage}`);
+      eotDetailParts.push(`敌方余响 ${benchEotEchoDamage}`);
     }
     const eotClause = eotDetailParts.length > 0 ? `含回合末${eotDetailParts.join(' + ')}` : '';
     const hasEffectiveBenchShield = benchShield > 0 || shieldAbsorbed > 0;
@@ -22335,6 +22389,7 @@ function projectFloorTheme(
       let litCount = 0;
       let spentCount = 0;
       let maxLitTurns = 0;
+      let maxLitLightRadius = 0;
       if (braziersScanLen > 0) {
         const braziersArr = rawBraziers as readonly unknown[];
         for (let i = 0; i < braziersScanLen; i += 1) {
@@ -22346,6 +22401,10 @@ function projectFloorTheme(
             if (turns > 0) {
               litCount += 1;
               if (turns > maxLitTurns) maxLitTurns = turns;
+              const rawR = readPropSafe(node, 'lightRadius');
+              const baseR = typeof rawR === 'number' && Number.isFinite(rawR) && Math.floor(rawR) > 0 ? Math.floor(rawR) : 6;
+              const effR = Math.min(baseR >= 6 ? Math.max(baseR, effectiveVision + 1) : baseR, 32);
+              if (effR > maxLitLightRadius) maxLitLightRadius = effR;
             } else {
               spentCount += 1;
             }
@@ -22367,15 +22426,18 @@ function projectFloorTheme(
           tone: 'mist',
         };
       }
+      const litRadius = maxLitLightRadius > 0 ? maxLitLightRadius : Math.min(Math.max(6, effectiveVision + 1), 32);
       const chipLabel =
         litCount > 0
-          ? `碑雾·视野${effectiveVision}·灯燃${maxLitTurns}步`
+          ? effectiveVision <= 5
+            ? `碑雾·灯照${litRadius}·余${maxLitTurns}步`
+            : `碑雾·视野${effectiveVision}·灯照${litRadius}·余${maxLitTurns}步`
           : unlitCount > 0
             ? `碑雾·视野${effectiveVision}·灯${unlitCount}`
             : `碑雾·视野${effectiveVision}·灯尽`;
       const detail =
         litCount > 0
-          ? `${baseDetail} · 残碑引雾灯 ${litCount} 盏燃明（余 ${maxLitTurns} 步，照亮 6 格），待燃 ${unlitCount} 盏`
+          ? `${baseDetail} · 残碑引雾灯 ${litCount} 盏燃明（余 ${maxLitTurns} 步，照亮 ${litRadius} 格），待燃 ${unlitCount} 盏`
           : unlitCount > 0
             ? `${baseDetail} · 残碑引雾灯 ${unlitCount} 盏待燃（踏入点燃照亮 6 格·持续 6 步，惊动近邻巡兽）`
             : `${baseDetail} · 本层残碑引雾灯已悉数燃尽`;
@@ -32591,8 +32653,12 @@ function collectRelicAndAffixPactBonusDetailsView(
   state: RunState,
   index: ContentIndex,
   battle?: BattleState | null,
+  rawBonusBp?: number,
 ): readonly string[] {
   const details: string[] = [];
+  let relicTotalBp = 0;
+  let synTotalBp = 0;
+  let affixTotalBp = 0;
   const trialBattleSource =
     battle !== undefined
       ? battle
@@ -32635,6 +32701,7 @@ function collectRelicAndAffixPactBonusDetailsView(
       }
     }
     if (relicBp !== 0) {
+      relicTotalBp += relicBp;
       const rawRelicName = def.name;
       const trimmedRelicName = typeof rawRelicName === 'string' ? rawRelicName.trim() : '';
       const safeRelicName = trimmedRelicName.length > 0 ? trimmedRelicName : relicId;
@@ -32650,6 +32717,7 @@ function collectRelicAndAffixPactBonusDetailsView(
       const rule = RELIC_SYNERGY_RULE_BY_KEY.get(`${entry.tag}:${String(entry.activeTier)}`);
       const synBp = rule?.bonus.pactBonusBp;
       if (synBp !== undefined && Number.isFinite(synBp) && synBp !== 0) {
+        synTotalBp += Math.floor(synBp);
         const tagLabel = resolveRelicSynergyTagLabel(entry.tag);
         details.push(`共鸣「${tagLabel}」${formatSignedPactBonusPctView(synBp)}`);
       }
@@ -32698,6 +32766,7 @@ function collectRelicAndAffixPactBonusDetailsView(
             Math.min(MAX_PACT_BONUS_BP_VIEW, Math.floor(rawVal)),
           );
           if (clamped !== 0 && affixDef !== undefined) {
+            affixTotalBp += clamped;
             if (bearerTag === null) {
               bearerTag = resolvePactAffixBearerTagView(
                 readPropSafe(activeMember, 'speciesId'),
@@ -32715,6 +32784,27 @@ function collectRelicAndAffixPactBonusDetailsView(
           }
         }
       }
+    }
+  }
+
+  if (rawBonusBp !== undefined && Number.isFinite(rawBonusBp) && rawBonusBp !== 0) {
+    const safeRaw = clampIntView(rawBonusBp, -MAX_PACT_BONUS_BP_VIEW, MAX_PACT_BONUS_BP_VIEW, 0);
+    const clampedSyn = clampIntView(synTotalBp, -MAX_PACT_BONUS_BP_VIEW, MAX_PACT_BONUS_BP_VIEW, 0);
+    const profileRaw = relicTotalBp + clampedSyn + affixTotalBp;
+    const profileClamped = clampIntView(profileRaw, -MAX_PACT_BONUS_BP_VIEW, MAX_PACT_BONUS_BP_VIEW, 0);
+    const beforeFinal = profileClamped + eliteTrialBonusBp;
+    const expectedFinal = clampIntView(beforeFinal, -MAX_PACT_BONUS_BP_VIEW, MAX_PACT_BONUS_BP_VIEW, 0);
+    const wasClamped = synTotalBp !== clampedSyn || profileRaw !== profileClamped || beforeFinal !== expectedFinal;
+    const residualBp = safeRaw - expectedFinal;
+    const residualPct = residualBp > 0 ? bpToDisplayPct(residualBp) : residualBp < 0 ? -bpToDisplayPct(-residualBp) : 0;
+    if (wasClamped) {
+      const clampTarget = residualPct === 0 ? safeRaw : expectedFinal;
+      if (clampTarget !== 0) {
+        details.push(`${clampTarget < 0 ? '下限' : '上限'}钳制至 ${formatSignedPactBonusPctView(clampTarget)}`);
+      }
+    }
+    if (residualPct !== 0) {
+      details.push(`其他契修 ${formatSignedPactBonusPctView(residualBp)}`);
     }
   }
 
@@ -37470,7 +37560,12 @@ function projectBattle(
       : rawBonusBp < 0
         ? -bpToDisplayPct(-rawBonusBp)
         : 0;
-  const relicAffixBonusDetails = collectRelicAndAffixPactBonusDetailsView(state, index, battle);
+  const relicAffixBonusDetails = collectRelicAndAffixPactBonusDetailsView(
+    state,
+    index,
+    battle,
+    rawBonusBp,
+  );
   const safeMaxPactAttempts = safeNonNegInt(battle.maxPactAttempts, 0);
   const safePactAttempts = safeNonNegInt(battle.pactAttempts, 0);
   const safeEnemyEnrageStacks = safeNonNegInt(battle.enemyEnrageStacks, 0);
