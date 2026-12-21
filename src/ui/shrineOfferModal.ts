@@ -297,6 +297,23 @@ function appendShrineHighlightedText(
   safeText: string,
   appendOnly = false,
 ): void {
+  const appendShrinePlainChunk = (chunk: string): void => {
+    if (chunk.length === 0) return;
+    const guardToken = '引爆爆发';
+    const gIdx = chunk.indexOf(guardToken);
+    if (gIdx >= 0) {
+      if (gIdx > 0) {
+        targetEl.appendChild(createEl('span', undefined, chunk.slice(0, gIdx)));
+      }
+      targetEl.appendChild(createEl('span', 'nc-nowrap', guardToken));
+      const rest = chunk.slice(gIdx + guardToken.length);
+      if (rest.length > 0) {
+        targetEl.appendChild(createEl('span', undefined, rest));
+      }
+      return;
+    }
+    targetEl.appendChild(createEl('span', undefined, chunk));
+  };
   if (safeText.length > MAX_SHRINE_EFFECT_SCAN_LEN) {
     if (appendOnly) {
       targetEl.appendChild(createEl('span', undefined, safeText));
@@ -317,7 +334,7 @@ function appendShrineHighlightedText(
     matched = true;
     matchCount += 1;
     if (match.index > lastIdx) {
-      targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx, match.index)));
+      appendShrinePlainChunk(safeText.slice(lastIdx, match.index));
     }
     const matchEnd = match.index + match[0].length;
     const tail = safeText.slice(matchEnd);
@@ -343,6 +360,10 @@ function appendShrineHighlightedText(
     }
   }
   if (!matched) {
+    if (safeText.includes('引爆爆发')) {
+      appendShrinePlainChunk(safeText);
+      return;
+    }
     if (appendOnly) {
       if (safeText.length > 0) {
         targetEl.appendChild(createEl('span', undefined, safeText));
@@ -353,7 +374,7 @@ function appendShrineHighlightedText(
     return;
   }
   if (lastIdx < safeText.length) {
-    targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx)));
+    appendShrinePlainChunk(safeText.slice(lastIdx));
   }
 }
 

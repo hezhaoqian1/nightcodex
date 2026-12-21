@@ -655,6 +655,51 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
   return entry.minFloor === floorNum;
 }
 
+const MAX_CODEX_PROSE_LEN = 1024;
+const MAX_CODEX_PROSE_SPANS = 16;
+const CODEX_PROSE_NOWRAP_RE =
+  /(?:(?:攻击|防御|速度|气血|护盾|伤害|敌意|结契率)\s{0,2}[+-]?\d{1,4}(?:\.\d{1,2})?%?[。]?|(?<!\d)[+-]?\d{1,4}(?:\.\d{1,2})?\s{0,2}(?:层|点|回合|次|名|格|步|种)|尝试结契。)/g;
+
+function createCodexProseSpan(text: string, className?: string): HTMLSpanElement {
+  const el = document.createElement('span');
+  if (className) {
+    el.className = className;
+  }
+  el.textContent = text;
+  return el;
+}
+
+function populateCodexProse(targetEl: HTMLElement, rawText: string): void {
+  if (rawText.length === 0 || rawText.length > MAX_CODEX_PROSE_LEN) {
+    targetEl.textContent = rawText;
+    return;
+  }
+  CODEX_PROSE_NOWRAP_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let matched = false;
+  let matchCount = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CODEX_PROSE_NOWRAP_RE.exec(rawText)) !== null) {
+    if (matchCount >= MAX_CODEX_PROSE_SPANS) {
+      break;
+    }
+    matched = true;
+    matchCount += 1;
+    if (match.index > lastIdx) {
+      targetEl.appendChild(createCodexProseSpan(rawText.slice(lastIdx, match.index)));
+    }
+    targetEl.appendChild(createCodexProseSpan(match[0], 'nc-nowrap'));
+    lastIdx = match.index + match[0].length;
+  }
+  if (!matched) {
+    targetEl.textContent = rawText;
+    return;
+  }
+  if (lastIdx < rawText.length) {
+    targetEl.appendChild(createCodexProseSpan(rawText.slice(lastIdx)));
+  }
+}
+
 function formatCompactCardFloorLabel(habitatLabel: unknown): string {
   const trimmed = boundedCodexTrim(habitatLabel, MAX_CODEX_HABITAT_LEN);
   if (trimmed.length === 0) {
@@ -2868,7 +2913,9 @@ export function mountCodexModal(
         : isSeen
           ? `已交锋记录档案（出没于${habitatDesc}）；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中切出挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 尝试结契。`
           : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
-      acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
+      const acqEl = createEl('p', 'nc-codex-acq-text');
+      populateCodexProse(acqEl, acqText);
+      acqBox.appendChild(acqEl);
       detailPane.appendChild(acqBox);
     }
 
@@ -2977,9 +3024,9 @@ export function mountCodexModal(
         }
         skHead.appendChild(skTags);
         skCard.appendChild(skHead);
-        skCard.appendChild(
-          createEl('p', 'nc-codex-skill-desc', typeof sk.description === 'string' ? sk.description : ''),
-        );
+        const skDescEl = createEl('p', 'nc-codex-skill-desc');
+        populateCodexProse(skDescEl, typeof sk.description === 'string' ? sk.description : '');
+        skCard.appendChild(skDescEl);
         skillList.appendChild(skCard);
         lastSkillCardEl = skCard;
       }
@@ -3041,7 +3088,9 @@ export function mountCodexModal(
           ),
         );
         card.appendChild(head);
-        card.appendChild(createEl('p', 'nc-affix-summary', affix.summary));
+        const affixSummaryEl = createEl('p', 'nc-affix-summary');
+        populateCodexProse(affixSummaryEl, typeof affix.summary === 'string' ? affix.summary : '');
+        card.appendChild(affixSummaryEl);
         affixList.appendChild(card);
       }
     }

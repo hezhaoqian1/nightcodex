@@ -7382,6 +7382,16 @@ export class ExploreScene extends Phaser.Scene {
     return `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}`;
   }
 
+  private buildRailSpriteCacheKey(
+    speciesId: string,
+    clan: string,
+    element: string,
+    railFacing: 'left' | 'right',
+    isBoss: boolean,
+  ): string {
+    return `${speciesId}|${clan}|${element}|${railFacing}|${isBoss ? 1 : 0}`;
+  }
+
   private prewarmSingleRailSprite(spec: CreatureRenderSpec): void {
     if (
       typeof document === 'undefined' ||
@@ -7396,7 +7406,13 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const railFacing = spec.facing === 'right' ? 'right' : 'left';
-    const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`;
+    const railKey = this.buildRailSpriteCacheKey(
+      spec.speciesId,
+      spec.clan,
+      spec.element,
+      railFacing,
+      Boolean(spec.isBoss),
+    );
     if (this.railSpriteCache.has(railKey) || this.railSpriteCache.size >= 32) {
       return;
     }
@@ -7847,7 +7863,13 @@ export class ExploreScene extends Phaser.Scene {
         }
         seen.add(stageKey);
         const railFacing = spec.facing === 'right' ? 'right' : 'left';
-        const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`;
+        const railKey = this.buildRailSpriteCacheKey(
+          spec.speciesId,
+          spec.clan,
+          spec.element,
+          railFacing,
+          Boolean(spec.isBoss),
+        );
         const stageWarm =
           this.stageCtx == null || (hasStageKeys && this.prewarmedStageCreatureKeys.has(stageKey));
         const railWarm = railPrewarmUnavailable || this.railSpriteCache.has(railKey);
@@ -25461,6 +25483,7 @@ export class ExploreScene extends Phaser.Scene {
             clan: u.clan,
             element: u.element,
             isCurrent: true,
+            ...(u.isBoss ? { isBoss: true } : {}),
             ...(u.spd !== undefined ? { spd: u.spd } : {}),
           });
         }
@@ -25476,6 +25499,7 @@ export class ExploreScene extends Phaser.Scene {
             clan: u.clan,
             element: u.element,
             isCurrent: false,
+            ...(u.isBoss ? { isBoss: true } : {}),
             ...(u.spd !== undefined ? { spd: u.spd } : {}),
           });
         }
@@ -25613,10 +25637,29 @@ export class ExploreScene extends Phaser.Scene {
         ctx.stroke();
 
         const railFacing = isAllySlot ? 'right' : 'left';
+        let slotIsBoss = slot.isBoss === true;
+        if (!slotIsBoss && slot.isBoss !== false) {
+          const unitList = isAllySlot ? battle.allies : battle.foes;
+          if (Array.isArray(unitList)) {
+            for (let uIdx = 0; uIdx < unitList.length; uIdx += 1) {
+              const u = unitList[uIdx];
+              if (u != null && u.instanceId === slot.instanceId) {
+                slotIsBoss = u.isBoss === true;
+                break;
+              }
+            }
+          }
+        }
         let railBadge: HTMLCanvasElement | undefined;
         const railCache = this.railSpriteCache;
         if (!isWarmup && railCache != null && typeof ctx.drawImage === 'function') {
-          const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
+          const railKey = this.buildRailSpriteCacheKey(
+            slot.speciesId,
+            slot.clan,
+            slot.element,
+            railFacing,
+            slotIsBoss,
+          );
           railBadge = railCache.get(railKey);
           if (
             railBadge === undefined &&
@@ -25646,7 +25689,7 @@ export class ExploreScene extends Phaser.Scene {
                         slot.clan,
                         slot.element,
                         undefined,
-                        false,
+                        slotIsBoss,
                         railFacing,
                         0,
                         14,
@@ -25710,7 +25753,7 @@ export class ExploreScene extends Phaser.Scene {
               slot.clan,
               slot.element,
               undefined,
-              false,
+              slotIsBoss,
               railFacing,
               0,
               sx,

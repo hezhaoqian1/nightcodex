@@ -26,8 +26,40 @@ import type {
 } from './baseCampView';
 import type { NewlyBoundBeastView } from './viewModel';
 
-// R69-B9L ([R166-R2-1]): Module-scoped non-backtracking O(N) range matcher (prevents O(N^2) ReDoS on long digit runs)
-const NO_WRAP_RANGE_RE = /(?<![0-9+-])[+-]?\d+%?[–—-][+-]?\d+%?/g;
+// R69-B9L ([R166-R2-1]) + R69-B9R ([R172-3]): Module-scoped finite-quantifier O(N) range matcher with span cap
+const NO_WRAP_RANGE_RE = /(?<![0-9+-])[+-]?\d{1,6}%?[–—-][+-]?\d{1,6}%?/g;
+const MAX_BASECAMP_TRIM_SCAN = 1024;
+const MAX_BASECAMP_RANGE_SCAN_LEN = 1024;
+const MAX_BASECAMP_RANGE_SPANS = 16;
+
+function isBaseCampWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedBaseCampTrim(raw: unknown, maxLen = 256): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_BASECAMP_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isBaseCampWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isBaseCampWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
 
 export interface BaseCampOverlayHandlers {
   readonly onToggleStarter?: (speciesId: string) => void;
@@ -1093,7 +1125,7 @@ function formatOverlayUnlockTitle(
   kind: 'starter' | 'resonance' | 'milestone',
   rawTitle: string,
 ): string {
-  const trimmed = rawTitle.trim();
+  const trimmed = boundedBaseCampTrim(rawTitle, 256);
   if (kind === 'resonance' && !UNLOCK_NOTICE_PREFIX_RE.test(trimmed)) {
     if (trimmed.length === 0) {
       return '◎ 共鸣';
@@ -1115,10 +1147,10 @@ export function formatConciseUnlockDetail(
   if (typeof rawDetail !== 'string') {
     return '';
   }
-  const trimmed = rawDetail.trim();
   const safeMax = Number.isFinite(maxChars)
     ? Math.max(1, Math.floor(maxChars))
     : UNLOCK_DETAIL_MAX_CHARS;
+  const trimmed = boundedBaseCampTrim(rawDetail, Math.max(512, safeMax + 64));
   if (trimmed.length <= safeMax) {
     return trimmed;
   }
@@ -2505,7 +2537,7 @@ export function mountBaseCampOverlay(
       safeLastRun as unknown as Record<string, unknown>,
       'bonusDeltaLabel',
     );
-    const safeDeltaLabel = typeof rawDeltaLabel === 'string' ? rawDeltaLabel.trim() : '';
+    const safeDeltaLabel = boundedBaseCampTrim(rawDeltaLabel, 128);
     const deltaPart = safeDeltaLabel.length > 0 ? ` · 共鸣 ${safeDeltaLabel}` : '';
 
     harvestSummaryEl.textContent = `上局归来（${outcomeTag}）：第 ${floorReached}/${maxFloor} 层 · 胜 ${battlesWon} 战 · 遗物 ${relicsCollected} 件 · 兽谱 ${codexBefore} → ${codexAfter}/${codexTotal}${deltaPart}`;
@@ -2606,7 +2638,7 @@ export function mountBaseCampOverlay(
         setDatasetValue(pill, 'speciesId', 'data-species-id', rawNoticeSpeciesId);
       }
       const displayTitle = formatOverlayUnlockTitle(safeKind, notice.title);
-      const fullDetail = safeString(notice.detail).trim();
+      const fullDetail = boundedBaseCampTrim(safeString(notice.detail), 512);
       pill.title = fullDetail.length > 0 ? `${displayTitle}：${fullDetail}` : displayTitle;
       pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', displayTitle));
       if (fullDetail.length > 0) {
@@ -3113,10 +3145,19 @@ export function mountBaseCampOverlay(
     // (>=16 chars or containing '钳制') into `.nc-basecamp-detail-note` while keeping 100% verbatim textContent.
     // R69-B9L (16781 R149 #2 + [R166-R2-1]): Keep signed/range numerals (e.g. -2–+3, -100%–+100%) intact in strict O(N)
     const appendWithNoWrapRanges = (parent: HTMLElement, seg: string): void => {
+      if (seg.length > MAX_BASECAMP_RANGE_SCAN_LEN) {
+        parent.textContent = seg;
+        return;
+      }
       NO_WRAP_RANGE_RE.lastIndex = 0;
       let pos = 0;
+      let matchCount = 0;
       let m: RegExpExecArray | null;
       while ((m = NO_WRAP_RANGE_RE.exec(seg)) !== null) {
+        if (matchCount >= MAX_BASECAMP_RANGE_SPANS) {
+          break;
+        }
+        matchCount += 1;
         if (m.index > pos) {
           parent.appendChild(createEl('span', undefined, seg.slice(pos, m.index)));
         }
@@ -3135,6 +3176,10 @@ export function mountBaseCampOverlay(
       text: string,
       softenClampNotes: boolean,
     ): void => {
+      if (text.length > MAX_BASECAMP_RANGE_SCAN_LEN) {
+        targetEl.textContent = text;
+        return;
+      }
       if (!softenClampNotes || text.indexOf('（') < 0) {
         appendWithNoWrapRanges(targetEl, text);
         return;
@@ -3725,7 +3770,7 @@ export function mountBaseCampOverlay(
         ? starters.find((s) => s.speciesId === lastSelectedId)
         : undefined;
     const lastSlotNum = visibleSelectedIds.length;
-    const lastSelectedName = safeString(lastSelectedStarter?.name).trim();
+    const lastSelectedName = boundedBaseCampTrim(safeString(lastSelectedStarter?.name), 128);
     const quickSwapHint =
       lastSelectedName.length > 0
         ? `点击替换 [${lastSlotNum}] ${lastSelectedName}`

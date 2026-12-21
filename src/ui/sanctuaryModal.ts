@@ -1333,6 +1333,26 @@ export function mountSanctuaryModal(
       }
       const appendSeg = (chunk: string): void => {
         if (chunk.length === 0) return;
+        const brazierPhrase = '本座火盆随即熄灭。';
+        const bpIdx = chunk.indexOf(brazierPhrase);
+        if (bpIdx >= 0) {
+          if (bpIdx > 0) {
+            paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', chunk.slice(0, bpIdx)));
+          }
+          // R69-B9R (16781 R155 #5): Prevent 且本/座 split while preserving nested 火盆随即熄灭。 & 随即熄灭。 locks
+          const outer = createEl('span', 'nc-sanctuary-text-seg nc-nowrap');
+          outer.appendChild(createEl('span', undefined, '本座'));
+          const mid = createEl('span', 'nc-nowrap');
+          mid.appendChild(createEl('span', undefined, '火盆'));
+          mid.appendChild(createEl('span', 'nc-nowrap', '随即熄灭。'));
+          outer.appendChild(mid);
+          paragraph.appendChild(outer);
+          const after = chunk.slice(bpIdx + brazierPhrase.length);
+          if (after.length > 0) {
+            paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', after));
+          }
+          return;
+        }
         const fullToken = '火盆随即熄灭。';
         const fullIdx = chunk.indexOf(fullToken);
         if (fullIdx >= 0) {

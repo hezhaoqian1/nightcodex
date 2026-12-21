@@ -422,6 +422,23 @@ function populateEliteTrialText(targetEl: HTMLElement, text: unknown): void {
     targetEl.textContent = safeText;
     return;
   }
+  const appendElitePlain = (chunk: string): void => {
+    if (chunk.length === 0) return;
+    const skipClause = '（亦可跳过）。';
+    const sIdx = chunk.indexOf(skipClause);
+    if (sIdx >= 0) {
+      if (sIdx > 0) {
+        targetEl.appendChild(createEl('span', undefined, chunk.slice(0, sIdx)));
+      }
+      targetEl.appendChild(createEl('span', 'nc-nowrap', skipClause));
+      const rest = chunk.slice(sIdx + skipClause.length);
+      if (rest.length > 0) {
+        targetEl.appendChild(createEl('span', undefined, rest));
+      }
+      return;
+    }
+    targetEl.appendChild(createEl('span', undefined, chunk));
+  };
   ELITE_TRIAL_TOKEN_RE.lastIndex = 0;
   let lastIdx = 0;
   let matched = false;
@@ -434,17 +451,21 @@ function populateEliteTrialText(targetEl: HTMLElement, text: unknown): void {
     matched = true;
     matchCount += 1;
     if (match.index > lastIdx) {
-      targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx, match.index)));
+      appendElitePlain(safeText.slice(lastIdx, match.index));
     }
     targetEl.appendChild(createEl('span', 'nc-nowrap-token nc-num', match[0]));
     lastIdx = match.index + match[0].length;
   }
   if (!matched) {
+    if (safeText.includes('（亦可跳过）。')) {
+      appendElitePlain(safeText);
+      return;
+    }
     targetEl.textContent = safeText;
     return;
   }
   if (lastIdx < safeText.length) {
-    targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx)));
+    appendElitePlain(safeText.slice(lastIdx));
   }
 }
 

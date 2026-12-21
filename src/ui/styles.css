@@ -426,6 +426,13 @@
   color: var(--nc-amber-bright);
 }
 
+/* R69-B9R ([R172-4]): Opaque dark crimson hover surface clears 7.98:1 >= 4.5:1 across all 13 vision models */
+.nc-btn.nc-save-pill--warn:hover:not(:disabled) {
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.92);
+  color: var(--nc-amber-bright);
+}
+
 .nc-battle-hint-pill {
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
@@ -5767,6 +5774,7 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.45;
   color: var(--nc-text-secondary);
+  text-wrap: pretty;
 }
 
 .nc-bond-hint-box {
@@ -7241,6 +7249,7 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.45;
   color: var(--nc-text-secondary);
+  text-wrap: pretty;
 }
 
 /* ==========================================================================
@@ -7604,6 +7613,7 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.45;
   color: var(--nc-text-primary);
+  text-wrap: pretty;
 }
 
 /* R69-B8L (16781 R127 Ugliest #3): Upgrade Shrine modal upside/downside cards to Altar-grade left-rail jade/crimson polarity & high-contrast numeric anchors (WCAG AAA 7.98-14.68:1, preserves R51/R54/R60 baselines) */
@@ -12021,10 +12031,34 @@
   }
 }
 
-/* R69-B8M ([R134-4]): Extend 144px battle coach clearance across wide-short desktop viewports (1440x720, 1536x768, 1680x768) that fall between <=1439px and >=781px */
+/* R69-B8M ([R134-4]) + R69-B9R ([R172-5]): Extend 144px battle coach clearance & battle status-row comfort spacing across wide-short desktop viewports (1440x720, 1536x768, 1680x768) so wide-short slots are never tighter than 1280x720 */
 @media (min-width: 1440px) and (min-height: 681px) and (max-height: 780px) {
   .nc-hud--battle.nc-hud--synergies-active > .nc-coach-strip--battle {
     bottom: 144px;
+  }
+
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))),
+  .nc-hud--battle .nc-slot-status-row:not(.nc-slot-status-row--crowded):not(:has(.nc-status-badge--overflow:not([hidden]))) {
+    gap: 2px 4px;
+  }
+
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-status-badge,
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-eot-badge,
+  .nc-hud--battle .nc-slot-status-row:not(.nc-slot-status-row--crowded):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-status-badge,
+  .nc-hud--battle .nc-slot-status-row:not(.nc-slot-status-row--crowded):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-eot-badge {
+    padding: 0 3px;
+    letter-spacing: 0;
+  }
+
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-charge-ext,
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-ember-pct-ext,
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-vuln-label-ext {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
   }
 }
 
@@ -13703,6 +13737,12 @@
     max-height: 216px;
   }
 
+  /* R69-B9R (16781 R154/R155 #1 05b@1080p): Tighten 1080p bottom scroll runway to 2px so scrolling Boss popover to bottom keeps title unclipped (+0.3px relTop, 0px top slice) while preserving r69-b9p 10px base & 24px 720p locks */
+  .nc-binding-bar > .nc-target-popover.nc-target-popover--scrollable::after {
+    flex: 0 0 2px;
+    min-height: 2px;
+  }
+
   /* R69-B9E (16781 R142 Top #1): Keep 1920x1080 synergy multi-foe Boss [T] popover strictly <=216px FOE_BACK_SLOTS[0] clearance while reclaiming ~6px vertical slack so 族系机制 clears the 214px fold cleanly with 0px glyph slice */
   .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     padding: 4px 10px;
@@ -14858,6 +14898,13 @@
 
 .nc-basecamp-promote-btn {
   border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+/* R69-B9R ([R172-4]): Opaque warm lacquer hover surface clears 7.42:1 >= 4.5:1 across all 13 vision models */
+.nc-btn.nc-basecamp-promote-btn:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: rgba(54, 39, 18, 0.96);
   color: var(--nc-amber-bright);
 }
 
@@ -16097,10 +16144,12 @@
     justify-content: center;
   }
 
-  /* R69-B9H (16781 R145 Top #2) + R69-B9K (16781 R147 #5): Lock 1080p BaseCamp loadout detail floor at 126px with 1.24 line-height so 7-line 夜巡竹灯 leaves ~8px breathing room & 0.0px jump */
+  /* R69-B9H (16781 R145 Top #2) + R69-B9K (16781 R147 #5) + R69-B9R (16781 R155 #4): Lock 1080p BaseCamp loadout detail floor at 126px with 1.24 line-height & top-aligned flex-start matching 720p (zero hover jump / dead air) */
   .nc-basecamp-backdrop > .nc-basecamp-shell > .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
     min-height: 126px;
     line-height: 1.24;
+    justify-content: flex-start;
+    padding: 6px 8px;
   }
 }
 

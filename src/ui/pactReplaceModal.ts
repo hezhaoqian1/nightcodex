@@ -707,7 +707,7 @@ function readRenderableSlotSnapshot(
     }
   }
 
-  const safeSpeciesId = typeof uSpeciesId === 'string' ? uSpeciesId.trim() : '';
+  const safeSpeciesId = boundedPactTrim(uSpeciesId, 128);
   const safeClan = resolveSafeClan(uClan);
   const safeElement = resolveSafeElement(uElement);
   const safeIsBoss =
@@ -821,12 +821,12 @@ function normalizePactReplaceRequest(raw: unknown): NormalizedPactRequest | null
       if (!safeHasIndex(rawTargetAffixIds, i)) continue;
       const aid = readPropStrict(rawTargetAffixIds, String(i));
       if (aid !== SAFE_PROP_THREW && typeof aid === 'string') {
-        const trimmed = aid.length <= 64 ? aid.trim() : aid.slice(0, 64).trim();
+        const trimmed = boundedPactTrim(aid, 64);
         if (trimmed.length > 0) targetAffixIds.push(trimmed);
       }
     }
   }
-  const safeTargetSpeciesId = typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '';
+  const safeTargetSpeciesId = boundedPactTrim(rawTargetSpeciesId, 128);
   const safeTargetIsBoss =
     rawTargetIsBoss !== SAFE_PROP_THREW && typeof rawTargetIsBoss === 'boolean'
       ? rawTargetIsBoss
@@ -842,7 +842,7 @@ function normalizePactReplaceRequest(raw: unknown): NormalizedPactRequest | null
     targetAffixIds,
     targetAlreadyInCodex:
       typeof rawTargetAlreadyInCodex === 'boolean' ? rawTargetAlreadyInCodex : undefined,
-    targetRoleLabel: typeof rawTargetRoleLabel === 'string' ? rawTargetRoleLabel.trim() : '',
+    targetRoleLabel: boundedPactTrim(rawTargetRoleLabel, 64),
     targetBaseStats,
     chancePct: clampPct(rawChancePct),
     slots,
@@ -916,8 +916,40 @@ function clampPct(value: unknown): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
+const MAX_PACT_TRIM_SCAN = 1024;
+
+function isPactWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedPactTrim(raw: unknown, maxLen = 128): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_PACT_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isPactWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isPactWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
+
 function resolveSafeName(value: unknown, fallback = '未知异兽'): string {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : fallback;
+  const trimmed = boundedPactTrim(value, 128);
+  return trimmed.length > 0 ? trimmed : fallback;
 }
 
 function resolveSafeTargetIndex(value: unknown): number {
@@ -1218,13 +1250,31 @@ interface SpeciesPreviewMeta {
   readonly spd: number;
 }
 
+const BOSS_SPECIES_IDS: ReadonlySet<string> = (() => {
+  const out = new Set<string>();
+  for (const enc of CONTENT_PACK.encounters) {
+    if (enc.tier !== 'boss') continue;
+    if (typeof enc.speciesId === 'string' && enc.speciesId.length > 0) {
+      out.add(enc.speciesId);
+    }
+    if (Array.isArray(enc.enemySlots)) {
+      for (const slot of enc.enemySlots) {
+        if (slot != null && slot.row === 'front' && typeof slot.speciesId === 'string' && slot.speciesId.length > 0) {
+          out.add(slot.speciesId);
+        }
+      }
+    }
+  }
+  return out;
+})();
+
 const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
   CONTENT_PACK.species.map((sp) => [
     sp.id,
     {
       clan: sp.clan,
       element: sp.element,
-      isBoss: sp.rarity === 'boss',
+      isBoss: sp.rarity === 'boss' || BOSS_SPECIES_IDS.has(sp.id),
       maxHp: sp.baseStats.maxHp,
       atk: sp.baseStats.atk,
       def: sp.baseStats.def,
@@ -3300,14 +3350,14 @@ export function mountPactReplaceModal(
         }
         const safePolarity = affix.polarity;
         const glyph = AFFIX_POLARITY_GLYPHS[safePolarity];
-        const trimmedAffixName = affix.name.trim();
+        const trimmedAffixName = boundedPactTrim(affix.name, 64);
         const affixName = trimmedAffixName.length > 0 ? trimmedAffixName : '未知词条';
         const pill = createEl(
           'span',
           `nc-pact-replace-affix nc-pact-replace-affix--${safePolarity}`,
           `${glyph}${affixName}`,
         );
-        const rawSummary = affix.summary.trim();
+        const rawSummary = boundedPactTrim(affix.summary, 256);
         const compactEntry =
           affix.id.length > 0 ? AFFIX_COMPACT_BY_ID.get(affix.id) : undefined;
         const compactText =

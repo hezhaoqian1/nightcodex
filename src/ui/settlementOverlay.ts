@@ -1570,7 +1570,11 @@ export function mountSettlementOverlay(
           if (!safeHasOwnIndex(rawCodexEntries, i)) continue;
           const ce = rawCodexEntries[i];
           if (!isSafeRecord(ce)) continue;
-          if (ce.rarity === 'boss' && typeof ce.speciesId === 'string') {
+          const ceHabitat = ce.habitatLabel;
+          const isBossEntry =
+            ce.rarity === 'boss' ||
+            (typeof ceHabitat === 'string' && ceHabitat.length <= 128 && ceHabitat.includes('镇守'));
+          if (isBossEntry && typeof ce.speciesId === 'string') {
             const safeCeId = boundedSettlementTrim(ce.speciesId, 128);
             if (safeCeId.length > 0) {
               bossSpeciesIds.add(safeCeId);

@@ -543,6 +543,7 @@ export interface TurnOrderSlotView {
   readonly clan: ClanId;
   readonly element: ElementId;
   readonly isCurrent: boolean;
+  readonly isBoss?: boolean;
   readonly spd?: number;
   readonly sealSlow?: number;
   readonly isBossUltimateDeferred?: boolean;

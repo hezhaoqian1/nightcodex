@@ -216,7 +216,7 @@ function hasConcreteRelicDownside(relic: RelicView): boolean {
     return false;
   }
   const rawDownside = relic.downside;
-  const raw = typeof rawDownside === 'string' ? rawDownside.trim() : '';
+  const raw = boundedHudTrim(rawDownside, 512);
   if (raw.length === 0) {
     return false;
   }
@@ -7742,7 +7742,7 @@ export function mountHud(
     const nextOverflow = state.hasMoreBelow;
     if (nextHidden !== lastTargetPopScrollCueHidden) {
       lastTargetPopScrollCueHidden = nextHidden;
-      targetPopScrollCue.hidden = nextHidden;
+      targetPopScrollCue.hidden = nextHidden; if (nextHidden) resetTargetRunwayVerifyCache();
       setElementClass(targetPopover, 'nc-target-popover--scrollable', state.isScrollable);
     }
     if (nextReached !== lastTargetPopScrollCueReached) {
@@ -7785,7 +7785,7 @@ export function mountHud(
     } catch {
       return TARGET_POPOVER_NO_OVERFLOW;
     }
-    if (fromContentSync && !lastTargetPopScrollCueHidden && Number.isFinite(sh) && Number.isFinite(ch) && ch > 0 && sh - ch <= 28) {
+    if (fromContentSync && !lastTargetPopScrollCueHidden && shouldRemeasureTargetPopoverRunway(sh, ch)) {
       return remeasureTargetPopoverWithoutRunway(st);
     }
     return computeTargetPopoverOverflowState(sh, ch, st);
@@ -8970,8 +8970,40 @@ export function mountHud(
     }
   }
 
-  // R69-B9P ([R170-R2-1]): When same-target content shrinks into the <=28px runway band, measure pure content height
-  // without .nc-target-popover--scrollable::after so shortened content never gets stuck in fake overflow.
+  // R69-B9P ([R170-R2-1]) + R69-B9R (@mon-core [R171-4][P1]): Breakpoint-aware runway band (17px @ >780p vs 28px @ <=780p)
+  // + verified (sh, ch) memoization eliminates repeated 3x scrollHeight FSL per turn while still clearing fake overflow on shrink/resize.
+  let lastVerifiedTargetRunwaySh = -1;
+  let lastVerifiedTargetRunwayCh = -1;
+
+  function resetTargetRunwayVerifyCache(): void {
+    lastVerifiedTargetRunwaySh = -1;
+    lastVerifiedTargetRunwayCh = -1;
+  }
+
+  function getTargetPopoverRunwayBandPx(): number {
+    const vh = typeof window !== 'undefined' && window !== null ? Number(window.innerHeight) : 0;
+    return Number.isFinite(vh) && vh > 780 ? 17 : 28;
+  }
+
+  function shouldRemeasureTargetPopoverRunway(sh: number, ch: number): boolean {
+    if (!Number.isFinite(sh) || !Number.isFinite(ch) || ch <= 0) {
+      return false;
+    }
+    const delta = sh - ch;
+    if (delta <= 2 || delta > getTargetPopoverRunwayBandPx()) {
+      return false;
+    }
+    if (
+      lastVerifiedTargetRunwaySh > 0 &&
+      lastVerifiedTargetRunwayCh > 0 &&
+      sh >= lastVerifiedTargetRunwaySh &&
+      ch <= lastVerifiedTargetRunwayCh
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   function remeasureTargetPopoverWithoutRunway(prevSt: number): TargetPopoverOverflowState {
     setElementClass(targetPopover, 'nc-target-popover--scrollable', false);
     let pureSh = 0;
@@ -8980,9 +9012,11 @@ export function mountHud(
       pureSh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
       pureCh = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
     } catch {
+      resetTargetRunwayVerifyCache();
       return TARGET_POPOVER_NO_OVERFLOW;
     }
     if (!Number.isFinite(pureSh) || !Number.isFinite(pureCh) || pureCh <= 0 || pureSh - pureCh <= 2) {
+      resetTargetRunwayVerifyCache();
       return TARGET_POPOVER_NO_OVERFLOW;
     }
     setElementClass(targetPopover, 'nc-target-popover--scrollable', true);
@@ -8996,6 +9030,10 @@ export function mountHud(
       fullCh = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
     } catch {
       // Preserve measured pure dimensions on stub elements.
+    }
+    if (Number.isFinite(fullSh) && Number.isFinite(fullCh) && fullCh > 0) {
+      lastVerifiedTargetRunwaySh = fullSh;
+      lastVerifiedTargetRunwayCh = fullCh;
     }
     const clampedSt = Number.isFinite(prevSt) && prevSt > 0 ? prevSt : 0;
     return computeTargetPopoverOverflowState(fullSh, fullCh, clampedSt);
@@ -10762,16 +10800,27 @@ export function mountHud(
   // =========================================================================
   // Relic Inspection & Popover Rendering (event-delegated, zero listener leaks)
   // =========================================================================
+  const MAX_DOWNSIDE_SCAN_LEN = 65_536;
+  const MAX_DOWNSIDE_SPANS = 16;
   const DOWNSIDE_NUM_RE =
-    /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:\/\d+|(?:\.\d+)?(?:%|(?:[–~-]\d+(?:\.\d+)?)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))))/g;
+    /(?:[+-]\d{1,6}(?:\.\d{1,2})?%?|×\d{1,4}(?:\.\d{1,2})?|(?<!\d)\d{1,6}(?:\/\d{1,6}|(?:\.\d{1,2})?(?:%|(?:[–~-]\d{1,6}(?:\.\d{1,2})?)?(?=\s{0,2}(?:点|层|次|回合|格|步|血|件|充能)))))/g;
 
   function populateDownsideDesc(descEl: HTMLElement, text: string): void {
+    if (text.length > MAX_DOWNSIDE_SCAN_LEN) {
+      descEl.textContent = text;
+      return;
+    }
     DOWNSIDE_NUM_RE.lastIndex = 0;
     let lastIdx = 0;
     let matched = false;
+    let matchCount = 0;
     let match: RegExpExecArray | null;
     while ((match = DOWNSIDE_NUM_RE.exec(text)) !== null) {
+      if (matchCount >= MAX_DOWNSIDE_SPANS) {
+        break;
+      }
       matched = true;
+      matchCount += 1;
       if (match.index > lastIdx) {
         descEl.appendChild(createEl('span', undefined, text.slice(lastIdx, match.index)));
       }
@@ -11015,7 +11064,7 @@ export function mountHud(
       for (let i = 0; i < count; i += 1) {
         const activeRelic = currentActiveDownsides[i]!;
         const activeName = activeRelic.name;
-        const downsideText = activeRelic.downside.trim();
+        const downsideText = boundedHudTrim(activeRelic.downside, MAX_DOWNSIDE_SCAN_LEN);
         summaryParts.push(`「${activeName}」${downsideText}`);
         const row = createEl('li', 'nc-downside-ledger-item');
         row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeName}」`));
@@ -12134,7 +12183,7 @@ export function mountHud(
       nextDownsideKey = String(activeDownsides.length);
       for (let i = 0; i < activeDownsides.length; i += 1) {
         const r = activeDownsides[i]!;
-        nextDownsideKey += `\u001e${r.id}\u001f${r.name}\u001f${r.downside.trim()}`;
+        nextDownsideKey += `\u001e${r.id}\u001f${r.name}\u001f${boundedHudTrim(r.downside, MAX_DOWNSIDE_SCAN_LEN)}`;
       }
     }
     if (nextDownsideKey !== lastRelicDownsideKey) {
@@ -12152,7 +12201,7 @@ export function mountHud(
         const ledgerParts: string[] = [];
         for (let i = 0; i < dCount; i += 1) {
           const r = activeDownsides[i]!;
-          ledgerParts.push(`「${r.name}」${r.downside.trim()}`);
+          ledgerParts.push(`「${r.name}」${boundedHudTrim(r.downside, 512)}`);
         }
         const ledgerTip = `点击展开/收起生效遗物代价总览（共 ${dCount} 项）：${ledgerParts.join('；')}`;
         relicDownsideBadge.hidden = false;
@@ -15730,13 +15779,15 @@ export function mountHud(
         premeasuredDownsideOverflow = measureDownsideLedgerOverflow();
       }
     }
-    let premeasuredTargetPopoverOverflow: TargetPopoverOverflowState | undefined;
-    if (!targetPopover.hidden) {
-      premeasuredTargetPopoverOverflow = measureTargetPopoverOverflow();
-    }
     let premeasuredPactPopoverOverflow: TargetPopoverOverflowState | undefined;
     if (!pactPopover.hidden) {
       premeasuredPactPopoverOverflow = measurePactPopoverOverflow();
+    }
+    // R69-B9R (@mon-core [R171-4][P1]): Run runway-aware target popover measurement strictly AFTER all Phase-1 pure reads
+    // (including pactPopover) and BEFORE Phase-2 writes so 720p->1080p resize clears runway lock with zero Phase-1 FSL.
+    let premeasuredTargetPopoverOverflow: TargetPopoverOverflowState | undefined;
+    if (!targetPopover.hidden) {
+      premeasuredTargetPopoverOverflow = measureTargetPopoverOverflow(true);
     }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
       if (isSynergyStripAncestorHidden()) {
@@ -17629,4 +17680,35 @@ function callHudHandler<K extends keyof UiActionHandlers>(
     handlers,
     args,
   );
+}
+
+const MAX_HUD_TRIM_SCAN = 1024;
+
+function isHudWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedHudTrim(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_HUD_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isHudWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isHudWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
 }

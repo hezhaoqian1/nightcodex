@@ -1603,8 +1603,20 @@ export function mountAltarOfferModal(
           createEl('span', 'nc-altar-text-seg', costSummaryText.slice(costLastIdx, costMatch.index)),
         );
       }
-      costSummaryEl.appendChild(createEl('span', 'nc-nowrap-token', costMatch[0]));
-      costLastIdx = costMatch.index + costMatch[0].length;
+      const matchEnd = costMatch.index + costMatch[0].length;
+      const tail = costSummaryText.slice(matchEnd);
+      if (tail.startsWith('不致死）。')) {
+        // R69-B9R (16781 R155 #5): Keep "1 气血不致死）。" unbroken while preserving inner .nc-nowrap-token "1 气血"
+        const wrap = createEl('span', 'nc-nowrap');
+        wrap.appendChild(createEl('span', 'nc-nowrap-token', costMatch[0]));
+        wrap.appendChild(createEl('span', 'nc-altar-text-seg', '不致死）。'));
+        costSummaryEl.appendChild(wrap);
+        costLastIdx = matchEnd + '不致死）。'.length;
+        ALTAR_COST_TOKEN_RE.lastIndex = costLastIdx;
+      } else {
+        costSummaryEl.appendChild(createEl('span', 'nc-nowrap-token', costMatch[0]));
+        costLastIdx = matchEnd;
+      }
     }
     if (costLastIdx === 0) {
       costSummaryEl.textContent = costSummaryText;
