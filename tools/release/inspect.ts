@@ -1613,7 +1613,9 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
         limitDecimalKb: number,
         roundedPct: number | null,
       ): string => {
-        const needsExtraPrecision = roundedPct !== null && roundedPct <= maxBudgetPct;
+        const needsExtraPrecision =
+          (roundedPct !== null && roundedPct <= maxBudgetPct) ||
+          !exceedsBudgetPct(actualDecimalKb, limitDecimalKb, maxBudgetPct);
         const actualStr =
           needsExtraPrecision && actualBytes % 10 !== 0
             ? (actualBytes / 1000).toFixed(3)
@@ -2163,8 +2165,9 @@ function snapshotInspectReport(report: ReleaseInspectReport): InspectReportSnaps
 export function formatInspectHumanReport(report: ReleaseInspectReport): string {
   const snap = snapshotInspectReport(report);
   const lines: string[] = [];
+  const durationLabel = snap.durationMsStr === 'n/a' ? 'n/a' : `${snap.durationMsStr} ms`;
   lines.push(
-    `Nightcodex Release Inspect — ${snap.ok ? 'PASS' : 'FAIL'} (${snap.artifactKind}, ${snap.durationMsStr} ms)`,
+    `Nightcodex Release Inspect — ${snap.ok ? 'PASS' : 'FAIL'} (${snap.artifactKind}, ${durationLabel})`,
   );
   lines.push(`Target     : ${snap.inputPath}`);
   if (snap.packageName !== null && snap.packageVersion !== null) {
@@ -2282,9 +2285,10 @@ export function formatInspectMarkdownReport(
 
   const lines: string[] = [];
   const overall = snap.ok ? 'PASS' : 'FAIL';
+  const durationLabel = snap.durationMsStr === 'n/a' ? 'n/a' : `${snap.durationMsStr} ms`;
   lines.push(`# Nightcodex Release Inspect — ${overall}`);
   lines.push('');
-  lines.push(`- **Status**: \`${overall}\` (${snap.durationMsStr} ms)`);
+  lines.push(`- **Status**: \`${overall}\` (${durationLabel})`);
   lines.push(`- **Artifact Kind**: ${sanitizeMdCodeSpan(snap.artifactKind)}`);
   if (includeInputPath) {
     lines.push(`- **Target**: ${sanitizeMdCodeSpan(snap.inputPath)}`);

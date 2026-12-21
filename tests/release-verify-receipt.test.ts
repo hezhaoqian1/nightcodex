@@ -3279,6 +3279,28 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       });
       expect(devReads).toBe(1);
       expect(oneShotBind.ok).toBe(true);
+
+      // Commit 25d (Retro F4): inspectPngHeaderBuffer never leaks raw TypeError on Buffer with own throwing byteLength / readUInt32BE getters
+      const poisonedTrunc = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+      Object.defineProperty(poisonedTrunc, 'byteLength', {
+        configurable: true,
+        get() {
+          throw new TypeError('png-byteLength-boom');
+        },
+      });
+      const truncRes = inspectPngHeaderBuffer(poisonedTrunc);
+      expect(truncRes.ok).toBe(false);
+
+      const poisonedRead = Buffer.alloc(33, 0);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(poisonedRead, 0);
+      Object.defineProperty(poisonedRead, 'readUInt32BE', {
+        configurable: true,
+        get() {
+          throw new TypeError('png-readUInt32BE-boom');
+        },
+      });
+      const readRes = inspectPngHeaderBuffer(poisonedRead);
+      expect(readRes.ok).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

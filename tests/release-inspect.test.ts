@@ -1625,5 +1625,79 @@ describe('formatInspectUsage, formatInspectHumanReport & formatInspectMarkdownRe
         }
       }).toThrow(/Invalid build output snapshot/i);
     }
+
+    // Commit 25d (Retro F3c & F7): high-precision --max-budget-pct avoids contradictory 2-decimal kB ratio,
+    // and non-finite durationMs renders "n/a" instead of "n/a ms" in both human and Markdown reports
+    const highPrecManPath = path.join(makeTempDir('nc-inspect-c25d-'), 'build-manifest.json');
+    const jsPath = 'assets/index-11111111.js';
+    const jsSha = '2'.repeat(64);
+    const aggSha = crypto
+      .createHash('sha256')
+      .update(`${jsPath}\x00800054\x00${jsSha}\n`, 'utf8')
+      .digest('hex');
+    fs.writeFileSync(
+      highPrecManPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        base: './',
+        phaserVersion: '3.90.0',
+        viteVersion: '8.4.0',
+        entry: { html: 'index.html', scripts: [`./${jsPath}`], stylesheets: [] },
+        totals: {
+          fileCount: 1,
+          rawBytes: 800_054,
+          decimalKb: 800.05,
+          gzipBytes: 100,
+          gzipDecimalKb: 0.1,
+          jsRawBytes: 800_054,
+          jsGzipBytes: 100,
+          cssRawBytes: 0,
+          cssGzipBytes: 0,
+          htmlRawBytes: 0,
+          htmlGzipBytes: 0,
+        },
+        files: [
+          {
+            path: jsPath,
+            kind: 'js',
+            rawBytes: 800_054,
+            decimalKb: 800.05,
+            gzipBytes: 100,
+            gzipDecimalKb: 0.1,
+            sha256: jsSha,
+          },
+        ],
+        aggregateSha256: aggSha,
+      }),
+      'utf8',
+    );
+    const highPrecInsp = inspectReleaseArtifact({
+      targetPath: highPrecManPath,
+      repoRoot: synth.fakeRepo,
+      maxBudgetPct: 80.0053,
+      budgets: {
+        maxTotalJsRawBytes: 1_000_000,
+        maxTotalJsGzipBytes: 1_000_000,
+        maxTotalCssRawBytes: 1_000_000,
+        maxTotalCssGzipBytes: 1_000_000,
+        maxUnknownJsChunkRawBytes: 1_000_000,
+        maxUnknownJsChunkGzipBytes: 1_000_000,
+        requiredChunks: [],
+        chunkBudgets: { index: { maxRawBytes: 1_000_000, maxGzipBytes: 1_000_000 } },
+      },
+    });
+    expect(highPrecInsp.ok).toBe(false);
+    expect(highPrecInsp.errors.join('\n')).toContain('800.054/1000.00 kB');
+    expect(highPrecInsp.errors.join('\n')).not.toContain('800.05/1000.00 kB');
+
+    const nanDurInsp = { ...highPrecInsp, durationMs: Number.NaN };
+    const nanInspHuman = formatInspectHumanReport(nanDurInsp);
+    const nanInspMd = formatInspectMarkdownReport(nanDurInsp);
+    expect(nanInspHuman).not.toContain('n/a ms');
+    expect(nanInspHuman).toContain('(manifest-file, n/a)');
+    expect(nanInspMd).not.toContain('n/a ms');
+    expect(nanInspMd).toContain('- **Status**: `FAIL` (n/a)');
   });
 });

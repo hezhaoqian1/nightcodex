@@ -5362,5 +5362,73 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
         }
       }).toThrow(/Invalid playthrough stage failure/i);
     }
+
+    // Commit 25d (Retro F2): reject negative & fractional counts in computePlaythroughDigestPassed and evaluatePlaythroughStageFailures
+    const validDigestInput = {
+      errorCount: 0,
+      desyncErrorCount: 0,
+      outcome: 'victory',
+      canvasNonBlank: true,
+      httpErrorCount: 0,
+      loadingFailureCount: 0,
+      expectedAssetPrefix: 'http://127.0.0.1:16780/assets/',
+      wrongPrefixAssetCount: 0,
+      non200AssetCount: 0,
+      jsChunkCount: 1,
+      cssChunkCount: 1,
+      emittedChunkCount: 1,
+    };
+    for (const badDigest of [
+      { ...validDigestInput, jsChunkCount: 0.5 },
+      { ...validDigestInput, cssChunkCount: -1 },
+      { ...validDigestInput, errorCount: -1 },
+    ]) {
+      expect(() => {
+        try {
+          computePlaythroughDigestPassed(badDigest);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid playthrough digest/i);
+    }
+
+    const validStageInput = {
+      stageLabel: 'rootPreview',
+      expectedAssetPrefix: 'http://127.0.0.1:16780/assets/',
+      canvasNonBlank: true,
+      wrongPrefixAssetUrls: [],
+      non200AssetUrls: [],
+      jsChunkCount: 1,
+      cssChunkCount: 1,
+      digest: {
+        ...createMockPreviewSmokeReport().rootPreview.playthrough,
+        httpErrors: [],
+        loadingFailures: [],
+        emittedChunkCount: 1,
+        errorCount: 0,
+        desyncErrorCount: 0,
+        outcome: 'victory' as const,
+        passed: true,
+      },
+    };
+    for (const badStage of [
+      { ...validStageInput, jsChunkCount: -1 },
+      { ...validStageInput, cssChunkCount: 0.5 },
+      { ...validStageInput, digest: { ...validStageInput.digest, emittedChunkCount: -1 } },
+      { ...validStageInput, digest: { ...validStageInput.digest, errorCount: -1 } },
+      { ...validStageInput, digest: { ...validStageInput.digest, desyncErrorCount: -1 } },
+    ]) {
+      expect(() => {
+        try {
+          evaluatePlaythroughStageFailures(badStage);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid playthrough stage failure/i);
+    }
   });
 });

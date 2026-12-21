@@ -1646,4 +1646,12 @@ describe('live repository & CLI smoke', () => {
     expect(md).toContain('passed=`n/a`, warned=`n/a`, failed=`n/a`, skipped=`n/a`');
     expect(md).toContain('| `node-runtime` | `PASS` | n/a | Node v26.13.1 ok |');
   });
+
+  it('Commit 25d (Retro F6): doctor installed-toolchain detail dynamically reports all 8 required entrypoints', async () => {
+    const rep = await runReleaseDoctor({ repoRoot: REPO_ROOT });
+    const tc = rep.checks.find((c) => c.id === 'installed-toolchain');
+    expect(tc?.ok).toBe(true);
+    expect(tc?.details.join('\n')).toContain('+ 8 entrypoints');
+    expect(tc?.details.join('\n')).not.toContain('+ 7 entrypoints');
+  });
 });

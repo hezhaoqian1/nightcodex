@@ -2170,9 +2170,9 @@ export function computePlaythroughDigestPassed(input: {
   }
   const readFiniteCount = (key: string): number => {
     const val: unknown = safeReadProp(rawInput, key, `playthrough digest input.${key}`);
-    if (typeof val !== 'number' || !Number.isFinite(val)) {
+    if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 0) {
       throw new Error(
-        `Invalid playthrough digest input.${key} "${formatUntrustedValue(val)}" (expected finite number).`,
+        `Invalid playthrough digest input.${key} "${formatUntrustedValue(val)}" (expected non-negative safe integer).`,
       );
     }
     return val;
@@ -2297,8 +2297,10 @@ export function evaluatePlaythroughStageFailures(
   );
   const readFiniteField = (obj: Readonly<Record<string, unknown>>, key: string, label: string): number => {
     const val: unknown = safeReadProp(obj, key, label);
-    if (typeof val !== 'number' || !Number.isFinite(val)) {
-      throw new Error(`Invalid ${label} "${formatUntrustedValue(val)}" (expected finite number).`);
+    if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 0) {
+      throw new Error(
+        `Invalid ${label} "${formatUntrustedValue(val)}" (expected non-negative safe integer).`,
+      );
     }
     return val;
   };
@@ -2448,22 +2450,22 @@ export function evaluatePlaythroughStageFailures(
         `${stageLabel} had non-200 asset response(s): ${non200AssetUrls.join(', ')}`,
       );
     }
-    if (jsChunkCount === 0 || cssChunkCount === 0) {
+    if (jsChunkCount <= 0 || cssChunkCount <= 0) {
       reasons.push(
         `${stageLabel} expected >=1 JS & >=1 CSS under "${expectedAssetPrefix}", got js=${jsChunkCount}, css=${cssChunkCount}.`,
       );
     }
-    if (emittedChunkCount === 0) {
+    if (emittedChunkCount <= 0) {
       reasons.push(`${stageLabel} loaded 0 emitted chunks under "${expectedAssetPrefix}".`);
     }
   }
   if (!canvasNonBlank) {
     reasons.push(`${stageLabel} canvas appeared blank.`);
   }
-  if (errorCount > 0) {
+  if (errorCount !== 0) {
     reasons.push(`${stageLabel} had ${errorCount} browser error(s).`);
   }
-  if (desyncErrorCount > 0) {
+  if (desyncErrorCount !== 0) {
     reasons.push(`${stageLabel} had ${desyncErrorCount} DOM desync error(s).`);
   }
   if (outcome !== 'victory' && outcome !== 'gameover') {

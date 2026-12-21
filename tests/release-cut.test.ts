@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
-import type { BuildManifest } from '../tools/release/build';
+import { DEFAULT_RELEASE_BUDGETS, type BuildManifest } from '../tools/release/build';
 import {
   bundleReleaseArtifacts,
   verifyReleaseBundle,
@@ -10244,6 +10244,226 @@ describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
       } finally {
         r4InflateSpy.mockRestore();
       }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 25d (Retro F3b): Stage 3 summary, formatCutHumanReport & formatCutMarkdownReport preserve high-precision peakUtilizationPct and avoid n/a ms', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-cut-c25d-'));
+    try {
+      const distDir = path.join(tmp, 'dist');
+      const releaseDir = path.join(tmp, 'release');
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.mkdirSync(releaseDir, { recursive: true });
+
+      const baseCutRep: ReleaseCutReport = {
+        ok: false,
+        mode: 'fast',
+        repoRoot: REPO_ROOT,
+        outDir: distDir,
+        releaseDir,
+        outFile: null,
+        reportOutPath: null,
+        summaryOutPath: null,
+        bundleOut: null,
+        archivePath: null,
+        sha256FilePath: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        maxBudgetPct: 80,
+        budgetCeiling: {
+          ok: false,
+          maxBudgetPct: 80,
+          evaluatedEntryCount: 1,
+          peakUtilizationPct: 80.0004,
+          violations: [
+            {
+              scope: 'total',
+              target: 'JS',
+              metric: 'raw',
+              actualBytes: 800_004,
+              limitBytes: 1_000_000,
+              utilizationPct: 80.0004,
+              message:
+                'Total JS raw utilization 80.0004% (800.004 / 1000.00 kB) exceeds --max-budget-pct 80%.',
+            },
+          ],
+        },
+        wallDurationMs: Number.NaN,
+        steps: [
+          {
+            id: 'preflight',
+            label: 'Preflight',
+            status: 'passed',
+            ok: true,
+            durationMs: Number.NaN,
+            summary: 'PASS',
+            errors: [],
+          },
+        ],
+        doctor: null,
+        preflight: null,
+        pack: null,
+        verifyArchive: null,
+        diff: null,
+        smoke: null,
+        receiptVerification: null,
+        bundle: null,
+        failureReasons: ['Total JS raw utilization 80.0004% exceeds --max-budget-pct 80%.'],
+      };
+      const failHuman = formatCutHumanReport(baseCutRep);
+      const failMd = formatCutMarkdownReport(baseCutRep);
+      expect(failHuman).toContain('peak=80.0004%');
+      expect(failHuman).not.toContain('peak=80.00%');
+      expect(failHuman).not.toContain('n/a ms');
+      expect(failMd).toContain('peak=`80.0004%`');
+      expect(failMd).not.toContain('peak=`80.00%`');
+      expect(failMd).not.toContain('n/a ms');
+
+      const passHighPrecRep: ReleaseCutReport = {
+        ...baseCutRep,
+        ok: true,
+        wallDurationMs: 10,
+        maxBudgetPct: 80.007,
+        budgetCeiling: {
+          ok: true,
+          maxBudgetPct: 80.007,
+          evaluatedEntryCount: 1,
+          peakUtilizationPct: 80.006,
+          violations: [],
+        },
+        failureReasons: [],
+      };
+      expect(formatCutHumanReport(passHighPrecRep)).toContain('peak=80.006%');
+      expect(formatCutMarkdownReport(passHighPrecRep)).toContain('peak=`80.006%`');
+
+      // Stage 3 verify-archive summary: index chunk at 20_002 / 25_000 = 80.008% vs maxBudgetPct = 80.009%
+      const chunkFiles = DEFAULT_RELEASE_BUDGETS.requiredChunks
+        .map((chunkName, idx) => {
+          const rawBytes = chunkName === 'index' ? 20_002 : 100;
+          const gzipBytes = 50;
+          const sha256 = crypto
+            .createHash('sha256')
+            .update(`${chunkName}-${idx}`)
+            .digest('hex');
+          return {
+            path: `assets/${chunkName}-12345678.js`,
+            kind: 'js' as const,
+            rawBytes,
+            decimalKb: Math.round((rawBytes / 1000) * 100) / 100,
+            gzipBytes,
+            gzipDecimalKb: Math.round((gzipBytes / 1000) * 100) / 100,
+            sha256,
+          };
+        })
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      const totalJsRaw = chunkFiles.reduce((acc, f) => acc + f.rawBytes, 0);
+      const totalJsGzip = chunkFiles.reduce((acc, f) => acc + f.gzipBytes, 0);
+      const aggHash = crypto.createHash('sha256');
+      for (const f of chunkFiles) {
+        aggHash.update(`${f.path}\x00${f.rawBytes}\x00${f.sha256}\n`, 'utf8');
+      }
+      const aggregateSha256 = aggHash.digest('hex');
+      const syntheticManifest: BuildManifest = {
+        schemaVersion: 1,
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        base: './',
+        phaserVersion: '3.90.0',
+        viteVersion: '8.4.0',
+        entry: {
+          html: 'index.html',
+          scripts: ['./assets/index-12345678.js'],
+          stylesheets: [],
+        },
+        totals: {
+          fileCount: chunkFiles.length,
+          rawBytes: totalJsRaw,
+          decimalKb: Math.round((totalJsRaw / 1000) * 100) / 100,
+          gzipBytes: totalJsGzip,
+          gzipDecimalKb: Math.round((totalJsGzip / 1000) * 100) / 100,
+          jsRawBytes: totalJsRaw,
+          jsGzipBytes: totalJsGzip,
+          cssRawBytes: 0,
+          cssGzipBytes: 0,
+          htmlRawBytes: 0,
+          htmlGzipBytes: 0,
+        },
+        files: chunkFiles,
+        aggregateSha256,
+      };
+      const manifestRaw = JSON.stringify(syntheticManifest, null, 2);
+      fs.writeFileSync(path.join(distDir, 'build-manifest.json'), manifestRaw, 'utf8');
+      const manifestSha256 = crypto.createHash('sha256').update(manifestRaw, 'utf8').digest('hex');
+      const outArchivePath = path.join(releaseDir, 'c25d-f3b.tar.gz');
+      const outShaPath = `${outArchivePath}.sha256`;
+      const archiveSha = 'a'.repeat(64);
+
+      const stage3Cut = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          outFile: outArchivePath,
+          maxBudgetPct: 80.009,
+          runners: {
+            runPreflight: async () => ({
+              ok: true,
+              mode: 'fast',
+              repoRoot: REPO_ROOT,
+              outDir: distDir,
+              wallDurationMs: 1,
+              steps: [],
+              buildSummary: {
+                ok: true,
+                reproducible: true,
+                budgetsOk: true,
+                aggregateSha256,
+                manifestSha256,
+              },
+              failureReasons: [],
+            }),
+            packArchive: () => ({
+              ok: true,
+              mode: 'pack' as const,
+              distDir,
+              archivePath: outArchivePath,
+              sha256FilePath: outShaPath,
+              archiveSha256: archiveSha,
+              archiveBytes: 1024,
+              fileCount: chunkFiles.length + 1,
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              aggregateSha256,
+              durationMs: 1,
+              errors: [],
+            }),
+            verifyArchive: () => ({
+              ok: true,
+              mode: 'verify' as const,
+              archivePath: outArchivePath,
+              sha256FilePath: outShaPath,
+              archiveSha256: archiveSha,
+              archiveBytes: 1024,
+              fileCount: chunkFiles.length + 1,
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              aggregateSha256,
+              budgetsOk: true,
+              durationMs: 1,
+              errors: [],
+            }),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(stage3Cut.ok, stage3Cut.failureReasons.join('\n')).toBe(true);
+      expect(stage3Cut.budgetCeiling?.peakUtilizationPct).toBe(80.008);
+      const stage3Summary = stage3Cut.steps.find((s) => s.id === 'verify-archive')?.summary ?? '';
+      expect(stage3Summary).toContain('ceiling<=80.009% (peak=80.008%)');
+      expect(stage3Summary).not.toContain('peak=80.01%');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

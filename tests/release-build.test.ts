@@ -15,22 +15,26 @@ import {
   compareAscii,
   compareBuildPasses,
   configHasCustomPlugins,
+  createMarkdownHostPathRedactor,
   createRetryableSingletonLoader,
   decodeHtmlCharReferences,
   evaluateBuildBudgets,
   evaluateBudgetUtilizationCeiling,
   extractChunkNameFromPath,
   findForbiddenSymlinkAncestor,
+  formatFiniteFixedNoNegZero,
   formatHumanReport,
   formatUnknownError,
   formatUntrustedValue,
   parseBuildCliArgs,
   readRegularFileSafeBounded,
+  redactHostPathsForMarkdown,
   runReleaseBuild,
   runSingleCleanBuild,
   scanArtifactExternalUrls,
   validateCliArgv,
   verifyBuildOutput,
+  verifyBuildOutputFromSnapshot,
   wantsJsonFlagFromRawArgs,
   type BuildManifest,
   type ReleaseBudgetConfig,
@@ -5500,5 +5504,137 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     expect(oneByteOverEval.violations[0]?.message).not.toContain(' 80.00% ');
     expect(oneByteOverEval.violations[0]?.message).toContain('80.0001%');
     expect(oneByteOverEval.violations[0]?.message).toContain('800.001 / 1000.00 kB');
+  });
+
+  it('Commit 25d (Retro F1, F3, F5): fails closed on null required snapshot files, eliminates high-precision ceiling contradictions, and hardens redactor & formatFiniteFixedNoNegZero', () => {
+    // F1: verifyBuildOutputFromSnapshot with null required files and omitted/empty preErrors MUST return ok: false
+    const allNullSnap = verifyBuildOutputFromSnapshot({
+      resolvedOutDir: '/tmp/dist',
+      realOutDir: '/tmp/dist',
+      exactDiskFiles: null,
+      indexHtmlContent: null,
+      viteManifestRaw: null,
+      licenseText: null,
+    });
+    expect(allNullSnap.ok).toBe(false);
+    expect(allNullSnap.errors).toContain('Missing required file: index.html.');
+    expect(allNullSnap.errors).toContain('Missing required file: .vite/manifest.json.');
+    expect(allNullSnap.errors).toContain('Missing required file: .vite/license.md.');
+
+    const validHtml =
+      '<!doctype html><html><head><script type="module" src="./assets/index-aaa.js"></script><link rel="stylesheet" href="./assets/index-aaa.css"></head><body></body></html>';
+    const validViteMan = JSON.stringify({
+      'index.html': { file: 'assets/index-aaa.js', isEntry: true, css: ['assets/index-aaa.css'] },
+    });
+    const validLic = 'Phaser MIT License';
+    const baseValidSnap = {
+      resolvedOutDir: '/tmp/dist',
+      realOutDir: '/tmp/dist',
+      exactDiskFiles: new Set(['index.html', '.vite/manifest.json', '.vite/license.md', 'assets/index-aaa.js', 'assets/index-aaa.css']),
+      verifiedRegularFileSizes: new Map([
+        ['assets/index-aaa.js', 100],
+        ['assets/index-aaa.css', 50],
+      ]),
+      indexHtmlContent: validHtml,
+      viteManifestRaw: validViteMan,
+      licenseText: validLic,
+    };
+    expect(verifyBuildOutputFromSnapshot(baseValidSnap).ok).toBe(true);
+    expect(verifyBuildOutputFromSnapshot({ ...baseValidSnap, indexHtmlContent: null }).ok).toBe(false);
+    expect(verifyBuildOutputFromSnapshot({ ...baseValidSnap, viteManifestRaw: null }).ok).toBe(false);
+    expect(verifyBuildOutputFromSnapshot({ ...baseValidSnap, licenseText: null }).ok).toBe(false);
+
+    // F3a & F3c: Passing 800_060 / 1_000_000 vs 80.007% must NOT emit peakUtilizationPct > 80.007 (e.g. 80.01);
+    // Failing 800_054 / 1_000_000 vs 80.0053% must NOT round actual kB down to 800.05 / 1000.00 kB (<= 80.0053%)
+    const budgets1M: ReleaseBudgetConfig = {
+      maxTotalJsRawBytes: 1_000_000,
+      maxTotalJsGzipBytes: 1_000_000,
+      maxTotalCssRawBytes: 1_000_000,
+      maxTotalCssGzipBytes: 1_000_000,
+      maxUnknownJsChunkRawBytes: 1_000_000,
+      maxUnknownJsChunkGzipBytes: 1_000_000,
+      requiredChunks: [],
+      chunkBudgets: {},
+    };
+    const makeManifest = (jsRaw: number): BuildManifest => ({
+      schemaVersion: 1,
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      base: './',
+      phaserVersion: '3.90.0',
+      viteVersion: '8.4.0',
+      entry: { html: 'index.html', scripts: ['./assets/index-aaa.js'], stylesheets: ['./assets/index-aaa.css'] },
+      totals: {
+        fileCount: 1,
+        rawBytes: jsRaw,
+        decimalKb: bytesToDecimalKb(jsRaw),
+        gzipBytes: 100,
+        gzipDecimalKb: 0.1,
+        jsRawBytes: jsRaw,
+        jsGzipBytes: 100,
+        cssRawBytes: 0,
+        cssGzipBytes: 0,
+        htmlRawBytes: 0,
+        htmlGzipBytes: 0,
+      },
+      files: [],
+      aggregateSha256: '0'.repeat(64),
+    });
+
+    const passHighPrec = evaluateBudgetUtilizationCeiling(makeManifest(800_060), 80.007, budgets1M);
+    expect(passHighPrec.ok).toBe(true);
+    expect(passHighPrec.peakUtilizationPct).not.toBeNull();
+    expect(passHighPrec.peakUtilizationPct!).toBeLessThanOrEqual(80.007);
+    expect(passHighPrec.peakUtilizationPct).toBe(80.006);
+
+    const failHighPrec = evaluateBudgetUtilizationCeiling(makeManifest(800_054), 80.0053, budgets1M);
+    expect(failHighPrec.ok).toBe(false);
+    expect(failHighPrec.violations[0]?.message).toContain('800.054 / 1000.00 kB');
+    expect(failHighPrec.violations[0]?.message).not.toContain('800.05 / 1000.00 kB');
+
+    // F5: createMarkdownHostPathRedactor, redactHostPathsForMarkdown & formatFiniteFixedNoNegZero throw domain Error (zero TypeError/RangeError/hang)
+    const hugeProxy = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') return Number.MAX_SAFE_INTEGER;
+        return Reflect.get(target, prop);
+      },
+    });
+    const throwingTarget = Object.defineProperty({ token: '<t>' }, 'path', {
+      enumerable: true,
+      get() {
+        throw new TypeError('target-path-boom');
+      },
+    });
+    for (const call of [
+      () => createMarkdownHostPathRedactor(null as unknown as [], false),
+      () => createMarkdownHostPathRedactor(hugeProxy as unknown as [], false),
+      () =>
+        createMarkdownHostPathRedactor(
+          [{ path: 123 as unknown as string, token: '<t>' }],
+          false,
+        ),
+      () =>
+        createMarkdownHostPathRedactor(
+          [throwingTarget as unknown as { path: string; token: string }],
+          false,
+        ),
+      () => createMarkdownHostPathRedactor([], false)(null as unknown as string),
+      () => redactHostPathsForMarkdown(null as unknown as string, [], false),
+      () => formatFiniteFixedNoNegZero(1.23, Number.POSITIVE_INFINITY),
+      () => formatFiniteFixedNoNegZero(1.23, 1e308),
+      () => formatFiniteFixedNoNegZero(1.23, -1),
+      () => formatFiniteFixedNoNegZero(1.23, Symbol('d') as unknown as number),
+    ]) {
+      expect(() => {
+        try {
+          call();
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          expect(err).not.toBeInstanceOf(RangeError);
+          throw err;
+        }
+      }).toThrow(/Invalid/i);
+    }
   });
 });

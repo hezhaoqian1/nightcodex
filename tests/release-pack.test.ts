@@ -3628,4 +3628,28 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpMutual, { recursive: true, force: true });
     }
   });
+
+  it('Commit 25d (Retro F4): parseAndValidateDeterministicTarGz & buildDeterministicTarGz neutralize Buffers with own throwing getters (zero raw TypeError)', () => {
+    const poisoned = Buffer.from([0x1f, 0x8b, 0x08]);
+    Object.defineProperty(poisoned, 'byteLength', {
+      configurable: true,
+      get() {
+        throw new TypeError('pack-byteLength-boom');
+      },
+    });
+    expect(() => {
+      try {
+        parseAndValidateDeterministicTarGz(poisoned);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid|not a valid gzip/i);
+
+    const gzFromPoisoned = buildDeterministicTarGz([{ path: 'a.txt', content: poisoned }]);
+    expect(gzFromPoisoned.byteLength).toBeGreaterThan(0);
+    const parsed = parseAndValidateDeterministicTarGz(gzFromPoisoned);
+    expect(parsed.files[0]?.content.equals(Buffer.from([0x1f, 0x8b, 0x08]))).toBe(true);
+  });
 });

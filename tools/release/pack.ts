@@ -22,6 +22,7 @@ import {
   safeReadProp,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
+  toSafeBufferView,
   validateCliArgv,
   validateWindowsPathPrefix,
   validateWindowsPathSegments,
@@ -820,13 +821,14 @@ export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buff
     }
     const rawPath: unknown = safeReadProp(entry, 'path', `archive entries[${idx}].path`);
     const rawContent: unknown = safeReadProp(entry, 'content', `archive entries[${idx}].content`);
-    if (typeof rawPath !== 'string' || !isSafeBuffer(rawContent)) {
+    const safeContent = toSafeBufferView(rawContent);
+    if (typeof rawPath !== 'string' || safeContent === null) {
       throw new Error(
         `Invalid archive entry "${formatUntrustedValue(entry)}" (expected { path: string, content: Buffer }).`,
       );
     }
     const entryPath = rawPath;
-    const entryContent = rawContent;
+    const entryContent = safeContent;
     validateSafeArchiveRelPath(entryPath, false);
     if (seenPaths.has(entryPath)) {
       throw new Error(`Duplicate archive entry path "${entryPath}".`);
@@ -983,15 +985,16 @@ function assertAllZeroSlice(buf: Buffer, offset: number, length: number, label: 
 }
 
 function parseAndValidateDeterministicTarGzInternal(
-  gzBuffer: Buffer,
+  rawGzBuffer: Buffer,
   maxUncompressedBytes: number = DEFAULT_MAX_UNCOMPRESSED_BYTES,
 ): { readonly parsed: ParsedDeterministicArchive; readonly uncompressedTarBytes: number } {
   if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
     throw new Error(`Invalid maxUncompressedBytes "${formatUntrustedValue(maxUncompressedBytes)}" (expected positive safe integer).`);
   }
-  if (!isSafeBuffer(gzBuffer)) {
+  const gzBuffer = toSafeBufferView(rawGzBuffer);
+  if (gzBuffer === null) {
     throw new Error(
-      `Invalid gzip archive buffer "${formatUntrustedValue(gzBuffer)}" (expected Buffer).`,
+      `Invalid gzip archive buffer "${formatUntrustedValue(rawGzBuffer)}" (expected Buffer).`,
     );
   }
   if (

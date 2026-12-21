@@ -1395,5 +1395,14 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
     expect(md).toContain('| -0.0001 kB | 100.00 kB |');
     expect(md).toContain('| 100.0004 kB | 100.00 kB |');
     expect(md).toContain('| 99.9996 kB | 99.9999 kB |');
+
+    // Commit 25d (Retro F7): non-finite buildDurationMs renders "n/a" (never "n/a ms") in both human and Markdown reports
+    const nanDurRep = { ...baseRep, buildDurationMs: Number.NaN };
+    const nanHuman = formatAnalyzeHumanReport(nanDurRep);
+    const nanMd = formatAnalyzeMarkdownReport(nanDurRep);
+    expect(nanHuman).not.toContain('n/a ms');
+    expect(nanHuman).toContain(', n/a, write=false)');
+    expect(nanMd).not.toContain('n/a ms');
+    expect(nanMd).toContain(', n/a, in-memory `write: false`)');
   });
 });

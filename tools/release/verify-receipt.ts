@@ -12,11 +12,11 @@ import {
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
-  isSafeBuffer,
   parseMaxBudgetPct,
   readRegularFileSafeBounded,
   safeReadDenseArray,
   safeReadProp,
+  toSafeBufferView,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
 } from './build';
@@ -953,12 +953,13 @@ export function parseVerifyReceiptCliArgs(
 }
 
 export function inspectPngHeaderBuffer(
-  buf: Buffer,
+  rawBuf: Buffer,
 ): { readonly ok: true; readonly info: PngHeaderInfo } | { readonly ok: false; readonly error: string } {
-  if (!isSafeBuffer(buf)) {
+  const buf = toSafeBufferView(rawBuf);
+  if (buf === null) {
     return {
       ok: false,
-      error: `Invalid PNG buffer "${formatUntrustedValue(buf)}" (expected Buffer).`,
+      error: `Invalid PNG buffer "${formatUntrustedValue(rawBuf)}" (expected Buffer).`,
     };
   }
   if (buf.byteLength < PNG_HEADER_BYTES) {

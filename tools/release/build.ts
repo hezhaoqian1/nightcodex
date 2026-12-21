@@ -62,6 +62,63 @@ export function isSafeBuffer(value: unknown): value is Buffer {
   }
 }
 
+const TYPED_ARRAY_PROTO: unknown = Object.getPrototypeOf(Uint8Array.prototype);
+const TYPED_ARRAY_BUFFER_GETTER =
+  typeof TYPED_ARRAY_PROTO === 'object' && TYPED_ARRAY_PROTO !== null
+    ? Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, 'buffer')?.get
+    : undefined;
+const TYPED_ARRAY_BYTE_OFFSET_GETTER =
+  typeof TYPED_ARRAY_PROTO === 'object' && TYPED_ARRAY_PROTO !== null
+    ? Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, 'byteOffset')?.get
+    : undefined;
+const TYPED_ARRAY_BYTE_LENGTH_GETTER =
+  typeof TYPED_ARRAY_PROTO === 'object' && TYPED_ARRAY_PROTO !== null
+    ? Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, 'byteLength')?.get
+    : undefined;
+const ARRAY_BUFFER_DETACHED_GETTER = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  'detached',
+)?.get;
+
+export function toSafeBufferView(value: unknown): Buffer | null {
+  if (!isSafeBuffer(value)) {
+    return null;
+  }
+  if (
+    TYPED_ARRAY_BUFFER_GETTER === undefined ||
+    TYPED_ARRAY_BYTE_OFFSET_GETTER === undefined ||
+    TYPED_ARRAY_BYTE_LENGTH_GETTER === undefined
+  ) {
+    return null;
+  }
+  try {
+    const rawBuffer: unknown = TYPED_ARRAY_BUFFER_GETTER.call(value);
+    const rawByteOffset: unknown = TYPED_ARRAY_BYTE_OFFSET_GETTER.call(value);
+    const rawByteLength: unknown = TYPED_ARRAY_BYTE_LENGTH_GETTER.call(value);
+    if (
+      (!utilTypes.isArrayBuffer(rawBuffer) && !utilTypes.isSharedArrayBuffer(rawBuffer)) ||
+      typeof rawByteOffset !== 'number' ||
+      typeof rawByteLength !== 'number' ||
+      !Number.isSafeInteger(rawByteOffset) ||
+      !Number.isSafeInteger(rawByteLength) ||
+      rawByteOffset < 0 ||
+      rawByteLength < 0
+    ) {
+      return null;
+    }
+    if (
+      utilTypes.isArrayBuffer(rawBuffer) &&
+      ARRAY_BUFFER_DETACHED_GETTER !== undefined &&
+      ARRAY_BUFFER_DETACHED_GETTER.call(rawBuffer) === true
+    ) {
+      return null;
+    }
+    return Buffer.from(rawBuffer as ArrayBufferLike, rawByteOffset, rawByteLength);
+  } catch {
+    return null;
+  }
+}
+
 export const MAX_SAFE_CLI_ARGV_LENGTH = 100_000;
 export const MAX_SAFE_RELEASE_ARRAY_LENGTH = 1_000_000;
 
@@ -128,6 +185,16 @@ export function safeReadDenseArray(
 }
 
 export function formatFiniteFixedNoNegZero(value: unknown, digits = 2): string {
+  if (
+    typeof digits !== 'number' ||
+    !Number.isSafeInteger(digits) ||
+    digits < 0 ||
+    digits > 100
+  ) {
+    throw new Error(
+      `Invalid digits "${formatUntrustedValue(digits)}" (expected integer in [0, 100]).`,
+    );
+  }
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return 'n/a';
   }
@@ -161,6 +228,12 @@ export function createMarkdownHostPathRedactor(
   exactTargets: readonly { readonly path: string | null; readonly token: string }[],
   caseInsensitivePlatform: boolean,
 ): (raw: string) => string {
+  if (typeof caseInsensitivePlatform !== 'boolean') {
+    throw new Error(
+      `Invalid caseInsensitivePlatform "${formatUntrustedValue(caseInsensitivePlatform)}" (expected boolean).`,
+    );
+  }
+  const rawTargets = safeReadDenseArray(exactTargets, 'exactTargets');
   const candidates: Array<{ readonly needle: string; readonly token: string }> = [];
   const seenNeedles = new Set<string>();
   const addVariant = (needle: string, token: string): void => {
@@ -170,18 +243,36 @@ export function createMarkdownHostPathRedactor(
     seenNeedles.add(needle);
     candidates.push({ needle, token });
   };
-  for (const target of exactTargets) {
-    if (target.path === null || target.path.length === 0) {
+  for (let i = 0; i < rawTargets.length; i += 1) {
+    const rawTarget: unknown = rawTargets[i];
+    if (!isPlainObject(rawTarget)) {
+      throw new Error(
+        `Invalid exactTargets[${i}] "${formatUntrustedValue(rawTarget)}" (expected plain object).`,
+      );
+    }
+    const rawPath: unknown = safeReadProp(rawTarget, 'path', `exactTargets[${i}].path`);
+    if (rawPath !== null && typeof rawPath !== 'string') {
+      throw new Error(
+        `Invalid exactTargets[${i}].path "${formatUntrustedValue(rawPath)}" (expected string or null).`,
+      );
+    }
+    const rawToken: unknown = safeReadProp(rawTarget, 'token', `exactTargets[${i}].token`);
+    if (typeof rawToken !== 'string') {
+      throw new Error(
+        `Invalid exactTargets[${i}].token "${formatUntrustedValue(rawToken)}" (expected string).`,
+      );
+    }
+    if (rawPath === null || rawPath.length === 0) {
       continue;
     }
-    addVariant(target.path, target.token);
-    const posix = target.path.replace(/\\/g, '/');
-    if (posix !== target.path) {
-      addVariant(posix, target.token);
+    addVariant(rawPath, rawToken);
+    const posix = rawPath.replace(/\\/g, '/');
+    if (posix !== rawPath) {
+      addVariant(posix, rawToken);
     }
-    const win = target.path.replace(/\//g, '\\');
-    if (win !== target.path && win !== posix) {
-      addVariant(win, target.token);
+    const win = rawPath.replace(/\//g, '\\');
+    if (win !== rawPath && win !== posix) {
+      addVariant(win, rawToken);
     }
   }
   candidates.sort((a, b) => b.needle.length - a.needle.length);
@@ -197,6 +288,11 @@ export function createMarkdownHostPathRedactor(
   }
 
   return (raw: string): string => {
+    if (typeof raw !== 'string') {
+      throw new Error(
+        `Invalid markdown redaction input "${formatUntrustedValue(raw)}" (expected string).`,
+      );
+    }
     let out = raw;
     for (let i = 0; i < compiledMatchers.length; i += 1) {
       const matcher = compiledMatchers[i]!;
@@ -3342,6 +3438,18 @@ export function verifyBuildOutputFromSnapshot(
   const stylesheets: string[] = [];
   const modulePreloads: string[] = [];
 
+  // Fail closed when any required artifact snapshot is null and preErrors did not already record an error for it.
+  const requiredSnapshots: ReadonlyArray<readonly [string, string | null]> = [
+    ['index.html', indexHtmlContent],
+    ['.vite/manifest.json', viteManifestRaw],
+    ['.vite/license.md', licenseText],
+  ];
+  for (const [reqLabel, reqContent] of requiredSnapshots) {
+    if (reqContent === null && !errors.some((e) => e.includes(reqLabel))) {
+      errors.push(`Missing required file: ${reqLabel}.`);
+    }
+  }
+
   if (indexHtmlContent !== null) {
     const htmlScan = scanHtmlStartTags(indexHtmlContent);
     for (const syntaxErr of htmlScan.syntaxErrors) {
@@ -5047,6 +5155,32 @@ function formatExceededBudgetUtilPct(
   return { numericPct: roundedPct, label: `>${thresholdPct}%` };
 }
 
+function resolvePassingBudgetUtilPct(
+  actual: number,
+  limit: number,
+  roundedPct: number | null,
+  thresholdPct: number,
+): number | null {
+  if (roundedPct === null || roundedPct <= thresholdPct) {
+    return roundedPct;
+  }
+  const exactPct = limit > 0 ? (actual / limit) * 100 : 0;
+  if (Number.isFinite(exactPct)) {
+    for (let digits = 3; digits <= 6; digits += 1) {
+      const candidate = Number(exactPct.toFixed(digits));
+      if (candidate <= thresholdPct) {
+        return Object.is(candidate, -0) ? 0 : candidate;
+      }
+    }
+    const floored = Math.floor(exactPct * 1_000_000) / 1_000_000;
+    if (Number.isFinite(floored) && floored <= thresholdPct) {
+      return Object.is(floored, -0) ? 0 : floored;
+    }
+    return Math.min(exactPct, thresholdPct);
+  }
+  return thresholdPct;
+}
+
 export function evaluateBudgetUtilizationCeiling(
   manifest: BuildManifest,
   maxBudgetPct: number,
@@ -5198,7 +5332,10 @@ export function evaluateBudgetUtilizationCeiling(
     const exceededFmt = exceeded
       ? formatExceededBudgetUtilPct(actualBytes, limitBytes, baseUtilPct, validatedPct)
       : null;
-    const reportedUtilPct = exceededFmt !== null ? exceededFmt.numericPct : baseUtilPct;
+    const reportedUtilPct =
+      exceededFmt !== null
+        ? exceededFmt.numericPct
+        : resolvePassingBudgetUtilPct(actualBytes, limitBytes, baseUtilPct, validatedPct);
 
     if (reportedUtilPct === null) {
       sawUnboundedRatio = true;
@@ -5214,14 +5351,19 @@ export function evaluateBudgetUtilizationCeiling(
       }
     }
     if (exceeded && exceededFmt !== null) {
+      const actualDecimalKb = bytesToDecimalKb(actualBytes);
+      const limitDecimalKb = bytesToDecimalKb(limitBytes);
+      const needsExtraKbPrecision =
+        (baseUtilPct !== null && baseUtilPct <= validatedPct) ||
+        !exceedsBudgetPct(actualDecimalKb, limitDecimalKb, validatedPct);
       const actualKbLabel =
-        baseUtilPct !== null && baseUtilPct <= validatedPct && actualBytes % 10 !== 0
+        needsExtraKbPrecision && actualBytes % 10 !== 0
           ? (actualBytes / 1000).toFixed(3)
-          : bytesToDecimalKb(actualBytes).toFixed(2);
+          : actualDecimalKb.toFixed(2);
       const limitKbLabel =
-        limitBytes % 10 !== 0 && baseUtilPct !== null && baseUtilPct <= validatedPct
+        needsExtraKbPrecision && limitBytes % 10 !== 0
           ? (limitBytes / 1000).toFixed(3)
-          : bytesToDecimalKb(limitBytes).toFixed(2);
+          : limitDecimalKb.toFixed(2);
       violations.push({
         scope,
         target,

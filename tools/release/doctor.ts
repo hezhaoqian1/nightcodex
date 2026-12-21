@@ -1785,7 +1785,9 @@ export async function runReleaseDoctor(
     }
 
     if (errors.length === 0) {
-      details.push(`Verified toolchain: ${verifiedVersions.join(', ')} + 7 entrypoints + rolldown parseSync.`);
+      details.push(
+        `Verified toolchain: ${verifiedVersions.join(', ')} + ${requiredEntrypoints.length} entrypoints + rolldown parseSync.`,
+      );
     } else {
       for (const e of errors) {
         details.push(e);

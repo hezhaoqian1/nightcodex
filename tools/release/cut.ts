@@ -4667,7 +4667,7 @@ export async function runReleaseCut(
       if (verifyOk) {
         const ceilingSuffix =
           budgetCeilingEval !== null
-            ? `, ceiling<=${budgetCeilingEval.maxBudgetPct}% (peak=${budgetCeilingEval.peakUtilizationPct !== null ? `${budgetCeilingEval.peakUtilizationPct.toFixed(2)}%` : 'n/a'})`
+            ? `, ceiling<=${budgetCeilingEval.maxBudgetPct}% (peak=${formatCutBudgetPeakPct(budgetCeilingEval.peakUtilizationPct)})`
             : '';
         steps.push({
           id: 'verify-archive',
@@ -5176,6 +5176,18 @@ function formatCutFiniteFixed(value: unknown, digits: number): string {
   return formatFiniteFixedNoNegZero(value, digits);
 }
 
+function formatCutBudgetPeakPct(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  const normalized = normalizeZero(value);
+  const fixed2 = formatFiniteFixedNoNegZero(normalized, 2);
+  if (Number(fixed2) === normalized) {
+    return `${fixed2}%`;
+  }
+  return `${String(normalized)}%`;
+}
+
 function formatCutSignedKb(value: unknown): string {
   return typeof value === 'number' && Number.isFinite(value) ? formatSignedKb(value) : 'n/a';
 }
@@ -5268,10 +5280,7 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
       );
     }
     const rawPeak = cp(cObj, 'peakUtilizationPct', 'budgetCeiling.peakUtilizationPct');
-    const peakStr =
-      typeof rawPeak === 'number' && Number.isFinite(rawPeak)
-        ? `${formatCutFiniteFixed(rawPeak, 2)}%`
-        : 'n/a';
+    const peakStr = formatCutBudgetPeakPct(rawPeak);
     const violEntries = assertCutReportDenseArray(
       cp(cObj, 'violations', 'budgetCeiling.violations'),
       'budgetCeiling.violations',
@@ -5555,9 +5564,10 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   const rawSummaryOutPath = readOwnSnapshot(rawReport, 'summaryOutPath');
   const rawBundleOut = cp(rawReport, 'bundleOut', 'bundleOut');
 
+  const fmtDur = (s: string): string => (s === 'n/a' ? 'n/a' : `${s} ms`);
   const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Cut — ${rawOk ? 'PASS' : 'FAIL'} (mode=${modeStr}, ${wallStr} ms)`,
+    `Nightcodex Release Cut — ${rawOk ? 'PASS' : 'FAIL'} (mode=${modeStr}, ${fmtDur(wallStr)})`,
   );
   if (
     rawPkgName !== null &&
@@ -5603,7 +5613,7 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   for (const step of stepsSnap) {
     const tag = step.status === 'passed' ? 'PASS' : step.status === 'failed' ? 'FAIL' : 'SKIP';
     lines.push(
-      `  [${tag}] ${step.id.padEnd(idWidth)} ${`${step.durStr} ms`.padStart(10)}  ${step.summary}`,
+      `  [${tag}] ${step.id.padEnd(idWidth)} ${fmtDur(step.durStr).padStart(10)}  ${step.summary}`,
     );
     if (step.status === 'failed') {
       for (const err of step.errors.slice(0, 8)) {
@@ -5657,14 +5667,14 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   if (rvSnap !== null) {
     lines.push('');
     lines.push(
-      `ReceiptVerify: ${rvSnap.ok ? 'PASS' : 'FAIL'} (${rvSnap.durStr} ms, mode=${rvSnap.resolutionMode}${rvSnap.shotInfo})`,
+      `ReceiptVerify: ${rvSnap.ok ? 'PASS' : 'FAIL'} (${fmtDur(rvSnap.durStr)}, mode=${rvSnap.resolutionMode}${rvSnap.shotInfo})`,
     );
   }
 
   if (bundleSnap !== null) {
     lines.push('');
     lines.push(
-      `Bundle       : ${bundleSnap.ok ? 'PASS' : 'FAIL'} (${bundleSnap.durStr} ms, files=${bundleSnap.artifactCount}${bundleSnap.shotInfo}${bundleSnap.shaSuffix})`,
+      `Bundle       : ${bundleSnap.ok ? 'PASS' : 'FAIL'} (${fmtDur(bundleSnap.durStr)}, files=${bundleSnap.artifactCount}${bundleSnap.shotInfo}${bundleSnap.shaSuffix})`,
     );
     lines.push(`  Bundle Dir : ${bundleSnap.outDir}`);
   }
@@ -6104,7 +6114,7 @@ export function formatCutMarkdownReport(
         ? sanitizeCutMdCodeSpan(`${normalizeZero(rawMaxPct)}%`)
         : 'n/a';
     const rawPeak = readOwnSnapshot(cObj, 'peakUtilizationPct');
-    const peakFixed = formatCutMdFixed(rawPeak, 2);
+    const peakFormatted = formatCutBudgetPeakPct(rawPeak);
     const violEntries = safeReadDenseArray(
       readOwnSnapshot(cObj, 'violations'),
       'release cut report.budgetCeiling.violations',
@@ -6122,7 +6132,7 @@ export function formatCutMarkdownReport(
     ceilingMdSnap = {
       ok: rawCOk,
       maxBudgetPctCode,
-      peakPctStr: peakFixed === 'n/a' ? 'n/a' : `\`${peakFixed}%\``,
+      peakPctStr: peakFormatted === 'n/a' ? 'n/a' : sanitizeCutMdCodeSpan(peakFormatted),
       evaluatedCountStr: formatCutMdCount(readOwnSnapshot(cObj, 'evaluatedEntryCount')),
       rawViolationTexts,
       totalViolationCount: violEntries.length,

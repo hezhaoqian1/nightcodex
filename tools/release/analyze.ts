@@ -2935,6 +2935,11 @@ function formatFixed(value: unknown, digits: 1 | 2): string {
   return formatFiniteFixedNoNegZero(value, digits);
 }
 
+function formatDurationMs(value: unknown, digits: 1 | 2): string {
+  const formatted = formatFixed(value, digits);
+  return formatted === 'n/a' ? 'n/a' : `${formatted} ms`;
+}
+
 function formatSignedHeadroomKb(rawHeadroomBytes: number): string {
   if (!Number.isFinite(rawHeadroomBytes)) {
     return 'n/a';
@@ -3351,7 +3356,7 @@ export function formatAnalyzeHumanReport(report: ReleaseAnalyzeReport): string {
   const lines: string[] = [];
 
   lines.push(
-    `Nightcodex Release Bundle Analysis — ${snap.ok ? 'PASS' : 'FAIL'} (${snap.metadata.packageName}@${snap.metadata.packageVersion}, Vite ${snap.metadata.viteVersion}, Phaser ${snap.metadata.phaserVersion}, ${formatFixed(snap.buildDurationMs, 2)} ms, write=false)`,
+    `Nightcodex Release Bundle Analysis — ${snap.ok ? 'PASS' : 'FAIL'} (${snap.metadata.packageName}@${snap.metadata.packageVersion}, Vite ${snap.metadata.viteVersion}, Phaser ${snap.metadata.phaserVersion}, ${formatDurationMs(snap.buildDurationMs, 2)}, write=false)`,
   );
   lines.push(
     `Totals     : JS=${formatFixed(snap.totals.jsDecimalKb, 2)} kB (gzip9 ${formatFixed(snap.totals.jsGzipDecimalKb, 2)} kB, ${snap.totals.jsChunkCount} chunks, ${snap.totals.moduleCount} modules) | CSS=${formatFixed(snap.totals.cssDecimalKb, 2)} kB (gzip9 ${formatFixed(snap.totals.cssGzipDecimalKb, 2)} kB)`,
@@ -3600,7 +3605,7 @@ export function formatAnalyzeMarkdownReport(
   lines.push(`# Nightcodex Release Bundle Analysis — ${statusTag}`);
   lines.push('');
   lines.push(
-    `- **Status**: \`${statusTag}\` (${sanitizeMdCodeSpan(`${cleanText(snap.metadata.packageName)}@${cleanText(snap.metadata.packageVersion)}`)}, Vite ${sanitizeMdCodeSpan(cleanText(snap.metadata.viteVersion))}, Phaser ${sanitizeMdCodeSpan(cleanText(snap.metadata.phaserVersion))}, ${formatFixed(snap.buildDurationMs, 2)} ms, in-memory \`write: false\`)`,
+    `- **Status**: \`${statusTag}\` (${sanitizeMdCodeSpan(`${cleanText(snap.metadata.packageName)}@${cleanText(snap.metadata.packageVersion)}`)}, Vite ${sanitizeMdCodeSpan(cleanText(snap.metadata.viteVersion))}, Phaser ${sanitizeMdCodeSpan(cleanText(snap.metadata.phaserVersion))}, ${formatDurationMs(snap.buildDurationMs, 2)}, in-memory \`write: false\`)`,
   );
   lines.push(
     `- **Totals**: JS \`${formatFixed(snap.totals.jsDecimalKb, 2)} kB\` (gzip9 \`${formatFixed(snap.totals.jsGzipDecimalKb, 2)} kB\`, \`${snap.totals.jsChunkCount}\` chunks, \`${snap.totals.moduleCount}\` modules) | CSS \`${formatFixed(snap.totals.cssDecimalKb, 2)} kB\` (gzip9 \`${formatFixed(snap.totals.cssGzipDecimalKb, 2)} kB\`)`,
