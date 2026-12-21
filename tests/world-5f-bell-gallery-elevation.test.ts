@@ -879,7 +879,8 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
   it('1. builds monumental 2x2 bell-pavilion resonator slabs (positive & negative coords), inlaid tuning-node clasps & 45° major keystones, lifts unlit readability, and locks anti-inversion + WCAG AA / CVD', () => {
     const theme5 = FLOOR_THEMES[5];
     const p5 = theme5.palette;
-    const chamferStyle = withAlpha(p5.wallTrimStrong, 0.09);
+    const nwChamferStyle = withAlpha(p5.wallTrimStrong, 0.06);
+    const claspStyle = withAlpha(p5.wallTrimStrong, 0.07);
 
     // 1a. Verify 2x2 tile-quad parity across BOTH positive (0..7) and negative (-8..-1) world coords
     for (const [windowLabel, baseX, baseY] of [
@@ -911,7 +912,7 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
           const hasOuterNWBevel = rec.segs.some(
             (s) =>
               s.mode === 'stroke' &&
-              s.style === chamferStyle &&
+              s.style === nwChamferStyle &&
               ((Math.abs(s.y0 - s.y1) < 1e-4 && s.y0 < 3.0) ||
                 (Math.abs(s.x0 - s.x1) < 1e-4 && s.x0 < 3.0)),
           );
@@ -921,7 +922,7 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
           const bracketSegs = rec.segs.filter(
             (s) =>
               s.mode === 'stroke' &&
-              s.style === chamferStyle &&
+              s.style === claspStyle &&
               ((Math.abs(s.y0 - s.y1) < 1e-4 &&
                 ((s.y0 >= 48 * 0.075 && s.y0 <= 48 * 0.125) || (s.y0 >= 48 * 0.875 && s.y0 <= 48 * 0.925))) ||
                 (Math.abs(s.x0 - s.x1) < 1e-4 &&
@@ -939,7 +940,7 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
           const diagKeystones = rec.segs.filter(
             (s) =>
               s.mode === 'stroke' &&
-              s.style === chamferStyle &&
+              s.style === claspStyle &&
               Math.abs(Math.abs(s.x1 - s.x0) - Math.abs(s.y1 - s.y0)) < 0.15 &&
               Math.hypot(s.x1 - s.x0, s.y1 - s.y0) > 2.5,
           );
@@ -1051,8 +1052,8 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
   it('2. sculpts 5F corridors with dark sunken sound-trough gutters, silver-violet curbs, twin central resonator spine & rhythmic transverse sleeper ribs with clean room-vs-corridor separation across 16..64px', () => {
     const theme5 = FLOOR_THEMES[5];
     const p5 = theme5.palette;
-    const curbStyle = withAlpha(p5.wallTrimStrong, 0.16);
-    const spineStyle = withAlpha(p5.wallTrimStrong, 0.09);
+    const curbStyle = withAlpha(p5.wallTrimStrong, 0.07);
+    const spineStyle = withAlpha(p5.wallTrimStrong, 0.05);
 
     let roomHorizEdge = 0;
     let roomVertEdge = 0;
@@ -1374,13 +1375,14 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
     // 5b. Zero .xx5 centipixel drift across EVERY integer size [48..64] on ALL endpoints (x0/y0/x1/y1),
     //     arcs (cx/cy), and new styles (room bevels, crackInk@0.62 grooves/clasps, diagonal keystones;
     //     corridor gutters, curbs, crackInk@0.6 spine, accentMid@0.3 & wallShadowInk ribs; wall-cap v1).
-    const roomChamferStyle = withAlpha(p5.wallTrimStrong, 0.09);
-    const corrCurbStyle = withAlpha(p5.wallTrimStrong, 0.16);
-    const spineStyle = withAlpha(p5.wallTrimStrong, 0.09);
+    const roomNwChamferStyle = withAlpha(p5.wallTrimStrong, 0.06);
+    const roomClaspStyle = withAlpha(p5.wallTrimStrong, 0.07);
+    const corrCurbStyle = withAlpha(p5.wallTrimStrong, 0.07);
+    const spineStyle = withAlpha(p5.wallTrimStrong, 0.05);
     const corniceStyle = withAlpha(p5.wallTrimStrong, 0.68);
     const roomGrooveStyle = withAlpha(p5.crackInk, 0.62);
     const corrSpineGrooveStyle = withAlpha(p5.crackInk, 0.6);
-    const corrRibMidStyle = withAlpha(p5.accentMid, 0.3);
+    const corrRibMidStyle = withAlpha(p5.accentMid, 0.18);
 
     const assertZeroDriftSeg = (sb: RecordedSeg, ss: RecordedSeg, ctxLabel: string): void => {
       for (const v of [sb.x0, sb.y0, sb.x1, sb.y1]) {
@@ -1410,7 +1412,7 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
           drawThemedFloorSurface(base.ctx, theme5, gx, gy, 0, 0, sz, 'none');
           drawThemedFloorSurface(shifted.ctx, theme5, gx, gy, 137, 513, sz, 'none');
           const isNewRoomSeg = (s: RecordedSeg, ox: number, oy: number): boolean => {
-            if (s.style === roomChamferStyle) return true; // includes NW bevel, clasps, AND 45° diagonal keystones
+            if (s.style === roomNwChamferStyle || s.style === roomClaspStyle) return true; // includes NW bevel, clasps, AND 45° diagonal keystones
             if (s.style === roomGrooveStyle) {
               // Exclude the two pre-existing perimeter mortar seams along y=oy+halfMortar & x=ox+halfMortar
               const isTopMortar = Math.abs(s.y0 - (oy + halfMortar)) < 1e-4 && Math.abs(s.y1 - (oy + halfMortar)) < 1e-4;
@@ -1628,10 +1630,10 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
   it('6a. [P1-1][P1-3] enforces 5F corridor transverse rib, curb & central spine clearances across 12..64px', () => {
     const theme5 = FLOOR_THEMES[5];
     const p5 = theme5.palette;
-    const chamferStyle = withAlpha(p5.wallTrimStrong, 0.16);
-    const spineInnerStyle = withAlpha(p5.wallTrimStrong, 0.09);
+    const chamferStyle = withAlpha(p5.wallTrimStrong, 0.07);
+    const spineInnerStyle = withAlpha(p5.wallTrimStrong, 0.05);
     const spineGrooveStyle = withAlpha(p5.crackInk, 0.6);
-    const ribMidStyle = withAlpha(p5.accentMid, 0.3);
+    const ribMidStyle = withAlpha(p5.accentMid, 0.18);
 
     // 6a [P1-1] + [P1-3 Corridor]: Corridor transverse ribs, curbs, and central spine clearances across 12..64px
     const corrSizes = [12, 16, 24, 32, 48, 56, 64] as const;
@@ -1801,7 +1803,8 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
   it('6b. [P1-3] enforces 5F room 2x2 slab bevel/groove vs mortar, medallion & clasp clearances across 12..64px', () => {
     const theme5 = FLOOR_THEMES[5];
     const p5 = theme5.palette;
-    const chamferStyle = withAlpha(p5.wallTrimStrong, 0.09);
+    const nwChamferStyle = withAlpha(p5.wallTrimStrong, 0.06);
+    const claspStyle = withAlpha(p5.wallTrimStrong, 0.07);
     const roomGrooveStyle = withAlpha(p5.crackInk, 0.62);
     const minorOuterStyle = withAlpha(p5.crackInk, 0.54);
 
@@ -1834,11 +1837,11 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
             Math.abs(s.y0 - sz) < 1e-4 ||
             Math.abs(s.y1 - sz) < 1e-4;
 
-          const slabBevels = rec.segs.filter((s) => isOrtho(s) && s.style === chamferStyle && touchesTileEdge(s));
+          const slabBevels = rec.segs.filter((s) => isOrtho(s) && s.style === nwChamferStyle && touchesTileEdge(s));
           const slabGrooves = rec.segs.filter(
             (s) => isOrtho(s) && s.style === roomGrooveStyle && !isPerimeterMortar(s) && touchesTileEdge(s),
           );
-          const claspSilver = rec.segs.filter((s) => isOrtho(s) && s.style === chamferStyle && !touchesTileEdge(s));
+          const claspSilver = rec.segs.filter((s) => isOrtho(s) && s.style === claspStyle && !touchesTileEdge(s));
           const claspShadow = rec.segs.filter(
             (s) => isOrtho(s) && s.style === roomGrooveStyle && !isPerimeterMortar(s) && !touchesTileEdge(s),
           );
@@ -2096,7 +2099,7 @@ describe('[Commit 212][WORLD-VIS-5F-BELL-GALLERY-RESONANCE-ELEVATION] 5F Resonan
   it('6e. [P2-3][P2-1] normalizes fractional gridX/gridY parity, removes dead bell_arc branch & enforces nextTileRng() invariance across 1..64px', () => {
     const theme5 = FLOOR_THEMES[5];
     const p5 = theme5.palette;
-    const chamferStyle = withAlpha(p5.wallTrimStrong, 0.09);
+    const chamferStyle = withAlpha(p5.wallTrimStrong, 0.06);
     const roomGrooveStyle = withAlpha(p5.crackInk, 0.62);
     const minorOuterStyle = withAlpha(p5.crackInk, 0.54);
 

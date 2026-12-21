@@ -365,7 +365,7 @@ const EXPECTED_1F_PIGMENTS = Object.freeze({
   relicSecondary: '#002D2E',
   elitePrimary: '#521705',
   eliteSecondary: '#432407',
-  bossPrimary: '#581007',
+  bossPrimary: '#510000',
   bossSecondary: '#422200',
 });
 
