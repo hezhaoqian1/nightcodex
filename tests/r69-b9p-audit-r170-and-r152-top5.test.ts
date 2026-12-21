@@ -832,7 +832,7 @@ describe('[R69-B9P / 16781 R152 Top-5] Live Chromium UX polish across popovers, 
     expect(/\.nc-coach-text\s*\{([^}]*)\}/.exec(css)?.[1] ?? '').toMatch(/text-wrap:\s*pretty/);
     expect(/\.nc-sanctuary-effect-text\s*\{([^}]*)\}/.exec(css)?.[1] ?? '').toMatch(/text-wrap:\s*pretty/);
     expect(css).toMatch(
-      /\.nc-basecamp-loadout-detail\.nc-basecamp-loadout-detail--structured\s*>\s*\.nc-basecamp-loadout-detail-line\s*\{[^}]*line-height:\s*1\.12/,
+      /\.nc-basecamp-loadout-section\s*>\s*\.nc-basecamp-loadout-detail\.nc-basecamp-loadout-detail--structured\s*>\s*\.nc-basecamp-loadout-detail-line\s*\{[^}]*line-height:\s*1\.12/,
     );
 
     activeEnv = installFakeDom();

@@ -16120,13 +16120,14 @@
     scroll-padding-block: 4px;
   }
 
-  /* R69-B9K (16781 R147 #5) + R69-B9P (16781 R152 #5): 1.12 child line-height + subtle 2px upside/downside separation gives 6-line 夜巡竹灯 >= 8px bottom cushion inside locked 91px box */
+  /* R69-B9K (16781 R147 #5): Preserve 1.15 baseline on .nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line (r69-b9k:974) */
   .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line {
-    line-height: 1.12;
+    line-height: 1.15;
   }
 
-  .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line--downside {
-    margin-top: 2px;
+  /* R69-B9P (16781 R152 #5 / R153 #3): Tighten 720p structured detail child line-height to 1.12 (0px downside top-margin) so 6-line 夜巡竹灯 gains >= 6.4px bottom cushion inside locked 91px box */
+  .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured > .nc-basecamp-loadout-detail-line {
+    line-height: 1.12;
   }
 
   .nc-basecamp-shell > .nc-basecamp-harvest[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
