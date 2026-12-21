@@ -32910,8 +32910,8 @@ function snapshotEnemyWithScalars(
   const safeSpd = typeof rawSpd === 'number' && Number.isFinite(rawSpd) ? rawSpd : 0;
   const rawSkillIds = readPropSafe(enemy, 'skillIds');
   const safeSkillIds: readonly string[] =
-    rawSkillIds !== SAFE_PROP_READ_FAILED && isSafeArray(rawSkillIds)
-      ? (rawSkillIds as readonly string[])
+    rawSkillIds !== SAFE_PROP_READ_FAILED
+      ? snapshotBoundedSkillIds(rawSkillIds)
       : EMPTY_SKILL_IDS_VIEW;
   const rawAffixes = readPropSafe(enemy, 'affixes');
   const safeAffixes: readonly string[] =
