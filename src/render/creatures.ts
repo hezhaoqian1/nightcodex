@@ -6443,8 +6443,8 @@ export function prewarmCreatureRenderer(
   for (let i = 0; i < sizesLimit; i += 1) {
     if (!safeCreatureHasIndex(sizes, i)) continue;
     const s = safeCreatureProp<unknown>(sizes, String(i), Number.NaN);
-    if (typeof s === 'number' && Number.isFinite(s) && s > 0 && s <= MAX_RENDER_CANVAS_SIZE) {
-      validSizes.push(s);
+    if (typeof s === 'number' && Number.isFinite(s) && s > 0 && Number.isFinite(s * 2)) {
+      validSizes.push(Math.min(MAX_RENDER_CANVAS_SIZE, s));
     }
   }
   if (validSizes.length === 0) {

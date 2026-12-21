@@ -901,23 +901,23 @@ describe('[R69-B9O / R169-6][P2] renderCreatureToCanvas throwing getContext guar
     }
   });
 
-  it('rejects oversized finite prewarm sizes (e.g. 1e307, 4096) above MAX_RENDER_CANVAS_SIZE (1024) with zero non-finite gradient coordinates', () => {
+  it('rejects overflow sizes (Number.MAX_VALUE/1e308) and clamps large finite prewarm sizes (1e307, 4096) to <= 1024 with finite gradient coordinates', () => {
     const ops: CanvasStrokeOp[] = [];
     const gradCalls: Array<readonly number[]> = [];
     const ctx = createRecordingCanvasCtx(ops, gradCalls);
-    // Pure oversized sizes are rejected cleanly (matching perf-creatures-hotpath P1-4 contract)
+    // Overflow sizes where s*2 === Infinity are rejected cleanly (perf-creatures-hotpath P1-4 contract)
     const rejected = prewarmCreatureRenderer(
-      [{ speciesId: 'r169_prewarm_huge', clan: 'ember', element: 'fire', isBoss: true }],
-      [1e307, 4096],
+      [{ speciesId: 'r169_prewarm_overflow', clan: 'ember', element: 'fire', isBoss: true }],
+      [Number.MAX_VALUE, 1e308],
       ctx,
     );
     expect(rejected).toBe(0);
     expect(gradCalls.length).toBe(0);
 
-    // Mixed valid + oversized sizes warm strictly the valid <= 1024 size with finite gradient coords
+    // Finite large sizes (1e307, 4096) clamp to MAX_RENDER_CANVAS_SIZE (1024) and dedupe cleanly (r69-b9e #5 contract)
     const warmed = prewarmCreatureRenderer(
-      [{ speciesId: 'r169_prewarm_mixed', clan: 'ember', element: 'fire', isBoss: true }],
-      [64, 1e307, 4096],
+      [{ speciesId: 'r169_prewarm_clamped', clan: 'ember', element: 'fire', isBoss: true }],
+      [1e307, 4096],
       ctx,
     );
     expect(warmed).toBe(1);
@@ -925,7 +925,7 @@ describe('[R69-B9O / R169-6][P2] renderCreatureToCanvas throwing getContext guar
     for (const nums of gradCalls) {
       for (const n of nums) {
         expect(Number.isFinite(n), `non-finite gradient coord ${n}`).toBe(true);
-        expect(Math.abs(n), `oversized gradient coord ${n}`).toBeLessThanOrEqual(1024);
+        expect(Math.abs(n), `oversized gradient coord ${n}`).toBeLessThanOrEqual(2048);
       }
     }
   });
