@@ -5031,7 +5031,11 @@ export function aggregateProbeTelemetry(
     }
     if (lt.gameplayEvents !== undefined) {
       const events = lt.gameplayEvents;
-      if (!Array.isArray(events) || events.length > lt.gameplayCount) {
+      if (
+        !Array.isArray(events) ||
+        events.length > lt.gameplayCount ||
+        (lt.gameplayCount > 0 && events.length === 0)
+      ) {
         return false;
       }
       let evSum = 0;
@@ -5185,7 +5189,11 @@ export function aggregateProbeTelemetry(
     }
     if (fp.slowFramesOver50ms !== undefined) {
       const slowFrames = fp.slowFramesOver50ms;
-      if (!Array.isArray(slowFrames) || slowFrames.length > fp.over50ms) {
+      if (
+        !Array.isArray(slowFrames) ||
+        slowFrames.length > fp.over50ms ||
+        (fp.over50ms > 0 && slowFrames.length === 0)
+      ) {
         return false;
       }
       let sfMax = 0;
@@ -5213,7 +5221,7 @@ export function aggregateProbeTelemetry(
         }
         if (deltaMs > sfMax) sfMax = deltaMs;
       }
-      if (slowFrames.length === fp.over50ms && fp.over50ms > 0) {
+      if (fp.over50ms > 0 && slowFrames.length > 0) {
         if (Math.abs(sfMax - fp.maxFrameMs) > 0.05) {
           return false;
         }
