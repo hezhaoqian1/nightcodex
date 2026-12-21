@@ -4174,9 +4174,9 @@ function buildDoorwayThresholdStyleMap(): DoorwayThresholdStyleMap {
     1: Object.freeze({
       substrateVisible: p1.floorBase,
       substrateExplored: blendOpaqueHex(p1.abyssBg, p1.floorBase, 0.5),
-      backing: withAlpha(p1.wallShadowInk, 0.65),
+      backing: withAlpha(p1.wallShadowInk, 0.8),
       mortar: withAlpha(p1.crackInk, 0.72),
-      primary: withAlpha(p1.wallTrimStrong, 0.34),
+      primary: withAlpha(p1.wallTrimStrong, 0.345),
       secondary: withAlpha(p1.wallTrimSubtle, 0.34),
     }),
     2: Object.freeze({
@@ -4197,7 +4197,7 @@ function buildDoorwayThresholdStyleMap(): DoorwayThresholdStyleMap {
     4: Object.freeze({
       substrateVisible: p4.floorBase,
       substrateExplored: blendOpaqueHex(p4.abyssBg, p4.floorBase, 0.5),
-      backing: withAlpha(p4.crackInk, 0.78),
+      backing: withAlpha(p4.wallShadowInk, 0.78),
       primary: withAlpha(p4.wallTrimStrong, 0.32),
       secondary: withAlpha(p4.accentMid, 0.2),
     }),
@@ -4396,16 +4396,17 @@ function drawDoorwayThresholdSill(
       ctx.stroke();
 
       const chamferStartV = Math.max(thinHalf, depth - chamfer);
+      const bolsterTopV = thinLw;
       ctx.strokeStyle = styles.secondary;
       ctx.lineWidth = thinLw;
       ctx.beginPath();
       thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, chamferStartV);
       thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, depth - thinHalf);
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, thinHalf);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, bolsterTopV);
       thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, depth - thinHalf);
       thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, chamferStartV);
       thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth - thinHalf);
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, thinHalf);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, bolsterTopV);
       thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth - thinHalf);
       ctx.stroke();
     } else if (floor === 2) {
@@ -4469,7 +4470,11 @@ function drawDoorwayThresholdSill(
       thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, depth - thinHalf);
       ctx.stroke();
 
-      const studLw = Math.min(depth * 0.48, Math.max(1.0, tileSize * 0.04));
+      const studLw = Math.min(
+        depth * 0.48,
+        Math.max(0.4, depth - thinLw * 2),
+        Math.max(1.0, tileSize * 0.04),
+      );
       const studHalfLen = Math.max(0.6, Math.min(1.4, tileSize * 0.025));
       const vMid = depth * 0.5;
       const uStud0 = tileSize * 0.28;
@@ -4491,19 +4496,21 @@ function drawDoorwayThresholdSill(
       ctx.fillStyle = styles.backing;
       thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
 
+      const barTopV = thinLw;
+      const barBotV = depth - medHalf;
       ctx.strokeStyle = styles.primary;
       ctx.lineWidth = medLw;
       ctx.beginPath();
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + medHalf, medHalf);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + medHalf, depth - medHalf);
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.28, medHalf);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.28, depth - medHalf);
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.5, medHalf);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.5, depth - medHalf);
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.72, medHalf);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.72, depth - medHalf);
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - medHalf, medHalf);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - medHalf, depth - medHalf);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + medHalf, barTopV);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + medHalf, barBotV);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.28, barTopV);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.28, barBotV);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.5, barTopV);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.5, barBotV);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.72, barTopV);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.72, barBotV);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - medHalf, barTopV);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - medHalf, barBotV);
       ctx.stroke();
 
       ctx.strokeStyle = styles.secondary;
@@ -4518,11 +4525,13 @@ function drawDoorwayThresholdSill(
       ctx.fillStyle = styles.backing;
       thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
 
+      const resonanceCenterV = Math.min(depth * 0.5, depth - thinLw - thinHalf);
+      const notchCtrlV = Math.min(depth - thinHalf, depth * 2 - thinLw * 3.5);
       ctx.strokeStyle = styles.secondary;
       ctx.lineWidth = thinLw;
       ctx.beginPath();
-      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + tileSize * 0.08, depth * 0.5);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - tileSize * 0.08, depth * 0.5);
+      thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + tileSize * 0.08, resonanceCenterV);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - tileSize * 0.08, resonanceCenterV);
       thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.22, thinHalf);
       thresholdQuadCurveTo(
         ctx,
@@ -4531,7 +4540,7 @@ function drawDoorwayThresholdSill(
         tileSize,
         edge,
         tileSize * 0.32,
-        depth - thinHalf,
+        notchCtrlV,
         tileSize * 0.42,
         thinHalf,
       );
@@ -4543,7 +4552,7 @@ function drawDoorwayThresholdSill(
         tileSize,
         edge,
         tileSize * 0.68,
-        depth - thinHalf,
+        notchCtrlV,
         tileSize * 0.78,
         thinHalf,
       );
@@ -4557,13 +4566,14 @@ function drawDoorwayThresholdSill(
       ctx.stroke();
 
       const pinOffset = medHalf + tileSize * 0.02;
+      const pinBotV = depth - thinLw;
       ctx.strokeStyle = styles.primary;
       ctx.lineWidth = medLw;
       ctx.beginPath();
       thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + pinOffset, medHalf);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + pinOffset, depth - medHalf);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + pinOffset, pinBotV);
       thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - pinOffset, medHalf);
-      thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - pinOffset, depth - medHalf);
+      thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - pinOffset, pinBotV);
       ctx.stroke();
     }
   } finally {
