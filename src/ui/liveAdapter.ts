@@ -25795,25 +25795,59 @@ export function projectSimBattleEvents(
 const MIRROR_HIT_LABEL_RE = /^命中\s+(\d+)(.*)$/;
 const MIRROR_CRIT_LABEL_RE = /^暴击\s+(\d+)(.*)$/;
 
+interface SafeMirrorUnitRef {
+  readonly instanceId: string;
+  readonly name: string;
+}
+
 function hasMirrorSpeciesCollision(
   allies: readonly UnitView[] | undefined,
   foes: readonly UnitView[] | undefined,
 ): boolean {
-  if (!allies || !foes || allies.length === 0 || foes.length === 0) return false;
-  for (let i = 0; i < allies.length; i += 1) {
-    const n = allies[i]!.name;
-    if (n.length === 0) continue;
-    for (let j = 0; j < foes.length; j += 1) {
-      if (foes[j]!.name === n) return true;
+  const allyLen = readBoundedArrayScanLen(allies, MAX_TURN_END_PARTY_SCAN_VIEW);
+  const foeLen = readBoundedArrayScanLen(foes, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+  if (allyLen === 0 || foeLen === 0) return false;
+  const alliesArr = allies as readonly unknown[];
+  const foesArr = foes as readonly unknown[];
+  for (let i = 0; i < allyLen; i += 1) {
+    const rawAlly = readOwnArrayElemSafe(alliesArr, i);
+    if (!isNonArrayObjectSafe(rawAlly)) continue;
+    const allyName = readPropSafe(rawAlly, 'name');
+    if (typeof allyName !== 'string' || allyName.length === 0) continue;
+    for (let j = 0; j < foeLen; j += 1) {
+      const rawFoe = readOwnArrayElemSafe(foesArr, j);
+      if (!isNonArrayObjectSafe(rawFoe)) continue;
+      const foeName = readPropSafe(rawFoe, 'name');
+      if (typeof foeName === 'string' && foeName === allyName) return true;
     }
   }
   return false;
 }
 
+function snapshotSafeMirrorUnits(
+  rawUnits: readonly UnitView[] | undefined,
+  maxScan: number,
+): readonly SafeMirrorUnitRef[] {
+  const scanLen = readBoundedArrayScanLen(rawUnits, maxScan);
+  if (scanLen === 0) return [];
+  const arr = rawUnits as readonly unknown[];
+  const out: SafeMirrorUnitRef[] = [];
+  for (let i = 0; i < scanLen; i += 1) {
+    const raw = readOwnArrayElemSafe(arr, i);
+    if (!isNonArrayObjectSafe(raw)) continue;
+    const rawId = readPropSafe(raw, 'instanceId');
+    const rawName = readPropSafe(raw, 'name');
+    if (typeof rawId === 'string' && rawId.length > 0 && typeof rawName === 'string' && rawName.length > 0) {
+      out.push({ instanceId: rawId, name: rawName });
+    }
+  }
+  return out;
+}
+
 function disambiguateCombatLogEventForMirror(
   ev: BattleEventView,
-  allies: readonly UnitView[] | undefined,
-  foes: readonly UnitView[] | undefined,
+  safeAllies: readonly SafeMirrorUnitRef[],
+  safeFoes: readonly SafeMirrorUnitRef[],
   hasMirror: boolean,
 ): BattleEventView {
   const sameUid = ev.sourceId !== null && ev.targetId !== null && ev.sourceId === ev.targetId;
@@ -25822,34 +25856,30 @@ function disambiguateCombatLogEventForMirror(
   if (!hasMirror && !isSelfAttack) return ev;
   const findUnit = (uid: string | null): { readonly side: 'ally' | 'foe'; readonly name: string } | null => {
     if (!uid) return null;
-    if (allies) {
-      for (let i = 0; i < allies.length; i += 1) {
-        if (allies[i]!.instanceId === uid && allies[i]!.name.length > 0) {
-          return { side: 'ally', name: allies[i]!.name };
-        }
+    for (let i = 0; i < safeAllies.length; i += 1) {
+      if (safeAllies[i]!.instanceId === uid) {
+        return { side: 'ally', name: safeAllies[i]!.name };
       }
     }
-    if (foes) {
-      for (let j = 0; j < foes.length; j += 1) {
-        if (foes[j]!.instanceId === uid && foes[j]!.name.length > 0) {
-          return { side: 'foe', name: foes[j]!.name };
-        }
+    for (let j = 0; j < safeFoes.length; j += 1) {
+      if (safeFoes[j]!.instanceId === uid) {
+        return { side: 'foe', name: safeFoes[j]!.name };
       }
     }
     return null;
   };
   const isMirrorName = (name: string): boolean => {
-    if (!hasMirror || !allies || !foes || name.length === 0) return false;
+    if (!hasMirror || safeAllies.length === 0 || safeFoes.length === 0 || name.length === 0) return false;
     let inA = false;
-    for (let i = 0; i < allies.length; i += 1) {
-      if (allies[i]!.name === name) {
+    for (let i = 0; i < safeAllies.length; i += 1) {
+      if (safeAllies[i]!.name === name) {
         inA = true;
         break;
       }
     }
     if (!inA) return false;
-    for (let j = 0; j < foes.length; j += 1) {
-      if (foes[j]!.name === name) return true;
+    for (let j = 0; j < safeFoes.length; j += 1) {
+      if (safeFoes[j]!.name === name) return true;
     }
     return false;
   };
@@ -25905,6 +25935,14 @@ function projectSimBattleAndCombatLogEvents(
     const turnField: { readonly turn?: number } =
       eventTurn !== undefined ? { turn: eventTurn } : {};
     const hasMirror = hasMirrorSpeciesCollision(allies, foes);
+    let safeAllies: readonly SafeMirrorUnitRef[] | undefined;
+    let safeFoes: readonly SafeMirrorUnitRef[] | undefined;
+    const ensureSafeMirrorSnapshots = (): void => {
+      if (safeAllies === undefined) {
+        safeAllies = snapshotSafeMirrorUnits(allies, MAX_TURN_END_PARTY_SCAN_VIEW);
+        safeFoes = snapshotSafeMirrorUnits(foes, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+      }
+    };
     const recentEvents: BattleEventView[] = [];
     let combatLogEvents: BattleEventView[] | undefined;
     for (let i = 0; i < scanCount; i += 1) {
@@ -25927,7 +25965,24 @@ function projectSimBattleAndCombatLogEvents(
       }
       if (standardEv !== null) {
         recentEvents.push(standardEv);
-        const logEv = disambiguateCombatLogEventForMirror(standardEv, allies, foes, hasMirror);
+        const needsMirrorLogCheck =
+          hasMirror ||
+          (standardEv.sourceId !== null &&
+            standardEv.targetId !== null &&
+            standardEv.sourceId === standardEv.targetId &&
+            (standardEv.kind === 'hit' ||
+              standardEv.kind === 'crit' ||
+              standardEv.kind === 'echo_discharge'));
+        let logEv = standardEv;
+        if (needsMirrorLogCheck) {
+          ensureSafeMirrorSnapshots();
+          logEv = disambiguateCombatLogEventForMirror(
+            standardEv,
+            safeAllies!,
+            safeFoes!,
+            hasMirror,
+          );
+        }
         if (logEv !== standardEv) {
           if (combatLogEvents === undefined) {
             combatLogEvents = recentEvents.slice(0, -1);
@@ -25989,6 +26044,14 @@ export function projectSimCombatLogEvents(
     const turnField: { readonly turn?: number } =
       eventTurn !== undefined ? { turn: eventTurn } : {};
     const hasMirror = hasMirrorSpeciesCollision(allies, foes);
+    let safeAllies: readonly SafeMirrorUnitRef[] | undefined;
+    let safeFoes: readonly SafeMirrorUnitRef[] | undefined;
+    const ensureSafeMirrorSnapshots = (): void => {
+      if (safeAllies === undefined) {
+        safeAllies = snapshotSafeMirrorUnits(allies, MAX_TURN_END_PARTY_SCAN_VIEW);
+        safeFoes = snapshotSafeMirrorUnits(foes, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+      }
+    };
     const out: BattleEventView[] = [];
     for (let i = 0; i < snap.scanCount; i += 1) {
       const evType = snap.evTypes[i];
@@ -26009,7 +26072,22 @@ export function projectSimCombatLogEvents(
         continue;
       }
       if (standardEv !== null) {
-        out.push(disambiguateCombatLogEventForMirror(standardEv, allies, foes, hasMirror));
+        const needsMirrorLogCheck =
+          hasMirror ||
+          (standardEv.sourceId !== null &&
+            standardEv.targetId !== null &&
+            standardEv.sourceId === standardEv.targetId &&
+            (standardEv.kind === 'hit' ||
+              standardEv.kind === 'crit' ||
+              standardEv.kind === 'echo_discharge'));
+        if (needsMirrorLogCheck) {
+          ensureSafeMirrorSnapshots();
+          out.push(
+            disambiguateCombatLogEventForMirror(standardEv, safeAllies!, safeFoes!, hasMirror),
+          );
+        } else {
+          out.push(standardEv);
+        }
         continue;
       }
       let bossMilestoneEv: BattleEventView | null;
@@ -27658,19 +27736,36 @@ function sanitizeWhisperDisplayLabel(raw: unknown): string | null {
   return cleaned;
 }
 
-function resolvePartyMemberDisplayName(
-  uid: unknown,
-  state: RunState,
+interface PartyMemberWhisperNameSnapshot {
+  readonly byUid: ReadonlyMap<string, string>;
+  readonly allNames: readonly string[];
+}
+
+function resolveMemberSpeciesDisplayNameSafe(
+  rawSpeciesId: unknown,
   index: ContentIndex,
 ): string | null {
-  if (!isNonEmptyUid(uid)) {
+  if (typeof rawSpeciesId !== 'string') {
     return null;
   }
+  const trimmedSpeciesId = rawSpeciesId.trim();
+  if (trimmedSpeciesId.length === 0 || isUnsafeWhisperIdKey(trimmedSpeciesId)) {
+    return null;
+  }
+  return sanitizeWhisperDisplayLabel(resolveNameWithIndex(trimmedSpeciesId, index));
+}
+
+function snapshotPartyMemberDisplayNamesOnce(
+  state: RunState,
+  index: ContentIndex,
+): PartyMemberWhisperNameSnapshot {
+  const byUid = new Map<string, string>();
+  const allNames: string[] = [];
   const rawParty = readPropSafe(state, 'party');
   const rawMembers = isNonArrayObjectSafe(rawParty) ? readPropSafe(rawParty, 'members') : undefined;
   const memberScanLen = readBoundedPartyScanLen(rawMembers);
   if (memberScanLen === 0) {
-    return null;
+    return { byUid, allNames };
   }
   const membersArr = rawMembers as readonly unknown[];
   for (let i = 0; i < memberScanLen; i += 1) {
@@ -27679,19 +27774,43 @@ function resolvePartyMemberDisplayName(
       continue;
     }
     const memberUid = readPropSafe(member, 'uid');
-    if (isNonEmptyUid(memberUid) && memberUid === uid) {
-      const rawSpeciesId = readPropSafe(member, 'speciesId');
-      if (typeof rawSpeciesId !== 'string') {
-        return null;
+    const resolved = resolveMemberSpeciesDisplayNameSafe(readPropSafe(member, 'speciesId'), index);
+    if (resolved !== null) {
+      allNames.push(resolved);
+      if (isNonEmptyUid(memberUid) && !byUid.has(memberUid)) {
+        byUid.set(memberUid, resolved);
       }
-      const trimmedSpeciesId = rawSpeciesId.trim();
-      if (trimmedSpeciesId.length === 0 || isUnsafeWhisperIdKey(trimmedSpeciesId)) {
-        return null;
-      }
-      return sanitizeWhisperDisplayLabel(resolveNameWithIndex(trimmedSpeciesId, index));
     }
   }
-  return null;
+  return { byUid, allNames };
+}
+
+function hasPartyMemberWithDisplayName(
+  targetName: string,
+  state: RunState,
+  index: ContentIndex,
+): boolean {
+  if (targetName.length === 0) {
+    return false;
+  }
+  const rawParty = readPropSafe(state, 'party');
+  const rawMembers = isNonArrayObjectSafe(rawParty) ? readPropSafe(rawParty, 'members') : undefined;
+  const memberScanLen = readBoundedPartyScanLen(rawMembers);
+  if (memberScanLen === 0) {
+    return false;
+  }
+  const membersArr = rawMembers as readonly unknown[];
+  for (let i = 0; i < memberScanLen; i += 1) {
+    const member = readOwnArrayElemSafe(membersArr, i);
+    if (!isNonArrayObjectSafe(member)) {
+      continue;
+    }
+    const resolved = resolveMemberSpeciesDisplayNameSafe(readPropSafe(member, 'speciesId'), index);
+    if (resolved !== null && resolved === targetName) {
+      return true;
+    }
+  }
+  return false;
 }
 
 interface PlayerFaintedEntry {
@@ -27742,33 +27861,38 @@ function collectPlayerFaintedEntries(
   return entries;
 }
 
-function formatPartyFaintedSubject(
+function formatPartyFaintedSubjectWithSnapshot(
   entries: readonly PlayerFaintedEntry[],
-  state: RunState,
-  index: ContentIndex,
-): string {
+  partySnap: PartyMemberWhisperNameSnapshot,
+): { readonly rawSubject: string; readonly victimNames: readonly string[] } {
   const resolvedNames: Array<string | null> = [];
+  const victimNames: string[] = [];
   for (let i = 0; i < entries.length; i += 1) {
-    resolvedNames.push(resolvePartyMemberDisplayName(entries[i]!.uid, state, index));
+    const uid = entries[i]!.uid;
+    const resolved = uid !== null ? (partySnap.byUid.get(uid) ?? null) : null;
+    resolvedNames.push(resolved);
+    if (resolved !== null) {
+      victimNames.push(resolved);
+    }
   }
   if (entries.length === 1) {
     const singleName = resolvedNames[0] ?? null;
-    return singleName !== null ? singleName : '我方夜兽';
+    return { rawSubject: singleName !== null ? singleName : '我方夜兽', victimNames };
   }
   const named = resolvedNames.filter((n): n is string => n !== null);
   if (entries.length === 2) {
     if (named.length === 2) {
-      return `${named[0]}、${named[1]}`;
+      return { rawSubject: `${named[0]}、${named[1]}`, victimNames };
     }
     if (named.length === 1) {
-      return `${named[0]} 等 2 兽`;
+      return { rawSubject: `${named[0]} 等 2 兽`, victimNames };
     }
-    return '我方 2 兽';
+    return { rawSubject: '我方 2 兽', victimNames };
   }
   if (named.length >= 1) {
-    return `${named[0]} 等 ${entries.length} 兽`;
+    return { rawSubject: `${named[0]} 等 ${entries.length} 兽`, victimNames };
   }
-  return `我方 ${entries.length} 兽`;
+  return { rawSubject: `我方 ${entries.length} 兽`, victimNames };
 }
 
 const MAX_ENCOUNTER_COMPANION_SCAN = 8;
@@ -27776,6 +27900,7 @@ const MAX_WHISPER_ENEMY_LOOKUP = 64;
 
 interface ResolvedWhisperEnemyKiller {
   readonly name: string;
+  readonly fullName: string;
   readonly enemyIndex: number;
   readonly listValidCount: number;
 }
@@ -27785,11 +27910,11 @@ interface EnemyKillerListScanResult {
   readonly killer: ResolvedWhisperEnemyKiller | null;
 }
 
-function resolveSafeWhisperEnemyName(
+function resolveSafeWhisperEnemyNamePair(
   rawSpeciesId: unknown,
   index: ContentIndex,
   maxChars = 8,
-): string | null {
+): { readonly name: string; readonly fullName: string } | null {
   const trimmed = typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
   if (
     trimmed.length === 0 ||
@@ -27818,10 +27943,18 @@ function resolveSafeWhisperEnemyName(
   ) {
     return null;
   }
-  if (sanitized.length <= maxChars) {
-    return sanitized;
-  }
-  return `${sanitized.slice(0, Math.max(1, maxChars - 1))}…`;
+  const displayName =
+    sanitized.length <= maxChars ? sanitized : `${sanitized.slice(0, Math.max(1, maxChars - 1))}…`;
+  return { name: displayName, fullName: sanitized };
+}
+
+function resolveSafeWhisperEnemyName(
+  rawSpeciesId: unknown,
+  index: ContentIndex,
+  maxChars = 8,
+): string | null {
+  const pair = resolveSafeWhisperEnemyNamePair(rawSpeciesId, index, maxChars);
+  return pair !== null ? pair.name : null;
 }
 
 function findEnemyKillerInList(
@@ -27839,7 +27972,7 @@ function findEnemyKillerInList(
   const scanLimit = Math.min(Math.floor(rawLen), MAX_WHISPER_ENEMY_LOOKUP);
   let validCount = 0;
   let matched = false;
-  let matchedName: string | null = null;
+  let matchedPair: { readonly name: string; readonly fullName: string } | null = null;
   let matchedValidIdx = -1;
   for (let i = 0; i < scanLimit; i += 1) {
     const rawEnemy = readOwnArrayElemSafe(rawList, i);
@@ -27855,16 +27988,17 @@ function findEnemyKillerInList(
     if (!matched && uid === actorUid) {
       matched = true;
       matchedValidIdx = currentValidIdx;
-      matchedName = resolveSafeWhisperEnemyName(readPropSafe(rawEnemy, 'speciesId'), index, 8);
+      matchedPair = resolveSafeWhisperEnemyNamePair(readPropSafe(rawEnemy, 'speciesId'), index, 8);
     }
   }
-  if (!matched || matchedName === null) {
+  if (!matched || matchedPair === null) {
     return { matched, killer: null };
   }
   return {
     matched: true,
     killer: {
-      name: matchedName,
+      name: matchedPair.name,
+      fullName: matchedPair.fullName,
       enemyIndex: matchedValidIdx,
       listValidCount: validCount,
     },
@@ -28011,8 +28145,8 @@ function hasEnemyWithWhisperNameInList(
     if (!isNonArrayObjectSafe(rawEnemy)) {
       continue;
     }
-    const enemyName = resolveSafeWhisperEnemyName(readPropSafe(rawEnemy, 'speciesId'), index, 8);
-    if (enemyName !== null && enemyName === targetName) {
+    const enemyPair = resolveSafeWhisperEnemyNamePair(readPropSafe(rawEnemy, 'speciesId'), index, 64);
+    if (enemyPair !== null && enemyPair.fullName === targetName) {
       return true;
     }
   }
@@ -28053,6 +28187,7 @@ function resolveAllyFaintLethalCause(
   preReadEvTypes?: readonly (string | undefined)[],
   lastBattleEnemies?: readonly CreatureInstance[],
   victimNames?: readonly string[],
+  partyNames?: readonly string[],
 ): ResolvedAllyFaintCause | null {
   if (allyUid === null || faintIdx <= 0) {
     return null;
@@ -28127,22 +28262,27 @@ function resolveAllyFaintLethalCause(
         };
       }
       const killerInfo = resolveBattleEnemyKillerInfo(prevActorUid, state, index, lastBattleEnemies);
-      const isMirrorKiller =
-        killerInfo !== null &&
-        victimNames !== undefined &&
-        victimNames.includes(killerInfo.name);
-      if (isMirrorKiller && killerInfo !== null) {
-        return {
-          text: includeDamage
-            ? `遭 敌兽「${killerInfo.name}」「${skillName}」${safeDmg} 伤`
-            : `遭 敌兽「${killerInfo.name}」「${skillName}」`,
-          mirrorSidePrefix: true,
-        };
-      }
       const includeKillerName =
         killerInfo !== null &&
         (state.phase === 'gameover' ||
           (killerInfo.listValidCount >= 2 && killerInfo.enemyIndex > 0));
+      const isVictimMirrorKiller =
+        killerInfo !== null &&
+        victimNames !== undefined &&
+        victimNames.includes(killerInfo.fullName);
+      const isPartyMirrorNamedKiller =
+        includeKillerName &&
+        killerInfo !== null &&
+        partyNames !== undefined &&
+        partyNames.includes(killerInfo.fullName);
+      if ((isVictimMirrorKiller || isPartyMirrorNamedKiller) && killerInfo !== null) {
+        return {
+          text: includeDamage
+            ? `遭 敌兽「${killerInfo.fullName}」「${skillName}」${safeDmg} 伤`
+            : `遭 敌兽「${killerInfo.fullName}」「${skillName}」`,
+          mirrorSidePrefix: true,
+        };
+      }
       const killerSegment = includeKillerName ? ` ${killerInfo.name}` : '';
       return {
         text: includeDamage
@@ -28201,14 +28341,8 @@ function formatPartyFaintedWhisper(
   if (entries.length === 0) {
     return null;
   }
-  const rawSubject = formatPartyFaintedSubject(entries, state, index);
-  const victimNames: string[] = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const resolvedName = resolvePartyMemberDisplayName(entries[i]!.uid, state, index);
-    if (resolvedName !== null) {
-      victimNames.push(resolvedName);
-    }
-  }
+  const partySnap = snapshotPartyMemberDisplayNamesOnce(state, index);
+  const { rawSubject, victimNames } = formatPartyFaintedSubjectWithSnapshot(entries, partySnap);
   const lastEntry = entries[entries.length - 1]!;
   const cause = resolveAllyFaintLethalCause(
     lastEvents,
@@ -28220,11 +28354,12 @@ function formatPartyFaintedWhisper(
     preReadEvTypes,
     lastBattleEnemies,
     victimNames,
+    partySnap.allNames,
   );
   let useMirrorSubject = cause?.mirrorSidePrefix === true;
-  if (!useMirrorSubject && cause === null && isNonArrayObjectSafe(readPropSafe(state, 'battle'))) {
+  if (!useMirrorSubject && cause === null) {
     for (let i = 0; i < victimNames.length; i += 1) {
-      if (hasMirrorEnemyForName(victimNames[i]!, state, index)) {
+      if (hasMirrorEnemyForName(victimNames[i]!, state, index, lastBattleEnemies)) {
         useMirrorSubject = true;
         break;
       }
@@ -28250,6 +28385,7 @@ function formatSameTurnAllyKoClause(
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
   preReadLastEvents?: readonly (SimEvent | undefined)[],
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): string | null {
   if (state.phase === 'victory') {
     return null;
@@ -28274,13 +28410,21 @@ function formatSameTurnAllyKoClause(
     if (entries.length === 0) {
       return null;
     }
-    const rawSubject = formatPartyFaintedSubject(entries, state, index);
-    const singleVictimName =
-      entries.length === 1 ? resolvePartyMemberDisplayName(entries[0]!.uid, state, index) : null;
+    const partySnap = snapshotPartyMemberDisplayNamesOnce(state, index);
+    const { rawSubject, victimNames } = formatPartyFaintedSubjectWithSnapshot(entries, partySnap);
+    let hasMirrorVictim = false;
+    for (let i = 0; i < victimNames.length; i += 1) {
+      if (hasMirrorEnemyForName(victimNames[i]!, state, index, lastBattleEnemies)) {
+        hasMirrorVictim = true;
+        break;
+      }
+    }
     const subject =
-      singleVictimName !== null && hasMirrorEnemyForName(singleVictimName, state, index)
-        ? `我方「${singleVictimName}」`
-        : rawSubject;
+      hasMirrorVictim && entries.length === 1 && victimNames.length === 1
+        ? `我方「${victimNames[0]!}」`
+        : hasMirrorVictim && !rawSubject.startsWith('我方')
+          ? `我方 ${rawSubject}`
+          : rawSubject;
     return state.phase === 'gameover' ? `${subject} 全队力竭` : `${subject} 力竭退场`;
   } finally {
     if (localSnap !== null) {
@@ -28585,6 +28729,7 @@ function formatWhisperForEvent(
         bounded.evTypes,
         bounded.scanCount,
         bounded.events,
+        lastBattleEnemies,
       );
       const koSuffix = sameTurnAllyKo !== null ? ` · ${sameTurnAllyKo}` : '';
       if (ev.succeeded === true) {
@@ -31028,7 +31173,15 @@ function formatLatestWhisper(
               lastBattleEnemies,
               partyUidSet,
             );
-            const killerSegment = killerInfo !== null ? ` ${killerInfo.name}` : '';
+            const isMirrorInterruptKiller =
+              killerInfo !== null &&
+              hasPartyMemberWithDisplayName(killerInfo.fullName, state, index);
+            const killerSegment =
+              killerInfo !== null
+                ? isMirrorInterruptKiller
+                  ? ` 敌兽「${killerInfo.fullName}」`
+                  : ` ${killerInfo.name}`
+                : '';
             return `${prefix}虽断「${interruptedUltName}」，仍遭${killerSegment}「${skillName}」${safeDmg}伤 · 全队力竭`;
           }
         }
@@ -31198,15 +31351,13 @@ function formatLatestWhisper(
                   lastBattleEnemies,
                   partyUidSet,
                 );
-                const hijackVictimName = resolvePartyMemberDisplayName(atkTargetUid, state, index);
                 const isMirrorHijackKiller =
                   killerInfo !== null &&
-                  hijackVictimName !== null &&
-                  killerInfo.name === hijackVictimName;
+                  hasPartyMemberWithDisplayName(killerInfo.fullName, state, index);
                 const killerSegment =
                   killerInfo !== null
                     ? isMirrorHijackKiller
-                      ? ` 敌兽「${killerInfo.name}」`
+                      ? ` 敌兽「${killerInfo.fullName}」`
                       : ` ${killerInfo.name}`
                     : '';
                 return `${prefix}遭${killerSegment}「${skillName}」${safeDmg}伤 · 全队力竭`;

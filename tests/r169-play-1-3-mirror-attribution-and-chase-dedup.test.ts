@@ -7,6 +7,7 @@ import {
   createRun,
   stateHash,
   step,
+  type ContentPack,
   type CreatureInstance,
   type Direction,
   type DungeonFloor,
@@ -22,7 +23,9 @@ import {
   createExploreWhisperPriorityHold,
   createLiveViewModelSource,
   projectRunStateToViewModel,
+  projectSimCombatLogEvents,
 } from '../src/ui/liveAdapter';
+import type { UnitView } from '../src/ui/viewModel';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 const HUGE_SPARSE_LEN = 10_000_000;
@@ -1130,6 +1133,494 @@ describe('[R169-Play-1 & Play-3] Adversarial Proxies, sparse arrays & static red
     revokedState.revoke();
     expect(() => tracker.resolve(revokedState.proxy, '#10 未知精锐 自东侧逼近 · 距 1 格')).not.toThrow();
     expect(tracker.resolve(buildOpenCorridorRun(20270304), '   ')).toBe('   ');
+  });
+
+  it('[59398a83 P1-1] projectSimCombatLogEvents hardens allies/foes against revoked Proxy, sparse 2M DoS, throwing getters, and null name', () => {
+    const baseBattle = enterFirstBattle(20270311);
+    const allyCandle = baseBattle.party.members[0]!;
+    const foeCandle: CreatureInstance = {
+      ...baseBattle.battle!.enemies[0]!,
+      uid: 'foe_p11_candle',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+    };
+    const attackEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: allyCandle.uid,
+        targetUid: foeCandle.uid,
+        skillId: 'basic_strike',
+        damage: 14,
+        blockedByShield: 0,
+        relation: 'neutral',
+        isCrit: false,
+      },
+    ];
+    const baseVm = projectRunStateToViewModel(
+      { ...baseBattle, battle: { ...baseBattle.battle!, enemies: [foeCandle] } },
+      { content: CONTENT_PACK },
+    );
+    const validAllies = baseVm.party;
+    const validFoes = baseVm.battle!.foes;
+    const contentIdx = {
+      speciesById: new Map(CONTENT_PACK.species.map((s) => [s.id, s])),
+      skillsById: new Map(CONTENT_PACK.skills.map((s) => [s.id, s])),
+      affixesById: new Map(CONTENT_PACK.affixes.map((a) => [a.id, a])),
+      relicsById: new Map(CONTENT_PACK.relics.map((r) => [r.id, r])),
+      relicTriggersById: new Map(),
+      synergyDefsById: new Map(),
+      habitatBySpecies: new Map(),
+    };
+
+    // 1. Revoked Proxy allies / foes never throw
+    const revokedAllies = Proxy.revocable<readonly UnitView[]>(validAllies, {});
+    revokedAllies.revoke();
+    const revokedFoes = Proxy.revocable<readonly UnitView[]>(validFoes, {});
+    revokedFoes.revoke();
+    expect(() =>
+      projectSimCombatLogEvents(
+        attackEvents,
+        10,
+        [allyCandle],
+        1,
+        contentIdx,
+        0,
+        revokedAllies.proxy,
+        validFoes,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      projectSimCombatLogEvents(
+        attackEvents,
+        10,
+        [allyCandle],
+        1,
+        contentIdx,
+        0,
+        validAllies,
+        revokedFoes.proxy,
+      ),
+    ).not.toThrow();
+
+    // 2. Sparse 2M array & 2M Proxy finish in <25ms without throwing
+    const sparseAllies: UnitView[] = [];
+    sparseAllies.length = 2_000_000;
+    sparseAllies[0] = validAllies[0]!;
+    const t0 = performance.now();
+    const sparseRes = projectSimCombatLogEvents(
+      attackEvents,
+      11,
+      [allyCandle],
+      1,
+      contentIdx,
+      0,
+      sparseAllies,
+      validFoes,
+    );
+    expect(performance.now() - t0).toBeLessThan(25);
+    expect(sparseRes.length).toBe(1);
+    expect(sparseRes[0]!.label).toBe('我方「烛烬兽」 → 敌兽「烛烬兽」：造成 14 伤');
+
+    const hugeAlliesProxy = new Proxy([] as UnitView[], {
+      get(_t, prop) {
+        if (prop === 'length') return 2_000_000;
+        if (prop === '0') return validAllies[0];
+        return validAllies[1];
+      },
+      has(_t, prop) {
+        return prop === 'length' || typeof prop === 'string';
+      },
+    });
+    const t1 = performance.now();
+    expect(() =>
+      projectSimCombatLogEvents(
+        attackEvents,
+        12,
+        [allyCandle],
+        1,
+        contentIdx,
+        0,
+        hugeAlliesProxy,
+        hugeAlliesProxy,
+      ),
+    ).not.toThrow();
+    expect(performance.now() - t1).toBeLessThan(25);
+
+    // 3. Throwing .name getter on ally element degrades fail-closed
+    const throwingAlly = { ...validAllies[0]! };
+    Object.defineProperty(throwingAlly, 'name', {
+      enumerable: true,
+      get() {
+        throw new Error('boom-name');
+      },
+    });
+    expect(() =>
+      projectSimCombatLogEvents(
+        attackEvents,
+        13,
+        [allyCandle],
+        1,
+        contentIdx,
+        0,
+        [throwingAlly as UnitView],
+        validFoes,
+      ),
+    ).not.toThrow();
+
+    // 4. Null name element degrades fail-closed
+    const nullNameAlly = { ...validAllies[0]!, name: null } as unknown as UnitView;
+    expect(() =>
+      projectSimCombatLogEvents(
+        attackEvents,
+        14,
+        [allyCandle],
+        1,
+        contentIdx,
+        0,
+        [nullNameAlly],
+        validFoes,
+      ),
+    ).not.toThrow();
+  });
+
+  it('[59398a83 P1-2] disambiguates mirror foe killing non-mirror ally, boss-interrupt gameover, pact_resolved + gameover KO, and cause===null gameover', () => {
+    const baseBattle = enterFirstBattle(20270312);
+    const allyCandle = baseBattle.party.members[0]!; // 烛烬兽
+    const allyEcho = baseBattle.party.members[1]!; // 檐鸣兽
+    const allyMoss = baseBattle.party.members[2]!; // 苔蚀兽
+    const foeSalt: CreatureInstance = {
+      ...baseBattle.battle!.enemies[0]!,
+      uid: 'foe_p12_salt',
+      speciesId: 'corrode_salt',
+      clan: 'corrode',
+      element: 'water',
+      row: 'front',
+    };
+    const foeCandle: CreatureInstance = {
+      ...baseBattle.battle!.enemies[0]!,
+      uid: 'foe_p12_candle',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      row: 'back',
+    };
+
+    // (1) Battle KO: mirror foe 烛烬兽 kills non-mirror ally 檐鸣兽 while our 烛烬兽 is in party
+    const battleKoVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 60,
+        battle: { ...baseBattle.battle!, enemies: [foeSalt, foeCandle] },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: foeCandle.uid,
+            targetUid: allyEcho.uid,
+            skillId: 'ember_pyre',
+            damage: 12,
+            blockedByShield: 0,
+            relation: 'neutral',
+            isCrit: false,
+          },
+          { type: 'unit_fainted', uid: allyEcho.uid, side: 'player' },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(battleKoVm.latestEventLine).toBe(
+      '#60 我方「檐鸣兽」 遭 敌兽「烛烬兽」「薪尽爆燃」12 伤 · 力竭退场',
+    );
+
+    // (2) Gameover wipe: mirror foe 烛烬兽 kills non-mirror ally 檐鸣兽
+    const wipeVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 60,
+        battle: null,
+        party: {
+          ...baseBattle.party,
+          members: [
+            { ...allyCandle, hp: 0 },
+            { ...allyEcho, hp: 0 },
+            { ...allyMoss, hp: 0 },
+          ],
+        },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: foeCandle.uid,
+            targetUid: allyEcho.uid,
+            skillId: 'ember_pyre',
+            damage: 12,
+            blockedByShield: 0,
+            relation: 'neutral',
+            isCrit: false,
+          },
+          { type: 'unit_fainted', uid: allyEcho.uid, side: 'player' },
+          { type: 'phase_changed', from: 'battle', to: 'gameover' },
+        ],
+      },
+      { content: CONTENT_PACK, lastBattleEnemies: [foeSalt, foeCandle] },
+    );
+    expect(wipeVm.latestEventLine).toBe(
+      '#60 我方「檐鸣兽」 遭 敌兽「烛烬兽」「薪尽爆燃」12 伤 · 全队力竭',
+    );
+
+    // (3) Gameover hijack: pact_resolved failed + mirror foe 烛烬兽 kills non-mirror ally 檐鸣兽
+    const hijackVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 60,
+        battle: null,
+        party: {
+          ...baseBattle.party,
+          members: [
+            { ...allyCandle, hp: 0 },
+            { ...allyEcho, hp: 0 },
+            { ...allyMoss, hp: 0 },
+          ],
+        },
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: foeSalt.speciesId,
+            chanceBp: 3500,
+            succeeded: false,
+            enraged: true,
+          },
+          {
+            type: 'attack_resolved',
+            actorUid: foeCandle.uid,
+            targetUid: allyEcho.uid,
+            skillId: 'ember_pyre',
+            damage: 12,
+            blockedByShield: 0,
+            relation: 'neutral',
+            isCrit: false,
+          },
+          { type: 'unit_fainted', uid: allyEcho.uid, side: 'player' },
+          { type: 'phase_changed', from: 'battle', to: 'gameover' },
+        ],
+      },
+      { content: CONTENT_PACK, lastBattleEnemies: [foeSalt, foeCandle] },
+    );
+    expect(hijackVm.latestEventLine).toBe('#60 遭 敌兽「烛烬兽」「薪尽爆燃」12伤 · 全队力竭');
+
+    // (4) Boss-interrupt gameover: boss_charge_interrupted + mirror foe 烛烬兽 kills ally
+    const bossIntVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 60,
+        battle: null,
+        party: {
+          ...baseBattle.party,
+          members: [
+            { ...allyCandle, hp: 0 },
+            { ...allyEcho, hp: 0 },
+            { ...allyMoss, hp: 0 },
+          ],
+        },
+        lastEvents: [
+          {
+            type: 'boss_charge_interrupted',
+            bossUid: foeSalt.uid,
+            ultimateId: 'boss_ult_abyss_deluge',
+            reason: 'shield_break',
+            selfDamage: 20,
+            weaknessApplied: 2,
+            vulnerableApplied: 2,
+            phase: 1,
+          },
+          {
+            type: 'attack_resolved',
+            actorUid: foeCandle.uid,
+            targetUid: allyCandle.uid,
+            skillId: 'ember_pyre',
+            damage: 12,
+            blockedByShield: 0,
+            relation: 'neutral',
+            isCrit: false,
+          },
+          { type: 'unit_fainted', uid: allyCandle.uid, side: 'player' },
+          { type: 'phase_changed', from: 'battle', to: 'gameover' },
+        ],
+      },
+      { content: CONTENT_PACK, lastBattleEnemies: [foeSalt, foeCandle] },
+    );
+    expect(bossIntVm.latestEventLine).toContain('仍遭 敌兽「烛烬兽」「薪尽爆燃」12伤 · 全队力竭');
+
+    // (5) pact_resolved + mirror ally KO on gameover (battle: null, lastBattleEnemies forwarded)
+    const pactKoSingleVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 60,
+        battle: null,
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: foeCandle.speciesId,
+            chanceBp: 4500,
+            succeeded: true,
+            enraged: false,
+          },
+          { type: 'unit_fainted', uid: allyCandle.uid, side: 'player' },
+          { type: 'phase_changed', from: 'battle', to: 'gameover' },
+        ],
+      },
+      { content: CONTENT_PACK, lastBattleEnemies: [foeSalt, foeCandle] },
+    );
+    expect(pactKoSingleVm.latestEventLine).toBe(
+      '#60 结契成功！烛烬兽 已结契入谱（45%） · 我方「烛烬兽」 全队力竭',
+    );
+
+    const pactKoMultiVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 60,
+        battle: null,
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: foeCandle.speciesId,
+            chanceBp: 4500,
+            succeeded: true,
+            enraged: false,
+          },
+          { type: 'unit_fainted', uid: allyCandle.uid, side: 'player' },
+          { type: 'unit_fainted', uid: allyEcho.uid, side: 'player' },
+          { type: 'phase_changed', from: 'battle', to: 'gameover' },
+        ],
+      },
+      { content: CONTENT_PACK, lastBattleEnemies: [foeSalt, foeCandle] },
+    );
+    expect(pactKoMultiVm.latestEventLine).toBe(
+      '#60 结契成功！烛烬兽 已结契入谱（45%） · 我方 烛烬兽、檐鸣兽 全队力竭',
+    );
+
+    // (6) cause === null mirror KO on gameover (battle: null, lastBattleEnemies forwarded)
+    const causeNullVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 60,
+        battle: null,
+        lastEvents: [
+          { type: 'unit_fainted', uid: allyCandle.uid, side: 'player' },
+          { type: 'phase_changed', from: 'battle', to: 'gameover' },
+        ],
+      },
+      { content: CONTENT_PACK, lastBattleEnemies: [foeSalt, foeCandle] },
+    );
+    expect(causeNullVm.latestEventLine).toBe('#60 我方「烛烬兽」 退阵 · 全队力竭');
+  });
+
+  it('[59398a83 P2-1] single-reads party.members[i].speciesId in KO whispers & matches >8-char custom mirror species consistently', () => {
+    const baseBattle = enterFirstBattle(20270313);
+    const allyBase = baseBattle.party.members[0]!;
+    const foeCandle: CreatureInstance = {
+      ...baseBattle.battle!.enemies[0]!,
+      uid: 'foe_p21_candle',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+    };
+
+    // (1) Flipping party.members[0].speciesId getter inside formatPartyFaintedWhisper
+    let whisperSpeciesReads = 0;
+    const flippingAlly: CreatureInstance = { ...allyBase, hp: 0 };
+    Object.defineProperty(flippingAlly, 'speciesId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        const stack = new Error().stack ?? '';
+        if (
+          stack.includes('formatPartyFaintedWhisper') ||
+          stack.includes('snapshotPartyMemberDisplayNamesOnce') ||
+          stack.includes('resolvePartyMemberDisplayName')
+        ) {
+          whisperSpeciesReads += 1;
+          return whisperSpeciesReads === 1 ? 'ember_candle' : 'echo_eave';
+        }
+        return 'ember_candle';
+      },
+    });
+    const vmFlip = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 60,
+        battle: null,
+        party: { ...baseBattle.party, members: [flippingAlly] },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: foeCandle.uid,
+            targetUid: flippingAlly.uid,
+            skillId: 'ember_pyre',
+            damage: 4,
+            blockedByShield: 0,
+            relation: 'neutral',
+            isCrit: false,
+          },
+          { type: 'unit_fainted', uid: flippingAlly.uid, side: 'player' },
+          { type: 'phase_changed', from: 'battle', to: 'gameover' },
+        ],
+      },
+      { content: CONTENT_PACK, lastBattleEnemies: [foeCandle] },
+    );
+    expect(whisperSpeciesReads).toBe(1);
+    expect(vmFlip.latestEventLine).toBe(
+      '#60 我方「烛烬兽」 遭 敌兽「烛烬兽」「薪尽爆燃」4 伤 · 全队力竭',
+    );
+
+    // (2) Custom ContentPack >8-char mirror species matches in BOTH combatLogEvents and KO whisper
+    const longSpId = 'custom_long_mirror_sp';
+    const longSpName = '九幽冥火烛烬长夜兽';
+    const baseCandleSp = CONTENT_PACK.species.find((s) => s.id === 'ember_candle')!;
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: [...CONTENT_PACK.species, { ...baseCandleSp, id: longSpId, name: longSpName }],
+    };
+    const allyLong: CreatureInstance = { ...allyBase, speciesId: longSpId };
+    const foeLong: CreatureInstance = {
+      ...foeCandle,
+      uid: 'foe_p21_long',
+      speciesId: longSpId,
+    };
+    const vmLong = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 60,
+        party: { ...baseBattle.party, members: [allyLong] },
+        battle: { ...baseBattle.battle!, enemies: [foeLong] },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: foeLong.uid,
+            targetUid: allyLong.uid,
+            skillId: 'basic_strike',
+            damage: 10,
+            blockedByShield: 0,
+            relation: 'neutral',
+            isCrit: false,
+          },
+          { type: 'unit_fainted', uid: allyLong.uid, side: 'player' },
+        ],
+      },
+      { content: customPack },
+    );
+    expect(vmLong.latestEventLine).toBe(
+      `#60 我方「${longSpName}」 遭 敌兽「${longSpName}」「基础击」10 伤 · 力竭退场`,
+    );
+    expect(vmLong.battle?.combatLogEvents?.[0]?.label).toBe(
+      `敌兽「${longSpName}」 → 我方「${longSpName}」：造成 10 伤`,
+    );
   });
 
   it('2. Static redline hygiene on src/ui/liveAdapter.ts & this test', () => {
