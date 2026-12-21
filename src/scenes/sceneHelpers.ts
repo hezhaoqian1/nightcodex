@@ -2314,6 +2314,77 @@ function sanitizeCoachName(raw: unknown): string {
   return codePoints.length > 16 ? `${codePoints.slice(0, 15).join('')}…` : normalized;
 }
 
+const MAX_EOT_TOOLTIP_SCAN_LEN = 256;
+const EOT_PASSIVE_MARKER = '敌方回末「';
+
+function capCoachPassiveName(name: string): string {
+  const codePoints = Array.from(name);
+  return codePoints.length > 10 ? `${codePoints.slice(0, 9).join('')}…` : name;
+}
+
+function extractEnemyEotPassiveLabel(
+  rawTooltip: unknown,
+  allowTwoNames: boolean,
+): string {
+  if (typeof rawTooltip !== 'string' || rawTooltip.length === 0) {
+    return '敌方回末被动';
+  }
+  const bounded =
+    rawTooltip.length > MAX_EOT_TOOLTIP_SCAN_LEN
+      ? rawTooltip.slice(0, MAX_EOT_TOOLTIP_SCAN_LEN)
+      : rawTooltip;
+  const markerIdx = bounded.indexOf(EOT_PASSIVE_MARKER);
+  if (markerIdx < 0) {
+    return '敌方回末被动';
+  }
+  const name1Start = markerIdx + EOT_PASSIVE_MARKER.length;
+  const name1End = bounded.indexOf('」', name1Start);
+  if (name1End <= name1Start) {
+    return '敌方回末被动';
+  }
+  const rawName1 = bounded.slice(name1Start, name1End);
+  if (rawName1.indexOf('「') >= 0) {
+    return '敌方回末被动';
+  }
+  const cleanName1 = sanitizeCoachName(rawName1);
+  if (cleanName1.length === 0) {
+    return '敌方回末被动';
+  }
+  const displayName1 = capCoachPassiveName(cleanName1);
+  const afterClose1 = name1End + 1;
+  if (afterClose1 < bounded.length) {
+    const nextCh = bounded[afterClose1];
+    if (nextCh === '等') {
+      return `敌方回末「${displayName1}」等`;
+    }
+    if (nextCh === '「') {
+      const name2Start = afterClose1 + 1;
+      const name2End = bounded.indexOf('」', name2Start);
+      if (name2End > name2Start) {
+        const rawName2 = bounded.slice(name2Start, name2End);
+        if (rawName2.indexOf('「') < 0) {
+          const cleanName2 = sanitizeCoachName(rawName2);
+          if (cleanName2 === cleanName1) {
+            return `敌方回末「${displayName1}」`;
+          }
+          if (cleanName2.length > 0) {
+            const displayName2 = capCoachPassiveName(cleanName2);
+            if (
+              allowTwoNames &&
+              Array.from(displayName1).length + Array.from(displayName2).length <= 10
+            ) {
+              return `敌方回末「${displayName1}」「${displayName2}」`;
+            }
+            return `敌方回末「${displayName1}」等`;
+          }
+        }
+      }
+      return `敌方回末「${displayName1}」等`;
+    }
+  }
+  return `敌方回末「${displayName1}」`;
+}
+
 interface SkillCostSnapshot {
   readonly type: SkillDef['cost']['type'] | undefined;
   readonly amount: number;
@@ -7165,6 +7236,8 @@ function resolveBossBattleTacticalHintImpl(
           typeof rawEchoDmg === 'number' && Number.isFinite(rawEchoDmg) && rawEchoDmg > 0
             ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawEchoDmg)))
             : 0;
+        const corrodeFieldCorrupted = isCorruptedDmgField(rawCorrodeDmg);
+        const echoFieldCorrupted = isCorruptedDmgField(rawEchoDmg);
         const netFieldCorrupted = isCorruptedDmgField(rawNetHpDmg);
         const totalFieldCorrupted = isCorruptedDmgField(rawTotalDmg);
         const hasDirectNetHpDmg =
@@ -7182,14 +7255,29 @@ function resolveBossBattleTacticalHintImpl(
           !hasValidTotalDmg &&
           (netFieldCorrupted ||
             totalFieldCorrupted ||
-            isCorruptedDmgField(rawCorrodeDmg) ||
-            isCorruptedDmgField(rawEchoDmg));
+            corrodeFieldCorrupted ||
+            echoFieldCorrupted);
+        const totalDmg = hasValidTotalDmg
+          ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawTotalDmg as number)))
+          : 0;
+        const rawPassiveRemainder =
+          hasValidTotalDmg && !corrodeFieldCorrupted && !echoFieldCorrupted
+            ? (rawTotalDmg as number) -
+              (typeof rawCorrodeDmg === 'number' && Number.isFinite(rawCorrodeDmg) && rawCorrodeDmg > 0
+                ? rawCorrodeDmg
+                : 0) -
+              (typeof rawEchoDmg === 'number' && Number.isFinite(rawEchoDmg) && rawEchoDmg > 0
+                ? rawEchoDmg
+                : 0)
+            : 0;
+        const passiveDmg =
+          rawPassiveRemainder > 0 ? Math.max(0, totalDmg - corrodeDmg - echoDmg) : 0;
         const netDmg: number | null = dmgCorrupted
           ? null
           : hasDirectNetHpDmg
             ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawNetHpDmg)))
             : hasValidTotalDmg
-              ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawTotalDmg)))
+              ? totalDmg
               : null;
         const survivalThresholdRaw: number | null = dmgCorrupted
           ? Number.POSITIVE_INFINITY
@@ -7204,14 +7292,32 @@ function resolveBossBattleTacticalHintImpl(
               : null;
         const thresholdUsesTotal = !dmgCorrupted && !hasDirectNetHpDmg && hasValidTotalDmg;
 
-        const sourceLabel =
-          corrodeDmg > 0 && echoDmg > 0
-            ? '腐蚀与余响'
-            : corrodeDmg > 0
-              ? '腐蚀'
-              : echoDmg > 0
-                ? '余响'
-                : '回合末伤害';
+        let sourceLabel: string;
+        if (passiveDmg > 0) {
+          const rawTooltip = readObjFieldSafe(eotRecord, 'tooltip');
+          const passiveLabel = extractEnemyEotPassiveLabel(
+            rawTooltip,
+            corrodeDmg === 0 && echoDmg === 0,
+          );
+          if (corrodeDmg > 0 && echoDmg > 0) {
+            sourceLabel = `腐蚀、${passiveLabel}与余响`;
+          } else if (corrodeDmg > 0) {
+            sourceLabel = `腐蚀与${passiveLabel}`;
+          } else if (echoDmg > 0) {
+            sourceLabel = `${passiveLabel}与余响`;
+          } else {
+            sourceLabel = passiveLabel;
+          }
+        } else {
+          sourceLabel =
+            corrodeDmg > 0 && echoDmg > 0
+              ? '腐蚀与余响'
+              : corrodeDmg > 0
+                ? '腐蚀'
+                : echoDmg > 0
+                  ? '余响'
+                  : '回合末伤害';
+        }
         const dmgClause = netDmg !== null ? `约 ${netDmg} 净伤致死` : '致死风险';
 
         let activeWeaknessSnap: number | undefined;
@@ -7883,18 +7989,32 @@ function resolveBossBattleTacticalHintImpl(
         const baseShieldForEot = getActiveShieldSafe() ?? 0;
         const canUseTwoPhaseEot =
           !dmgCorrupted &&
+          !corrodeFieldCorrupted &&
+          !echoFieldCorrupted &&
           survivalThresholdRaw !== null &&
           Number.isFinite(survivalThresholdRaw) &&
           survivalThresholdRaw <= MAX_COACH_SUPPORT_VALUE &&
-          corrodeDmg + echoDmg > 0;
+          corrodeDmg + echoDmg + passiveDmg > 0;
+        const rawTotalRounded = hasValidTotalDmg ? Math.round(rawTotalDmg as number) : 0;
+        const rawNetRounded = hasDirectNetHpDmg ? Math.round(rawNetHpDmg as number) : 0;
         const effectiveTotalForTwoPhase = canUseTwoPhaseEot
           ? Math.max(
-              corrodeDmg + echoDmg,
-              hasValidTotalDmg ? Math.round(rawTotalDmg as number) : 0,
-              hasDirectNetHpDmg ? Math.round(rawNetHpDmg as number) + baseShieldForEot : 0,
+              corrodeDmg + echoDmg + passiveDmg,
+              rawTotalRounded,
+              hasDirectNetHpDmg ? rawNetRounded + baseShieldForEot : 0,
             )
           : 0;
-        const phase3BaseDmg = Math.max(echoDmg, effectiveTotalForTwoPhase - corrodeDmg);
+        const hasPiercedEotPassive =
+          canUseTwoPhaseEot &&
+          passiveDmg > 0 &&
+          hasDirectNetHpDmg &&
+          hasValidTotalDmg &&
+          baseShieldForEot > 0 &&
+          rawNetRounded + baseShieldForEot > rawTotalRounded;
+        const phase3BaseDmg = hasPiercedEotPassive
+          ? Math.max(0, Math.max(0, rawTotalRounded - rawNetRounded) - corrodeDmg)
+          : Math.max(echoDmg, effectiveTotalForTwoPhase - corrodeDmg);
+        const phase3PierceDmg = hasPiercedEotPassive ? rawNetRounded : 0;
 
         const simSurvivesTwoPhaseEot = (
           startHp: number,
@@ -7942,7 +8062,7 @@ function resolveBossBattleTacticalHintImpl(
             postCastChargeLock,
           );
           const blocked3 = Math.min(afterPassive.shield, phase3BaseDmg);
-          const hp3 = afterPassive.hp - (phase3BaseDmg - blocked3);
+          const hp3 = afterPassive.hp - (phase3BaseDmg - blocked3) - phase3PierceDmg;
           return {
             survived: hp3 > 0,
             passiveGrantedDefense: afterPassive.grantedDefense,
