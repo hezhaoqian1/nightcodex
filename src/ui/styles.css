@@ -1279,6 +1279,11 @@
   word-spacing: -0.25em;
 }
 
+/* R69-B9Q (16781 R153 #2): Collapse residual 2px space in "暗室 1" to match 宝库1/憩息1 while preserving r69-b9p -0.25em base lock & r56 verbatim textContent */
+.nc-floor-telemetry > .nc-floor-chip--secret-room {
+  word-spacing: -0.5em;
+}
+
 .nc-floor-chip--trap {
   border-style: dashed;
   border-color: var(--nc-danger-coral);
@@ -6069,13 +6074,14 @@
     padding: 1px 3px;
   }
 
-  /* R69-B9N ([R168-4]): Extend 7+-chip compaction into 1440x900 (210px inner panel) using :where() */
+  /* R69-B9N ([R168-4]) + R69-B9Q ([R171-1]): Extend 7+-chip compaction into 1440x900 (210px inner panel) using :where() with -0.02em tracking */
   .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
     gap: 2px 3px;
   }
 
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
     padding: 1px 2px;
+    letter-spacing: -0.02em;
   }
 }
 
@@ -7101,6 +7107,11 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.4;
   color: var(--nc-text-secondary);
+}
+
+/* R69-B9Q ([R171-5]): Raise codex weakness divider to var(--nc-amber-primary) (5.22:1 worst 13-model >= 3.0:1) while preserving r44:1005 base token lock */
+.nc-codex-playstyle-card > .nc-codex-weakness-note {
+  border-top-color: var(--nc-amber-primary);
 }
 
 .nc-codex-weakness-tag {
@@ -11364,6 +11375,11 @@
     row-gap: 6px;
   }
 
+  /* R69-B9Q ([R171-4]): Match @supports (grid-template-rows: subgrid) (0,2,0) specificity so 720p row-gap: 6px wins cleanly */
+  .nc-shrine-card > .nc-shrine-effects {
+    row-gap: 6px;
+  }
+
   .nc-shrine-effect {
     padding: 6px 8px;
   }
@@ -11760,13 +11776,14 @@
     letter-spacing: 0;
   }
 
-  /* R69-B9N ([R168-4]): Extend 7+-chip compaction across all <=780px viewports (including 1440x720) */
+  /* R69-B9N ([R168-4]) + R69-B9Q ([R171-1] / 16781 R153 #2): Extend 7+-chip compaction & -0.02em tracking across all <=780px viewports so 2F 7-chip telemetry stays strictly 2 rows */
   .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
     gap: 2px 2px;
   }
 
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
     padding: 1px 2px;
+    letter-spacing: -0.02em;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
@@ -11978,13 +11995,16 @@
     bottom: 144px;
   }
 
-  /* R69-B9N (16781 R151 #2) + R69-B9P (16781 R152 #2): Restore comfortable badge gap/padding & full 充能 N/M on 720p non-switch, non-overflow battle slots while keeping +N overflow & switch-badge slots compact */
-  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) {
+  /* R69-B9N (16781 R151 #2) + R69-B9P (16781 R152 #2) + R69-B9Q (16781 R153 #4): Restore comfortable badge gap/padding on non-crowded & non-switch non-overflow battle slots while keeping crowded switch & +N overflow slots compact */
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))),
+  .nc-hud--battle .nc-slot-status-row:not(.nc-slot-status-row--crowded):not(:has(.nc-status-badge--overflow:not([hidden]))) {
     gap: 2px 4px;
   }
 
   .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-status-badge,
-  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-eot-badge {
+  .nc-hud--battle .nc-slot-status-row:not(:has(> .nc-switch-badge:not([hidden]))):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-eot-badge,
+  .nc-hud--battle .nc-slot-status-row:not(.nc-slot-status-row--crowded):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-status-badge,
+  .nc-hud--battle .nc-slot-status-row:not(.nc-slot-status-row--crowded):not(:has(.nc-status-badge--overflow:not([hidden]))) .nc-eot-badge {
     padding: 0 3px;
     letter-spacing: 0;
   }
@@ -12918,13 +12938,14 @@
     letter-spacing: 0;
   }
 
-  /* R69-B9N ([R168-4]): Extend 7+-chip compaction into compact 1024x640 (162px inner panel) */
+  /* R69-B9N ([R168-4]) + R69-B9Q ([R171-1]): Extend 7+-chip compaction & -0.02em tracking into compact 1024x640 (162px inner panel) */
   .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
     gap: 2px 2px;
   }
 
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
     padding: 1px 2px;
+    letter-spacing: -0.02em;
   }
 }
 
@@ -13651,13 +13672,14 @@
     padding: 1px 3px;
   }
 
-  /* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Strictly compact 7+-chip endgame stacks at 1920x1080 (gap 3px 4px -> 2px 3px, padding 3px -> 2px) so 8 chips fit in 2 rows */
+  /* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5) + R69-B9Q ([R171-1]): Strictly compact 7+-chip endgame stacks at 1920x1080 (gap 3px 4px -> 2px 3px, padding 3px -> 2px, letter-spacing -0.02em) so 8 chips fit in 2 rows */
   .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
     gap: 2px 3px;
   }
 
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
     padding: 1px 2px;
+    letter-spacing: -0.02em;
   }
 }
 

@@ -1327,8 +1327,29 @@ export function mountSanctuaryModal(
     card.appendChild(createEl('div', 'nc-sanctuary-name', config.name));
 
     const populateSanctuaryEffectText = (paragraph: HTMLParagraphElement, text: string): void => {
+      if (text.length > 512) {
+        paragraph.textContent = text;
+        return;
+      }
       const appendSeg = (chunk: string): void => {
         if (chunk.length === 0) return;
+        const fullToken = '火盆随即熄灭。';
+        const fullIdx = chunk.indexOf(fullToken);
+        if (fullIdx >= 0) {
+          if (fullIdx > 0) {
+            paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', chunk.slice(0, fullIdx)));
+          }
+          // R69-B9Q (16781 R153 #5): Keep 火盆随即熄灭。 unbroken while nesting 随即熄灭。 for r69-b9p:887 compatibility
+          const outer = createEl('span', 'nc-sanctuary-text-seg nc-nowrap');
+          outer.appendChild(createEl('span', undefined, '火盆'));
+          outer.appendChild(createEl('span', 'nc-nowrap', '随即熄灭。'));
+          paragraph.appendChild(outer);
+          const after = chunk.slice(fullIdx + fullToken.length);
+          if (after.length > 0) {
+            paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', after));
+          }
+          return;
+        }
         const tailToken = '随即熄灭。';
         const tailIdx = chunk.indexOf(tailToken);
         if (tailIdx >= 0) {
@@ -1348,8 +1369,13 @@ export function mountSanctuaryModal(
       let lastIdx = 0;
       let match: RegExpExecArray | null;
       let matchedAny = false;
+      let matchCount = 0;
       while ((match = SANCTUARY_TOKEN_RE.exec(text)) !== null) {
+        if (matchCount >= 16) {
+          break;
+        }
         matchedAny = true;
+        matchCount += 1;
         if (match.index > lastIdx) {
           appendSeg(text.slice(lastIdx, match.index));
         }
