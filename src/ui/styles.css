@@ -13651,12 +13651,14 @@
   /* R69-B9E (16781 R142 Top #1): Keep 1920x1080 synergy multi-foe Boss [T] popover strictly <=216px FOE_BACK_SLOTS[0] clearance while reclaiming ~6px vertical slack so 族系机制 clears the 214px fold cleanly with 0px glyph slice */
   .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     padding: 4px 10px;
+    scroll-padding-top: 4px;
     gap: 2px;
   }
 
   /* R69-B9G ([R161-3] & 16781 R144 Top #2): Extend compact cadence to non-synergy 1080p multi-foe Boss [T] popovers, tighten status chips to keep 3-status Bosses on 1 row, and nudge Row-2+ clan line cleanly below the 214px fold (1.4px peek -> 0.0px) */
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     padding: 4px 10px;
+    scroll-padding-top: 4px;
     gap: 2px;
   }
 

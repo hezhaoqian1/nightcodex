@@ -517,6 +517,17 @@ function safeSettlementHandler<K extends keyof SettlementOverlayHandlers>(
   }
 }
 
+function callSettlementHandler<K extends keyof SettlementOverlayHandlers>(
+  handlers: SettlementOverlayHandlers | undefined,
+  key: K,
+  ...args: Parameters<NonNullable<SettlementOverlayHandlers[K]>>
+): void {
+  const fn = safeSettlementHandler(handlers, key);
+  if (fn !== undefined) {
+    Reflect.apply(fn, handlers, args);
+  }
+}
+
 export function mountSettlementOverlay(
   container: HTMLElement,
   handlers?: SettlementOverlayHandlers,
@@ -668,17 +679,17 @@ export function mountSettlementOverlay(
 
   const onBaseCampClick = (): void => {
     baseCampBtn.blur?.();
-    safeSettlementHandler(handlers, 'onReturnToBaseCamp')?.();
+    callSettlementHandler(handlers, 'onReturnToBaseCamp');
   };
 
   const onRestartClick = (): void => {
     restartBtn.blur?.();
-    safeSettlementHandler(handlers, 'onRestartRun')?.();
+    callSettlementHandler(handlers, 'onRestartRun');
   };
 
   const onCodexClick = (): void => {
     codexBtn.blur?.();
-    safeSettlementHandler(handlers, 'onOpenCodex')?.();
+    callSettlementHandler(handlers, 'onOpenCodex');
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
@@ -1205,7 +1216,7 @@ export function mountSettlementOverlay(
       targetBtn = active === card ? first : (focusables[activeIndex + 1] ?? null);
     }
     if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-      safeSettlementHandler(handlers, 'onUiSound')?.('focus');
+      callSettlementHandler(handlers, 'onUiSound', 'focus');
     }
   };
 
@@ -1250,7 +1261,7 @@ export function mountSettlementOverlay(
     removeClass(item.el, item.sealedClass);
     addClass(item.el, item.revealedClass);
     safeSetAttr(item.el, 'data-revealed', 'true');
-    safeSettlementHandler(handlers, 'onCardReveal')?.(item.index, item.speciesId);
+    callSettlementHandler(handlers, 'onCardReveal', item.index, item.speciesId);
   }
 
   function promoteUnlockBanner(): void {
@@ -1265,7 +1276,7 @@ export function mountSettlementOverlay(
     safeSetAttr(unlockBanner, 'data-ding', 'true');
     if (!unlockHighlightFiredForOpen) {
       unlockHighlightFiredForOpen = true;
-      safeSettlementHandler(handlers, 'onUnlockHighlight')?.(count);
+      callSettlementHandler(handlers, 'onUnlockHighlight', count);
     }
   }
 

@@ -1075,14 +1075,18 @@ export function mountEliteTrialModal(
 
   backdrop.appendChild(dialog);
 
-  const readEliteCb = <K extends keyof EliteTrialModalCallbacks>(
+  const callEliteCb = <K extends keyof EliteTrialModalCallbacks>(
     key: K,
-  ): EliteTrialModalCallbacks[K] | undefined => {
+    ...args: Parameters<NonNullable<EliteTrialModalCallbacks[K]>>
+  ): void => {
+    let fn: unknown;
     try {
-      const fn = callbacks?.[key];
-      return typeof fn === 'function' ? fn : undefined;
+      fn = callbacks?.[key];
     } catch {
-      return undefined;
+      return;
+    }
+    if (typeof fn === 'function') {
+      Reflect.apply(fn, callbacks, args);
     }
   };
 
@@ -1090,7 +1094,7 @@ export function mountEliteTrialModal(
     if (destroyed || !openState) {
       return;
     }
-    readEliteCb('onChoose')?.(choice);
+    callEliteCb('onChoose', choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1464,7 +1468,7 @@ export function mountEliteTrialModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        readEliteCb('onUiSound')?.('focus');
+        callEliteCb('onUiSound', 'focus');
       }
       return;
     }
@@ -1503,7 +1507,7 @@ export function mountEliteTrialModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          readEliteCb('onUiSound')?.('focus');
+          callEliteCb('onUiSound', 'focus');
         }
       }
       return;

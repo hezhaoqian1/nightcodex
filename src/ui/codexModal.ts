@@ -1386,7 +1386,7 @@ function emitCodexUiSound(
   try {
     const fn = options.onUiSound;
     if (typeof fn === 'function') {
-      fn(variant);
+      Reflect.apply(fn, options, [variant]);
     }
   } catch {
     // Ignore revoked Proxy / throwing getter on untrusted options

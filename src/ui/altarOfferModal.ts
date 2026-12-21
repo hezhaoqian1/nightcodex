@@ -998,14 +998,18 @@ export function mountAltarOfferModal(
 
   backdrop.appendChild(dialog);
 
-  const readAltarCb = <K extends keyof AltarOfferModalCallbacks>(
+  const callAltarCb = <K extends keyof AltarOfferModalCallbacks>(
     key: K,
-  ): AltarOfferModalCallbacks[K] | undefined => {
+    ...args: Parameters<NonNullable<AltarOfferModalCallbacks[K]>>
+  ): void => {
+    let fn: unknown;
     try {
-      const fn = callbacks?.[key];
-      return typeof fn === 'function' ? fn : undefined;
+      fn = callbacks?.[key];
     } catch {
-      return undefined;
+      return;
+    }
+    if (typeof fn === 'function') {
+      Reflect.apply(fn, callbacks, args);
     }
   };
 
@@ -1013,7 +1017,7 @@ export function mountAltarOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    readAltarCb('onChoose')?.(choice);
+    callAltarCb('onChoose', choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1348,7 +1352,7 @@ export function mountAltarOfferModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        readAltarCb('onUiSound')?.('focus');
+        callAltarCb('onUiSound', 'focus');
       }
       return;
     }
@@ -1387,7 +1391,7 @@ export function mountAltarOfferModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          readAltarCb('onUiSound')?.('focus');
+          callAltarCb('onUiSound', 'focus');
         }
       }
       return;
