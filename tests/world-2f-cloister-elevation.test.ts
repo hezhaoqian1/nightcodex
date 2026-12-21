@@ -1255,9 +1255,9 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
       const atmo3Check = minContrast20(atmo3);
       expect(atmo3Check.minCr, `2F ${name}+3L atmo minCR20=${atmo3Check.minCr.toFixed(2)} >= 4.5`).toBeGreaterThanOrEqual(4.5);
 
-      // Jade veil (cold & warm oasis blend w in [0..1] @ peak 0.74) + 3-layer stack (N/P/D/T L <= 0.022)
+      // Jade veil (live asymmetric cold 0.28*(1-w) + warm oasis 0.50*w for w in [0..1]) + 3-layer stack (N/P/D/T L <= 0.022)
       for (const w of [0, 0.25, 0.5, 0.75, 1] as const) {
-        const veiled = blendRgb(blendRgb(warmVeilRgb, coldVeilRgb, w), bgRgb, 0.74);
+        const veiled = blendRgb(warmVeilRgb, blendRgb(coldVeilRgb, bgRgb, 0.28 * (1 - w)), 0.5 * w);
         const veiledAtmo = apply3LayerAtmo(veiled);
         expect(maxLum4(veiledAtmo), `2F ${name}+veil(w=${w})+3L maxL(N/P/D/T) <= 0.022`).toBeLessThanOrEqual(0.022);
         const vCheck = minContrast20(veiledAtmo);
@@ -1289,6 +1289,14 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
       const litFloorLum = rgbLuminance(addLightRgb(bgRgb, amberRgb, 0.209));
       expect(litFloorLum, `2F ${name}+Pass3@0.209 L=${litFloorLum.toFixed(5)} < litWallCap=${litWallCapLum.toFixed(5)}`).toBeLessThan(litWallCapLum);
     }
+
+    // Commit 222 regression lock: live cold veil @0.28 preserves >= 12.0 Y & >= 2.0x celadon-vs-obsidian bay relief
+    const coldVeiledCel = blendRgb(coldVeilRgb, hexToRgb(STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon), 0.28);
+    const coldVeiledInk = blendRgb(coldVeilRgb, inkRgb, 0.28);
+    const coldVeiledBayDeltaY = rgbRec709Y(coldVeiledCel) - rgbRec709Y(coldVeiledInk);
+    const coldVeiledBayRatio = rgbRec709Y(coldVeiledCel) / rgbRec709Y(coldVeiledInk);
+    expect(coldVeiledBayDeltaY, `2F cold-veiled bay deltaY=${coldVeiledBayDeltaY.toFixed(2)} >= 12.0 Y`).toBeGreaterThanOrEqual(12.0);
+    expect(coldVeiledBayRatio, `2F cold-veiled bay ratio=${coldVeiledBayRatio.toFixed(2)}x >= 2.0x`).toBeGreaterThanOrEqual(2.0);
 
     // Wall pigments clear 2F wallRimColor (#B8C6B6) >= 4.5:1 across Normal + Machado P/D/T
     const wallRimRgb = hexToRgb(p2.wallRimColor);

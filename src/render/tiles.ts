@@ -549,18 +549,24 @@ export const STELE_MIST_FILAMENT_PIGMENT = '#34CCF6';
 /**
  * 2F「残碑回廊」Pass 2a-stele-jade subtractive cold moonlit-jade floor veil
  * (`#001C2E`, R = 0, raw L = 0.01028 < L(2F floorWash) = 0.01178, H = 203.5°):
- * shifts dusty moss-olive flagstones into cold moonlit jade (CIELAB ΔE = 16.93 on
- * floorWash / 13.97 on floorBase at alpha 0.74) while keeping worst-case 3-layer stacks
- * (veil + mist ribbon@0.065 + filament@0.016 + unlit halo@0.024 + 2F vignette stops)
- * strictly L <= 0.01964 <= 0.022 < 0.024 and WCAG/Machado P/D/T CR >= 4.55:1 across
- * all 19 foreground tokens.
+ * shifts dusty moss-olive flagstones into cold moonlit jade (CIELAB ΔE = 6.31 on
+ * floorWash / 5.72 on steleBayCeladon / 4.28 on floorBase at alpha 0.28) while
+ * preserving 72.0% of 2F celadon-vs-obsidian bay contrast (13.22 Y / 2.04x), cutting
+ * 8x8 room-mean visible-vs-explored seam ΔE by 61% (5.18; bare steleBayCeladon seam
+ * ΔE 13.22 -> 6.98, -47.2%), and keeping worst-case 3-layer stacks (veil + mist
+ * ribbon@0.065 + filament@0.016 + unlit halo@0.024 + vigMid@0.035 / vigDark@0.10)
+ * strictly maxL4(N/P/D/T) <= 0.02197 <= 0.022 < 0.024 across all 6 substrates (incl.
+ * sideLichen@vigDark=0.10 maxL4 <= 0.02171) and >= 4.52:1 across DPR4 rendered rooms
+ * & corridors under live vigDark@0.10 for all 20 foreground tokens.
  */
 export const STELE_JADE_VEIL_COLD = '#001C2E';
 /**
  * 2F「残碑回廊」Pass 2a-stele-jade active lit-brazier warm amber oasis floor tint
  * (`#321600`, B = 0, raw L = 0.01252, H = 26.4°): produces a crisp cold-jade-to-warm-amber
- * temperature flip (CIELAB ΔE = 25.71 vs cold jade veil) inside active lit-brazier radius
- * while keeping L <= 0.0188 <= 0.022 and WCAG/Machado P/D/T CR >= 4.76:1.
+ * temperature flip (CIELAB ΔE = 14.21 on floorWash / 14.57 on steleBayCeladon / 32.85
+ * with Pass 3 @ 0.209 at alpha 0.50 vs cold jade veil @ 0.28) while retaining 50% bay
+ * relief (9.18 Y / 1.52x) inside active lit-brazier radius and keeping L <= 0.02197 <= 0.022
+ * and WCAG/Machado P/D/T CR >= 4.55:1.
  */
 export const STELE_JADE_VEIL_WARM_OASIS = '#321600';
 
@@ -585,8 +591,8 @@ export const CORRODE_TIDE_ABYSS_SWELL = '#00206C';
 export const CORRODE_TIDE_SURGE_FOAM = '#4AEAD8';
 registerAlphaTableHexes([CORRODE_TIDE_ABYSS_SWELL, CORRODE_TIDE_SURGE_FOAM]);
 
-const STELE_JADE_VEIL_COLD_ALPHA = 0.74;
-const STELE_JADE_VEIL_WARM_ALPHA = 0.72;
+const STELE_JADE_VEIL_COLD_ALPHA = 0.28;
+const STELE_JADE_VEIL_WARM_ALPHA = 0.50;
 /** Flat stride per transition/warm tile in SCRATCH_STELE_JADE_WARM_TILES: [rx, ry, coldAlpha, warmAlpha]. */
 const STELE_JADE_WARM_TILE_STRIDE = 4;
 /** Flat stride per standalone active lit brazier in SCRATCH_STELE_JADE_STANDALONE_BRAZIERS: [bgx, bgy, clampedRadius]. */
@@ -2492,14 +2498,15 @@ function drawThemedRuinWall(
   }
 
   // Floor-specific carved architectural relief on coping caps (distinct from 1F's cartouche).
-  // 2F uses a deterministic 3-beat rhythm (~32% arched stele, ~34% flat ashlar lintel notch, ~34% plain coping).
+  // 2F uses a deterministic 3-beat rhythm (~56% arched stele [~25% v0 / ~31% sculpted celadon v1], ~22% flat ashlar lintel notch, ~22% plain coping).
   const reliefRoll = nextWallRng();
-  const reliefVariant = nextWallRng() < 0.55 ? 0 : 1;
+  const variantRoll = nextWallRng();
+  const reliefVariant = variantRoll < (themedFloor === 2 ? 0.45 : 0.55) ? 0 : 1;
   if (!suppressCapRelief && !hasWallMarker) {
     if (themedFloor === 2) {
-      if (reliefRoll < 0.32) {
+      if (reliefRoll < 0.56) {
         drawThemedWallCapRelief(ctx, theme, x, y, size, capH, scale, reliefVariant);
-      } else if (reliefRoll < 0.66) {
+      } else if (reliefRoll < 0.78) {
         drawSteleAshlarLintelNotch(ctx, theme, x, y, size, capH, scale);
       }
     } else if (reliefRoll < 0.58) {
@@ -6896,7 +6903,7 @@ function fillViewportVignetteGradient(
     if (isCloisterMist) {
       vignette.addColorStop(0, withAlpha(abyssBg, 0));
       vignette.addColorStop(0.46, withAlpha(palette.accentMid, 0.035));
-      vignette.addColorStop(0.66, withAlpha(palette.accentDark, 0.12));
+      vignette.addColorStop(0.66, withAlpha(palette.accentDark, 0.1));
       vignette.addColorStop(0.84, withAlpha(abyssBg, 0.38));
       vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
     } else if (isBellGallery) {
