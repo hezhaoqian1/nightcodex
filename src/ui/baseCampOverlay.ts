@@ -985,6 +985,7 @@ function drawHarvestBeastPortrait(
   canvas: HTMLCanvasElement,
   beast: NewlyBoundBeastView,
   cssSize: number,
+  isBoss = false,
 ): void {
   const ctx = prepareCanvas(canvas, cssSize);
   if (!ctx) {
@@ -996,6 +997,7 @@ function drawHarvestBeastPortrait(
       speciesId: beast.speciesId,
       clan: beast.clan,
       element: beast.element,
+      isBoss,
       facing: 'right',
     },
     cssSize / 2,
@@ -1161,7 +1163,21 @@ export function formatConciseUnlockDetail(
   return `${finalHead}…`;
 }
 
-function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undefined): string | null {
+function resolveHarvestBeastIsBoss(
+  beast: NewlyBoundBeastView,
+  bossSpeciesIds?: ReadonlySet<string>,
+): boolean {
+  const rec = beast as unknown as Record<string, unknown>;
+  if (safeProp(rec, 'isBoss') === true || safeProp(rec, 'rarity') === 'boss') {
+    return true;
+  }
+  return bossSpeciesIds !== undefined && bossSpeciesIds.has(beast.speciesId);
+}
+
+function computeHarvestBaseSignature(
+  lastRun: BaseCampLastRunView | null | undefined,
+  bossSpeciesIds?: ReadonlySet<string>,
+): string | null {
   const safeLastRun = normalizeLastRun(lastRun);
   if (safeLastRun === null) {
     return null;
@@ -1189,7 +1205,8 @@ function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undef
     `${SIG_FIELD}${deltaLabel}${SIG_GROUP}${beasts.length}`;
   for (let i = 0; i < shownCount; i += 1) {
     const b = beasts[i]!;
-    out += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${safeString(b.name, b.speciesId)}${SIG_FIELD}${safeString(b.clan)}${SIG_FIELD}${safeString(b.element)}`;
+    const isBossFlag = resolveHarvestBeastIsBoss(b, bossSpeciesIds) ? '1' : '0';
+    out += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${safeString(b.name, b.speciesId)}${SIG_FIELD}${safeString(b.clan)}${SIG_FIELD}${safeString(b.element)}${SIG_FIELD}${isBossFlag}`;
   }
   out += `${SIG_GROUP}${notices.length}`;
   for (let i = 0; i < shownNoticesCount; i += 1) {
@@ -1199,8 +1216,12 @@ function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undef
   return out;
 }
 
-function computeHarvestSignature(lastRun: BaseCampLastRunView | null | undefined, dpr: number): string | null {
-  const base = computeHarvestBaseSignature(lastRun);
+function computeHarvestSignature(
+  lastRun: BaseCampLastRunView | null | undefined,
+  dpr: number,
+  bossSpeciesIds?: ReadonlySet<string>,
+): string | null {
+  const base = computeHarvestBaseSignature(lastRun, bossSpeciesIds);
   return base === null ? null : `${base}${SIG_FIELD}${dpr}`;
 }
 
@@ -1288,6 +1309,7 @@ interface HarvestCardHandle {
   readonly tagEl: HTMLSpanElement;
   readonly portraitCanvas: HTMLCanvasElement;
   readonly beast: NewlyBoundBeastView;
+  readonly isBoss: boolean;
   readonly speciesId: string;
   revealed: boolean;
 }
@@ -1533,7 +1555,12 @@ export function mountBaseCampOverlay(
       while (harvestPortraitQueueCursor < harvestPortraitQueue.length) {
         const handle = harvestPortraitQueue[harvestPortraitQueueCursor]!;
         harvestPortraitQueueCursor += 1;
-        drawHarvestBeastPortrait(handle.portraitCanvas, handle.beast, HARVEST_PORTRAIT_CSS_SIZE);
+        drawHarvestBeastPortrait(
+          handle.portraitCanvas,
+          handle.beast,
+          HARVEST_PORTRAIT_CSS_SIZE,
+          handle.isBoss,
+        );
       }
       harvestPortraitQueue = [];
       harvestPortraitQueueCursor = 0;
@@ -1555,7 +1582,12 @@ export function mountBaseCampOverlay(
       while (harvestPortraitQueueCursor < batchEnd) {
         const handle = harvestPortraitQueue[harvestPortraitQueueCursor]!;
         harvestPortraitQueueCursor += 1;
-        drawHarvestBeastPortrait(handle.portraitCanvas, handle.beast, HARVEST_PORTRAIT_CSS_SIZE);
+        drawHarvestBeastPortrait(
+          handle.portraitCanvas,
+          handle.beast,
+          HARVEST_PORTRAIT_CSS_SIZE,
+          handle.isBoss,
+        );
       }
       if (harvestPortraitQueueCursor < harvestPortraitQueue.length) {
         scheduleNextHarvestPortraitBatch();
@@ -1583,7 +1615,12 @@ export function mountBaseCampOverlay(
       : handles.length;
     for (let i = 0; i < frame0Limit; i += 1) {
       const handle = handles[i]!;
-      drawHarvestBeastPortrait(handle.portraitCanvas, handle.beast, HARVEST_PORTRAIT_CSS_SIZE);
+      drawHarvestBeastPortrait(
+        handle.portraitCanvas,
+        handle.beast,
+        HARVEST_PORTRAIT_CSS_SIZE,
+        handle.isBoss,
+      );
     }
     if (frame0Limit < handles.length) {
       harvestPortraitQueue = handles.slice();
@@ -2388,11 +2425,22 @@ export function mountBaseCampOverlay(
     return firstGuideEl.hidden !== prevHidden;
   }
 
-  function renderHarvest(lastRun: BaseCampLastRunView | null | undefined, instantReveal: boolean): void {
+  function renderHarvest(
+    lastRun: BaseCampLastRunView | null | undefined,
+    instantReveal: boolean,
+    starters: readonly BaseCampStarterOptionView[],
+  ): void {
     const safeLastRun = normalizeLastRun(lastRun);
     const dpr = getHiDpiRatio();
-    const nextBaseSig = computeHarvestBaseSignature(safeLastRun);
-    const nextSig = computeHarvestSignature(safeLastRun, dpr);
+    const bossSpeciesIds = new Set<string>();
+    for (let i = 0; i < starters.length; i += 1) {
+      const s = starters[i]!;
+      if (s.rarity === 'boss') {
+        bossSpeciesIds.add(s.speciesId);
+      }
+    }
+    const nextBaseSig = computeHarvestBaseSignature(safeLastRun, bossSpeciesIds);
+    const nextSig = computeHarvestSignature(safeLastRun, dpr, bossSpeciesIds);
     if (nextSig === null || nextBaseSig === null || safeLastRun === null) {
       const hadHarvestState =
         lastHarvestSignature !== null ||
@@ -2509,6 +2557,7 @@ export function mountBaseCampOverlay(
         tagEl,
         portraitCanvas: portrait,
         beast,
+        isBoss: resolveHarvestBeastIsBoss(beast, bossSpeciesIds),
         speciesId: beast.speciesId,
         revealed: instantReveal,
       });
@@ -4980,6 +5029,7 @@ export function mountBaseCampOverlay(
         renderHarvest(
           safeProp(viewRec, 'lastRun') as BaseCampView['lastRun'],
           instantReveal,
+          starters,
         );
         firstGuideChanged = syncFirstGuide(view, isPreview, starters, visibleSelectedIds);
         renderSquad(view, isPreview, starters, visibleSelectedIds);

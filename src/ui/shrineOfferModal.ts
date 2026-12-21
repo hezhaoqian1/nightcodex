@@ -255,33 +255,92 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   }
 }
 
+const MAX_SHRINE_TRIM_SCAN = 1024;
+const MAX_SHRINE_EFFECT_SCAN_LEN = 1024;
+const MAX_SHRINE_TOKEN_SPANS = 16;
+
+function isShrineWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedShrineTrim(raw: unknown, maxLen = 256): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_SHRINE_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isShrineWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isShrineWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
+
 const SHRINE_NUM_RE =
-  /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:\/\d+|(?:\.\d+)?(?:%|(?:[–~-]\d+(?:\.\d+)?)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))))/g;
+  /(?:[+-]\d{1,6}(?:\.\d{1,2})?%?|×\d{1,4}(?:\.\d{1,2})?|(?<!\d)\d{1,6}(?:\/\d{1,6}|(?:\.\d{1,2})?(?:%|(?:[–~-]\d{1,6}(?:\.\d{1,2})?)?(?=\s{0,2}(?:点|层|次|回合|格|步|血|件|充能)))))/g;
+const SHRINE_FOLLOWING_UNIT_RE = /^(?:\s{0,2})(?:层上限|点|层|次|回合|格|步|血|件|充能)/;
 
 function appendShrineHighlightedText(
   targetEl: HTMLElement,
   safeText: string,
   appendOnly = false,
 ): void {
+  if (safeText.length > MAX_SHRINE_EFFECT_SCAN_LEN) {
+    if (appendOnly) {
+      targetEl.appendChild(createEl('span', undefined, safeText));
+    } else {
+      targetEl.textContent = safeText;
+    }
+    return;
+  }
   SHRINE_NUM_RE.lastIndex = 0;
   let lastIdx = 0;
   let matched = false;
+  let matchCount = 0;
   let match: RegExpExecArray | null;
   while ((match = SHRINE_NUM_RE.exec(safeText)) !== null) {
+    if (matchCount >= MAX_SHRINE_TOKEN_SPANS) {
+      break;
+    }
     matched = true;
+    matchCount += 1;
     if (match.index > lastIdx) {
       targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx, match.index)));
     }
-    const afterMatch = safeText.slice(match.index + match[0].length).trimStart();
+    const matchEnd = match.index + match[0].length;
+    const tail = safeText.slice(matchEnd);
+    const afterMatch = tail.trimStart();
     const isCapLimit = afterMatch.startsWith('层上限') || afterMatch.startsWith('上限');
-    targetEl.appendChild(
-      createEl(
-        'span',
-        isCapLimit ? 'nc-shrine-num nc-num nc-shrine-num--cap' : 'nc-shrine-num nc-num',
-        match[0],
-      ),
+    const numSpan = createEl(
+      'span',
+      isCapLimit ? 'nc-shrine-num nc-num nc-shrine-num--cap' : 'nc-shrine-num nc-num',
+      match[0],
     );
-    lastIdx = match.index + match[0].length;
+    const unitMatch = SHRINE_FOLLOWING_UNIT_RE.exec(tail);
+    if (unitMatch !== null) {
+      // R69-B9Q (16781 R153 #5): Keep numeric + short Chinese unit (e.g. "6 点") unbroken while preserving pure numeric `.nc-shrine-num` textContent
+      const wrap = createEl('span', 'nc-nowrap');
+      wrap.appendChild(numSpan);
+      wrap.appendChild(createEl('span', undefined, unitMatch[0]));
+      targetEl.appendChild(wrap);
+      lastIdx = matchEnd + unitMatch[0].length;
+      SHRINE_NUM_RE.lastIndex = lastIdx;
+    } else {
+      targetEl.appendChild(numSpan);
+      lastIdx = matchEnd;
+    }
   }
   if (!matched) {
     if (appendOnly) {
@@ -300,6 +359,10 @@ function appendShrineHighlightedText(
 
 function populateShrineEffectText(targetEl: HTMLElement, text: unknown): void {
   const safeText = typeof text === 'string' ? text : '';
+  if (safeText.length > MAX_SHRINE_EFFECT_SCAN_LEN) {
+    targetEl.textContent = safeText;
+    return;
+  }
   // R69-B9H + R69-B9K (16781 R147 #2 / 07-shrine Ugliest #1): Strict O(N) stack scan wraps every
   // balanced outermost `（...）` mechanical clause >=8 chars (mid-sentence, multiple, or trailing)
   // into `.nc-shrine-effect-note` while preserving 100% verbatim textContent & `.nc-shrine-num` tokens.
@@ -1539,7 +1602,7 @@ function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
           const sigTag = typeof rawSigTag === 'string' ? rawSigTag : '';
           const rawSigTagLabel = safeShrineProp<unknown>(preview, 'tagLabel', '');
           const sigTagLabel = typeof rawSigTagLabel === 'string' ? rawSigTagLabel : '';
-          const trimmedTagLabel = sigTagLabel.trim();
+          const trimmedTagLabel = boundedShrineTrim(sigTagLabel, 128);
           const rawSigWillAct = safeShrineProp<unknown>(preview, 'willActivateTier', 0);
           const sigWillAct =
             typeof rawSigWillAct === 'number' && Number.isFinite(rawSigWillAct)
@@ -1584,13 +1647,12 @@ function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
               ? Math.max(0, Math.floor(rawSigThresh))
               : 0;
           const rawSigChip = safeShrineProp<unknown>(preview, 'chipLabel', '');
-          const sigChip = typeof rawSigChip === 'string' ? rawSigChip.trim() : '';
+          const sigChip = boundedShrineTrim(rawSigChip, 128);
           const rawSigBonus = safeShrineProp<unknown>(preview, 'bonusSummary', '');
-          const sigBonus = typeof rawSigBonus === 'string' ? rawSigBonus.trim() : '';
+          const sigBonus = boundedShrineTrim(rawSigBonus, 256);
           const rawSigTeaser = safeShrineProp<unknown>(preview, 'teaserBonusSummary', '');
-          const sigTeaser =
-            typeof rawSigTeaser === 'string' ? rawSigTeaser.trim() : '';
-          signature += `${SIG_FIELD}${sigTag}:${sigTagLabel}:${sigWillAct}:${sigCurTier}:${sigNextTier}:${sigCurCnt}:${sigNextCnt}:${sigThresh}:${sigChip}:${sigBonus}:${sigTeaser}`;
+          const sigTeaser = boundedShrineTrim(rawSigTeaser, 256);
+          signature += `${SIG_FIELD}${sigTag}:${trimmedTagLabel}:${sigWillAct}:${sigCurTier}:${sigNextTier}:${sigCurCnt}:${sigNextCnt}:${sigThresh}:${sigChip}:${sigBonus}:${sigTeaser}`;
 
           let pSnap = optSnap.previews[pCount];
           if (pSnap === undefined) {

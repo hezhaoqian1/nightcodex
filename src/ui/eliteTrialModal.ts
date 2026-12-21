@@ -379,17 +379,60 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+const MAX_ELITE_TOKEN_SCAN_LEN = 512;
+const MAX_ELITE_TOKEN_SPANS = 16;
+const MAX_ELITE_COPY_LEN = 512;
+const MAX_ELITE_TRIM_SCAN = 1024;
+
+function isEliteWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedEliteTrim(raw: unknown, maxLen = MAX_ELITE_COPY_LEN): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_ELITE_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isEliteWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isEliteWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
+
 const ELITE_TRIAL_TOKEN_RE =
-  /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:选\d+|\/\d+|(?:\.\d+)?(?:%|(?=\s*(?:点|层|次|回合|格|步|血|件|充能|只|名|枚)))))/g;
+  /(?:[+-]\d{1,6}(?:\.\d{1,2})?%?|×\d{1,4}(?:\.\d{1,2})?|(?<!\d)\d{1,6}(?:选\d{1,3}|\/\d{1,6}|(?:\.\d{1,2})?(?:%|(?=\s{0,2}(?:点|层|次|回合|格|步|血|件|充能|只|名|枚)))))/g;
 
 function populateEliteTrialText(targetEl: HTMLElement, text: unknown): void {
   const safeText = typeof text === 'string' ? text : '';
+  if (safeText.length > MAX_ELITE_TOKEN_SCAN_LEN) {
+    targetEl.textContent = safeText;
+    return;
+  }
   ELITE_TRIAL_TOKEN_RE.lastIndex = 0;
   let lastIdx = 0;
   let matched = false;
+  let matchCount = 0;
   let match: RegExpExecArray | null;
   while ((match = ELITE_TRIAL_TOKEN_RE.exec(safeText)) !== null) {
+    if (matchCount >= MAX_ELITE_TOKEN_SPANS) {
+      break;
+    }
     matched = true;
+    matchCount += 1;
     if (match.index > lastIdx) {
       targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx, match.index)));
     }
@@ -413,10 +456,11 @@ function safeInt(value: unknown, min = 0): number {
 }
 
 function sanitizeOptionalCopy(value: unknown): string {
-  if (typeof value !== 'string') {
+  const bounded = boundedEliteTrim(value, MAX_ELITE_COPY_LEN);
+  if (bounded.length === 0) {
     return '';
   }
-  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return bounded.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function resolveKindMeta(kind: EliteTrialKind): EliteTrialKindMeta {
@@ -1718,13 +1762,12 @@ export function mountEliteTrialModal(
         '▼ 权衡',
       ),
     );
-    downsideBox.appendChild(
-      createEl(
-        'p',
-        'nc-elite-trial-modifier-detail',
-        '暂缓本场试炼（与底部 [0]/[S]/[Esc] 等效），重返此格按 [E] 即可启战。',
-      ),
+    const leaveModifierDetailEl = createEl('p', 'nc-elite-trial-modifier-detail');
+    leaveModifierDetailEl.appendChild(
+      createEl('span', undefined, '暂缓本场试炼（与底部 [0]/[S]/[Esc] 等效），重返此格按 [E] '),
     );
+    leaveModifierDetailEl.appendChild(createEl('span', 'nc-nowrap', '即可启战。'));
+    downsideBox.appendChild(leaveModifierDetailEl);
     downsideBox.appendChild(
       createEl(
         'p',

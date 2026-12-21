@@ -522,6 +522,38 @@ function resolveDifficultyItem(
   };
 }
 
+const MAX_CHRONICLE_TRIM_SCAN = 1024;
+const MAX_CHRONICLE_BACKUP_LEN = 65_536;
+
+function isChronicleWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedChronicleTrim(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_CHRONICLE_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isChronicleWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isChronicleWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
+
 function normalizeChronicleSummary(
   raw: unknown,
   speciesNameById?: ReadonlyMap<string, string>,
@@ -670,12 +702,14 @@ function normalizeChronicleSummary(
 
       let defeatCause: string | null = null;
       if (outcome === 'defeat') {
-        if (typeof rDeathCause === 'string' && rDeathCause.trim().length > 0) {
-          const trimmed = rDeathCause.trim();
-          defeatCause = safeMapGetString(speciesNameById, trimmed) ?? trimmed;
-        } else if (typeof rFinalFoe === 'string' && rFinalFoe.trim().length > 0) {
-          const trimmed = rFinalFoe.trim();
-          defeatCause = resolveSpeciesName(trimmed, speciesNameById);
+        const trimmedCause = boundedChronicleTrim(rDeathCause, 128);
+        if (trimmedCause.length > 0) {
+          defeatCause = safeMapGetString(speciesNameById, trimmedCause) ?? trimmedCause;
+        } else {
+          const trimmedFoe = boundedChronicleTrim(rFinalFoe, 128);
+          if (trimmedFoe.length > 0) {
+            defeatCause = resolveSpeciesName(trimmedFoe, speciesNameById);
+          }
         }
       }
 
@@ -1462,7 +1496,7 @@ export function mountChronicleModal(
       return;
     }
     backupAsyncSeq += 1;
-    const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
+    const rawCode = boundedChronicleTrim(backupInput.value, MAX_CHRONICLE_BACKUP_LEN);
     if (rawCode.length === 0) {
       setBackupStatus(formatBackupImportError('empty'), 'error');
       const soundFn = readChronicleCb('onUiSound');

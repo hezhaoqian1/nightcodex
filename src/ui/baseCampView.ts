@@ -275,7 +275,7 @@ function buildValidSpeciesIdSet(content: ContentPack): ReadonlySet<string> {
     }
     if (isSafeRecord(sp)) {
       const rawId = safeProp(sp, 'id');
-      if (typeof rawId === 'string' && rawId.trim().length > 0 && !isUnsafeKey(rawId)) {
+      if (typeof rawId === 'string' && boundedBaseCampViewTrim(rawId, 128).length > 0 && !isUnsafeKey(rawId)) {
         validSpeciesIds.add(rawId);
       }
     }
@@ -288,6 +288,37 @@ function buildValidSpeciesIdSet(content: ContentPack): ReadonlySet<string> {
  * and `buildLiveBaseCampView`, ensuring header `+X.X% (M/N)` and `lastRun.bonusPctAfter`
  * never diverge on legacy or malformed saves.
  */
+const MAX_BASECAMP_VIEW_TRIM_SCAN = 1024;
+
+function isBaseCampViewWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedBaseCampViewTrim(raw: unknown, maxLen = 256): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_BASECAMP_VIEW_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isBaseCampViewWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isBaseCampViewWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
+
 function resolveBaseCampCodexMetrics(
   _content: ContentPack,
   meta: BaseCampMetaInput,
@@ -351,7 +382,7 @@ function resolveBaseCampCodexMetrics(
       if (typeof rawId !== 'string') {
         continue;
       }
-      const id = rawId.trim();
+      const id = boundedBaseCampViewTrim(rawId, 128);
       if (validSpeciesIds.has(id)) {
         boundSet.add(id);
         discoveredSet.add(id);
@@ -476,7 +507,7 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
     if (typeof speciesId !== 'string') {
       return;
     }
-    const id = speciesId.trim();
+    const id = boundedBaseCampViewTrim(speciesId, 128);
     if (
       id.length === 0 ||
       isUnsafeKey(id) ||
@@ -566,7 +597,7 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
 function resolveRoleLabel(species: SpeciesDef): string {
   const spRec = species as unknown as Record<string, unknown>;
   const rawTitle = safeProp(spRec, 'title');
-  const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  const title = boundedBaseCampViewTrim(rawTitle, 128);
   const dotIdx = title.lastIndexOf('·');
   if (dotIdx >= 0) {
     const tail = title.slice(dotIdx + 1).trim();
@@ -575,7 +606,7 @@ function resolveRoleLabel(species: SpeciesDef): string {
     }
   }
   const rawSilhouette = safeProp(spRec, 'silhouetteId');
-  const silhouette = typeof rawSilhouette === 'string' ? rawSilhouette.trim() : '';
+  const silhouette = boundedBaseCampViewTrim(rawSilhouette, 128);
   const underscoreIdx = silhouette.indexOf('_');
   if (underscoreIdx >= 0) {
     const suffix = silhouette.slice(underscoreIdx + 1).trim().toLowerCase();
@@ -620,7 +651,7 @@ function deriveLockedCondition(
   const ruleRec =
     rule !== undefined && isSafeRecord(rule) ? (rule as unknown as Record<string, unknown>) : null;
   const rawRuleCond = ruleRec !== null ? safeProp(ruleRec, 'conditionLabel') : undefined;
-  const trimmedRuleCond = typeof rawRuleCond === 'string' ? rawRuleCond.trim() : '';
+  const trimmedRuleCond = boundedBaseCampViewTrim(rawRuleCond, 256);
   if (trimmedRuleCond.length > 0) {
     let progressLabel: string | null = null;
     const rawCur = ruleRec !== null ? safeProp(ruleRec, 'progressCurrent') : undefined;
@@ -744,7 +775,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       if (typeof rawRuleSpeciesId !== 'string') {
         continue;
       }
-      const id = rawRuleSpeciesId.trim();
+      const id = boundedBaseCampViewTrim(rawRuleSpeciesId, 128);
       if (
         id.length > 0 &&
         !isUnsafeKey(id) &&
@@ -825,7 +856,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       if (typeof rawId !== 'string') {
         continue;
       }
-      const id = rawId.trim();
+      const id = boundedBaseCampViewTrim(rawId, 128);
       if (validSpeciesIds.has(id)) {
         unlockedSet.add(id);
       }
@@ -857,7 +888,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       if (typeof rawId !== 'string') {
         continue;
       }
-      const id = rawId.trim();
+      const id = boundedBaseCampViewTrim(rawId, 128);
       if (unlockedSet.has(id) && !selectedList.includes(id)) {
         selectedList.push(id);
         if (selectedList.length >= maxPartySize) {
@@ -1035,7 +1066,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       } else {
         const rawCond = ruleRec !== null ? safeProp(ruleRec, 'conditionLabel') : undefined;
         unlockConditionLabel =
-          (typeof rawCond === 'string' ? rawCond.trim() : '') ||
+          boundedBaseCampViewTrim(rawCond, 256) ||
           (isDefault ? '据点初随 · 默认可出战' : '已结契入谱 · 可编入阵容');
         unlockProgressLabel = null;
       }
@@ -1472,7 +1503,7 @@ const UNLOCK_TITLE_GLYPH_RE = /^[✦❖◈◎]/;
  * without double-prefixing titles that already carry a glyph or category prefix.
  */
 export function formatUnlockNoticeTitle(kind: unknown, title: string): string {
-  const trimmed = typeof title === 'string' ? title.trim() : '';
+  const trimmed = boundedBaseCampViewTrim(title, 256);
   if (UNLOCK_TITLE_GLYPH_RE.test(trimmed)) {
     return trimmed;
   }
@@ -1629,6 +1660,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       }
     }
     const newlyBoundBeasts: NewlyBoundBeastView[] = [];
+    const habitatMap = buildHabitatMap(content);
     const rawNewlyPacted = safeProp(summary, 'newlyPactedSpeciesIds');
     if (isSafeArray(rawNewlyPacted)) {
       const newlyLimit = safeBoundedLength(rawNewlyPacted, MAX_BASECAMP_VIEW_UNLOCKS);
@@ -1649,11 +1681,15 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
         if (sp && isSafeRecord(sp)) {
           const spRec = sp as unknown as Record<string, unknown>;
           const rawSpName = safeProp(spRec, 'name');
+          const isBoss =
+            safeProp(spRec, 'rarity') === 'boss' ||
+            habitatMap.get(spId)?.hasBossEncounter === true;
           newlyBoundBeasts.push({
             speciesId: spId,
             name: typeof rawSpName === 'string' ? rawSpName : spId,
             clan: safeProp(spRec, 'clan') as SpeciesDef['clan'],
             element: safeProp(spRec, 'element') as SpeciesDef['element'],
+            ...(isBoss ? { isBoss: true } : {}),
           });
         }
       }

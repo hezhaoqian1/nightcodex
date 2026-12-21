@@ -580,6 +580,7 @@ export interface NewlyBoundBeastView {
   readonly name: string;
   readonly clan: ClanId;
   readonly element: ElementId;
+  readonly isBoss?: boolean;
 }
 
 export interface SettlementView {

@@ -445,15 +445,56 @@ function entryHasWeaknessSkill(entry: CodexEntryView): boolean {
   });
 }
 
+const MAX_CODEX_TRIM_SCAN = 1024;
+const MAX_CODEX_QUERY_LEN = 128;
+const MAX_CODEX_HABITAT_LEN = 128;
+const MAX_CODEX_TIP_LEN = 512;
+const MAX_CODEX_LORE_LEN = 2048;
+const MAX_CODEX_FLOOR_SEGS = 16;
+
+function isCodexWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedCodexTrim(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_CODEX_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isCodexWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isCodexWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
+
+function boundedCodexSlice(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  return raw.length > maxLen ? raw.slice(0, maxLen) : raw;
+}
+
 function extractRevealedPlaystyleTip(entry: CodexEntryView): string {
-  const explicit = typeof entry.playstyleTip === 'string' ? entry.playstyleTip.trim() : '';
+  const explicit = boundedCodexTrim(entry.playstyleTip, MAX_CODEX_TIP_LEN);
   if (explicit.length > 0) {
     return explicit;
   }
   if (typeof entry.lore !== 'string') {
     return '';
   }
-  let cleanLore = entry.lore.trim();
+  let cleanLore = boundedCodexTrim(entry.lore, MAX_CODEX_LORE_LEN);
   const weakStart = cleanLore.lastIndexOf('（弱点：');
   if (weakStart >= 0 && cleanLore.endsWith('）')) {
     cleanLore = cleanLore.slice(0, weakStart).trim();
@@ -466,20 +507,25 @@ function extractRevealedPlaystyleTip(entry: CodexEntryView): string {
 }
 
 function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string): boolean {
-  if (normalizedQuery.length === 0) {
+  const safeQuery =
+    normalizedQuery.length > MAX_CODEX_QUERY_LEN
+      ? normalizedQuery.slice(0, MAX_CODEX_QUERY_LEN)
+      : normalizedQuery;
+  if (safeQuery.length === 0) {
     return true;
   }
   const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
   const clanName = getSafeClanMeta(entry.clan).name;
   const elementLabel = `${getSafeElementLabel(entry.element)}行`;
-  const habitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel : '';
-  const compactQuery = normalizedQuery.replace(/\s+/g, '');
+  const habitat = boundedCodexSlice(entry.habitatLabel, MAX_CODEX_HABITAT_LEN);
+  const compactQuery = safeQuery.replace(/\s+/g, '');
 
   const matchesText = (raw: string | undefined): boolean => {
     if (typeof raw !== 'string' || raw.length === 0) {
       return false;
     }
-    return raw.toLowerCase().includes(normalizedQuery);
+    const bounded = raw.length > MAX_CODEX_LORE_LEN ? raw.slice(0, MAX_CODEX_LORE_LEN) : raw;
+    return bounded.toLowerCase().includes(safeQuery);
   };
 
   if (
@@ -494,7 +540,7 @@ function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string)
   }
 
   if (!revealed) {
-    return '未知之兽'.includes(normalizedQuery);
+    return '未知之兽'.includes(safeQuery);
   }
 
   if (matchesText(entry.name) || matchesText(extractRevealedPlaystyleTip(entry))) {
@@ -502,7 +548,9 @@ function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string)
   }
 
   if (Array.isArray(entry.skills)) {
-    for (const sk of entry.skills) {
+    const skillLimit = Math.min(entry.skills.length, 16);
+    for (let i = 0; i < skillLimit; i += 1) {
+      const sk = entry.skills[i];
       if (sk != null && (matchesText(sk.name) || matchesText(sk.description))) {
         return true;
       }
@@ -526,7 +574,7 @@ function loadSkippedSpecies(): Set<string> {
     for (let i = 0; i < limit; i += 1) {
       if (!safeHasIndex(parsed, i)) continue;
       const item = parsed[i];
-      if (typeof item === 'string' && item.trim().length > 0) {
+      if (typeof item === 'string' && boundedCodexTrim(item, 128).length > 0) {
         out.add(item);
       }
     }
@@ -551,7 +599,7 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
   if (Array.isArray(entry.floors) && entry.floors.length > 0) {
     return entry.floors.includes(floorNum);
   }
-  const habitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel : '';
+  const habitat = boundedCodexSlice(entry.habitatLabel, MAX_CODEX_HABITAT_LEN);
   let extractedFloors = '';
   let searchFrom = 0;
   while (searchFrom < habitat.length) {
@@ -571,13 +619,13 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
     searchFrom = cengIdx + 1;
   }
   if (extractedFloors.length > 0) {
-    const segments = extractedFloors
-      .split(/[、,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const rawSegments = extractedFloors.split(/[、,，]/, MAX_CODEX_FLOOR_SEGS + 1);
+    const segLimit = Math.min(rawSegments.length, MAX_CODEX_FLOOR_SEGS);
     let parsedAny = false;
-    for (const seg of segments) {
-      const rangeMatch = /^(\d+)\s*[–\-~]\s*(\d+)$/.exec(seg);
+    for (let i = 0; i < segLimit; i += 1) {
+      const seg = rawSegments[i]!.trim();
+      if (seg.length === 0) continue;
+      const rangeMatch = /^(\d{1,4})\s{0,4}[–\-~]\s{0,4}(\d{1,4})$/.exec(seg);
       if (rangeMatch) {
         const lo = Number.parseInt(rangeMatch[1] ?? '0', 10);
         const hi = Number.parseInt(rangeMatch[2] ?? '0', 10);
@@ -589,7 +637,7 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
         }
         continue;
       }
-      const singleMatch = /^(\d+)$/.exec(seg);
+      const singleMatch = /^(\d{1,4})$/.exec(seg);
       if (singleMatch) {
         const f = Number.parseInt(singleMatch[1] ?? '0', 10);
         if (Number.isFinite(f)) {
@@ -608,7 +656,7 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
 }
 
 function formatCompactCardFloorLabel(habitatLabel: unknown): string {
-  const trimmed = typeof habitatLabel === 'string' ? habitatLabel.trim() : '';
+  const trimmed = boundedCodexTrim(habitatLabel, MAX_CODEX_HABITAT_LEN);
   if (trimmed.length === 0) {
     return '';
   }
@@ -2117,7 +2165,7 @@ export function mountCodexModal(
     if (!Array.isArray(entries)) {
       return [];
     }
-    const normalizedQuery = searchQuery.trim().toLowerCase();
+    const normalizedQuery = boundedCodexTrim(searchQuery, MAX_CODEX_QUERY_LEN).toLowerCase();
     return entries.filter((entry) => {
       if (entry == null) {
         return false;
@@ -2170,8 +2218,7 @@ export function mountCodexModal(
     if (!candidate) {
       return null;
     }
-    const candidateHabitat =
-      typeof candidate.habitatLabel === 'string' ? candidate.habitatLabel.trim() : '';
+    const candidateHabitat = boundedCodexTrim(candidate.habitatLabel, MAX_CODEX_HABITAT_LEN);
     const safeMinFloor =
       typeof candidate.minFloor === 'number' &&
       Number.isInteger(candidate.minFloor) &&
@@ -2745,7 +2792,7 @@ export function mountCodexModal(
     badges.appendChild(clanPill);
     badges.appendChild(elPill);
     badges.appendChild(wuxingPill);
-    const rawHabitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel.trim() : '';
+    const rawHabitat = boundedCodexTrim(entry.habitatLabel, MAX_CODEX_HABITAT_LEN);
     if (rawHabitat.length > 0) {
       const floorPill = createEl(
         'span',
@@ -2852,12 +2899,10 @@ export function mountCodexModal(
     }
 
     // Extract playstyleTip & weaknessNote (explicit fields or fallback parse) and display ABOVE skills above the fold
-    const rawLore = typeof entry.lore === 'string' ? entry.lore : '';
+    const rawLore = boundedCodexSlice(entry.lore, MAX_CODEX_LORE_LEN);
     let displayLore = rawLore;
-    let displayPlaystyle =
-      typeof entry.playstyleTip === 'string' ? entry.playstyleTip.trim() : '';
-    let displayWeakness =
-      typeof entry.weaknessNote === 'string' ? entry.weaknessNote.trim() : '';
+    let displayPlaystyle = boundedCodexTrim(entry.playstyleTip, MAX_CODEX_TIP_LEN);
+    let displayWeakness = boundedCodexTrim(entry.weaknessNote, MAX_CODEX_TIP_LEN);
     if (revealed) {
       let cleanLore = rawLore.trim();
       const weakStart = cleanLore.lastIndexOf('（弱点：');
@@ -2924,9 +2969,10 @@ export function mountCodexModal(
         if (sk.rowTarget === 'back') {
           skTags.appendChild(createEl('span', 'nc-codex-skill-tag nc-codex-skill-tag--back', '越排'));
         }
-        if (typeof sk.costTag === 'string' && sk.costTag.trim().length > 0) {
+        const trimmedCostTag = boundedCodexTrim(sk.costTag, 64);
+        if (trimmedCostTag.length > 0) {
           skTags.appendChild(
-            createEl('span', 'nc-codex-skill-tag nc-codex-skill-tag--cost nc-num', sk.costTag),
+            createEl('span', 'nc-codex-skill-tag nc-codex-skill-tag--cost nc-num', trimmedCostTag),
           );
         }
         skHead.appendChild(skTags);
@@ -3125,8 +3171,7 @@ export function mountCodexModal(
     const cardClanMeta = getSafeClanMeta(entry.clan);
     const cardRoleMeta = getSafeClanRole(entry.clan);
     const cardElementLabel = getSafeElementLabel(entry.element);
-    const rawHabitatLabel =
-      typeof entry.habitatLabel === 'string' ? entry.habitatLabel.trim() : '';
+    const rawHabitatLabel = boundedCodexTrim(entry.habitatLabel, MAX_CODEX_HABITAT_LEN);
     const ariaParts = [
       displayName,
       cardClanMeta.name,
@@ -3335,7 +3380,7 @@ export function mountCodexModal(
       elementFilter !== 'all' ||
       statusFilter !== 'all' ||
       weaknessOnly ||
-      searchQuery.trim().length > 0;
+      boundedCodexTrim(searchQuery, MAX_CODEX_QUERY_LEN).length > 0;
     empty.appendChild(
       createEl(
         'p',

@@ -511,6 +511,39 @@ function computeVitalityPactHealTotal(
   return validLivingCount > 0 ? totalHeal : null;
 }
 
+const MAX_ALTAR_TRIM_SCAN = 1024;
+const MAX_ALTAR_TOKEN_SCAN_LEN = 512;
+const MAX_ALTAR_TOKEN_SPANS = 16;
+
+function isAltarWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedAltarTrim(raw: unknown, maxLen = 256): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_ALTAR_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isAltarWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isAltarWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
+
 function buildOfferSignature(offer: AltarOfferModalView): string {
   const previews = isSafeArray(offer.memberPreviews) ? offer.memberPreviews : [];
   const limit = safeBoundedLength(previews, MAX_ALTAR_MEMBER_PREVIEWS);
@@ -526,7 +559,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
     offer.blessingHeadline,
     offer.blessingDetail,
     offer.fallbackNote ?? '',
-    typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '',
+    boundedAltarTrim(offer.offerBlockedReason, 256),
     String(limit),
   ];
   for (let i = 0; i < limit; i += 1) {
@@ -547,7 +580,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
 let nextAltarModalTitleId = 1;
 
 const ALTAR_BLESSING_TOKEN_RE =
-  /(?:（(?:合计|保底|最多|至少)\s*[+-]?\d[^（）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
+  /(?:（(?:合计|保底|最多|至少)\s{0,4}[+-]?\d[^（）]{0,64}）|[+-]\d{1,6}(?:\.\d{1,2})?%?(?:\s{0,2}(?:气血|护盾|充能|层|回合|点))?)/g;
 const ALTAR_COST_TOKEN_RE = /(?:最大气血\s*\d+%|共损\s*\d+\s*气血|(?<!\d)\d+\s*气血)/g;
 
 export function mountAltarOfferModal(
@@ -1466,8 +1499,7 @@ export function mountAltarOfferModal(
     kindMeta: AltarKindMeta,
     targetCleanups: Array<() => void>,
   ): HTMLButtonElement {
-    const blockedReason =
-      typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '';
+    const blockedReason = boundedAltarTrim(offer.offerBlockedReason, 256);
     const isBlocked = blockedReason.length > 0;
     const btn = createEl('button', 'nc-altar-option nc-altar-option--offer');
     btn.type = 'button';
@@ -1490,10 +1522,19 @@ export function mountAltarOfferModal(
 
     const populateAltarNowrapText = (target: HTMLElement, text: unknown): void => {
       const safeText = typeof text === 'string' ? text : '';
+      if (safeText.length > MAX_ALTAR_TOKEN_SCAN_LEN) {
+        target.textContent = safeText;
+        return;
+      }
       ALTAR_BLESSING_TOKEN_RE.lastIndex = 0;
       let lastIdx = 0;
+      let matchCount = 0;
       let match: RegExpExecArray | null;
       while ((match = ALTAR_BLESSING_TOKEN_RE.exec(safeText)) !== null) {
+        if (matchCount >= MAX_ALTAR_TOKEN_SPANS) {
+          break;
+        }
+        matchCount += 1;
         if (match.index > lastIdx) {
           target.appendChild(createEl('span', 'nc-altar-text-seg', safeText.slice(lastIdx, match.index)));
         }
@@ -1517,8 +1558,7 @@ export function mountAltarOfferModal(
     const detailEl = createEl('p', 'nc-altar-blessing-detail');
     populateAltarNowrapText(detailEl, offer.blessingDetail);
     upsideBox.appendChild(detailEl);
-    const trimmedFallback =
-      typeof offer.fallbackNote === 'string' ? offer.fallbackNote.trim() : '';
+    const trimmedFallback = boundedAltarTrim(offer.fallbackNote, 512);
     if (trimmedFallback.length > 0) {
       upsideBox.appendChild(createEl('p', 'nc-altar-fallback-note', trimmedFallback));
     }
@@ -1866,8 +1906,7 @@ export function mountAltarOfferModal(
       }
     }
 
-    const blockedReason =
-      typeof safeOffer.offerBlockedReason === 'string' ? safeOffer.offerBlockedReason.trim() : '';
+    const blockedReason = boundedAltarTrim(safeOffer.offerBlockedReason, 256);
     const nextOfferBlocked = blockedReason.length > 0;
 
     if (wasOpen && signature === lastRenderSignature) {
