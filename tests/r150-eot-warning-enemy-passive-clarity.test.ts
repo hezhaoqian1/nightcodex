@@ -1525,5 +1525,320 @@ describe('Wave R150-UX: computeUnitEotWarning Enemy on_turn_end Damaging Passive
         expect(vmRev.party[0]?.eotWarning).toBeUndefined();
       }).not.toThrow();
     });
+
+    it('[6581c9e6 P1-1] tracks mid-EOT player faint, active promotion, row/target redirect, and multi-hit break-on-faint in 1:1 parity with step()', () => {
+      const base = enterFirstBattle(1506581);
+
+      // Repro 1A: Bench slot 1 dies to corrode -> seal_flutter redirects and KILLS bench slot 2
+      const foeSealSlip = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_repro1a',
+        speciesId: 'seal_slip',
+        clan: 'seal',
+        element: 'wood',
+        atk: 18,
+        skillIds: ['seal_bulwark', 'seal_flutter'],
+      });
+      const st1A = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'front' },
+          {
+            hp: 3,
+            maxHp: 80,
+            shield: 0,
+            def: 8,
+            element: 'earth',
+            row: 'back',
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+          },
+          { hp: 8, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foeSealSlip],
+      });
+      const vm1A = projectRunStateToViewModel(st1A, { content: CONTENT_PACK });
+      const after1A = step(st1A, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      // Verify step() killed both slot 1 & slot 2
+      expect(after1A.party.members[1]!.hp).toBe(0);
+      expect(after1A.party.members[2]!.hp).toBe(0);
+      // liveAdapter MUST warn lethal on slot 2 (not undefined) and NOT inflate dead slot 1 with phantom seal_flutter!
+      expect(vm1A.party[2]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vm1A.party[2]?.eotWarning?.badgeLabel).toBe('末·致死!');
+      expect(vm1A.party[1]?.eotWarning?.totalDamage).toBe(5);
+
+      // Repro 1B: Real duo corrode_abyss + seal_slip -> corrode_seep kills slot 1, seal_flutter redirects & KILLS slot 2
+      const foeAbyss = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_repro1b_0',
+        speciesId: 'corrode_abyss',
+        clan: 'corrode',
+        element: 'water',
+        atk: 16,
+        skillIds: ['seal_bulwark', 'corrode_seep'],
+      });
+      const foeSlip1B = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_repro1b_1',
+        speciesId: 'seal_slip',
+        clan: 'seal',
+        element: 'wood',
+        atk: 18,
+        skillIds: ['seal_bulwark', 'seal_flutter'],
+      });
+      const st1B = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'front' },
+          { hp: 3, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+          { hp: 10, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foeAbyss, foeSlip1B],
+      });
+      const vm1B = projectRunStateToViewModel(st1B, { content: CONTENT_PACK });
+      const after1B = step(st1B, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(after1B.party.members[1]!.hp).toBe(0);
+      expect(after1B.party.members[2]!.hp).toBe(0);
+      expect(vm1B.party[2]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vm1B.party[2]?.eotWarning?.badgeLabel).toBe('末·致死!');
+      expect(vm1B.party[1]?.eotWarning?.tooltip).not.toContain('散简暗落');
+
+      // Repro 1C: Active dies to corrode -> bench slot 1 promoted to front, takes front corrode_seep + pending_echo and DIES
+      const foeEchoSeep = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_repro1c',
+        speciesId: 'corrode_abyss',
+        clan: 'corrode',
+        element: 'water',
+        atk: 16,
+        skillIds: ['seal_bulwark', 'corrode_seep'],
+        statuses: [{ id: 'pending_echo', stacks: 12, duration: 1 }],
+      });
+      const st1C = makeCustomBattleState(base, {
+        partyOverrides: [
+          {
+            hp: 3,
+            maxHp: 80,
+            shield: 0,
+            def: 8,
+            element: 'metal',
+            row: 'front',
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+          },
+          { hp: 15, maxHp: 80, shield: 0, def: 8, element: 'fire', row: 'back' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'back' },
+        ],
+        enemies: [foeEchoSeep],
+      });
+      const vm1C = projectRunStateToViewModel(st1C, { content: CONTENT_PACK });
+      const after1C = step(st1C, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(after1C.party.members[0]!.hp).toBe(0);
+      expect(after1C.party.members[1]!.hp).toBe(0);
+      expect(vm1C.party[1]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vm1C.party[1]?.eotWarning?.badgeLabel).toBe('末·致死!');
+      expect(vm1C.party[1]?.eotWarning?.echoDamage).toBe(12);
+
+      // Multi-hit break-on-faint: hits=3 killing a 5-HP ally MUST stop on hit 1 (NOT inflate 3x dmg & echo)
+      const multiHitSkill: SkillDef = {
+        id: 'r150_6581_multihit_eot',
+        name: '三叠碎响',
+        description: 'test',
+        element: 'metal',
+        clan: 'echo',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 15,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'damage', power: 15, hits: 3, echoRatioBp: 5000 }],
+      };
+      const multiPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, multiHitSkill],
+      };
+      const foeMulti = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_multihit',
+        clan: 'echo',
+        element: 'metal',
+        atk: 18,
+        skillIds: ['seal_bulwark', multiHitSkill.id],
+      });
+      const stMulti = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 5, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'front' },
+          { hp: 50, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+          { hp: 50, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foeMulti],
+      });
+      const vmMulti = projectRunStateToViewModel(stMulti, { content: multiPack });
+      const afterMulti = step(stMulti, { type: 'use_skill', skillIndex: 0 }, multiPack);
+      const actualBench1Loss = 50 - afterMulti.party.members[1]!.hp;
+      expect(actualBench1Loss).toBeGreaterThan(0);
+      expect(vmMulti.party[0]?.eotWarning?.totalDamage).toBeLessThan(35);
+      expect(vmMulti.party[1]?.eotWarning?.echoDamage).toBe(actualBench1Loss);
+    });
+
+    it('[6581c9e6 P1-2] cascades enemy on_break (uni_root_crack) after on_turn_end or pending_echo shield-break so lethal turns never show false-safe / 末·盾抵N', () => {
+      const base = enterFirstBattle(1506582);
+
+      // Repro 2A: corrode_seep breaks shield -> uni_root_crack deals wood advantage dmg and KILLS active ally
+      const foeSeepBreak = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_repro2a',
+        clan: 'corrode',
+        element: 'water',
+        atk: 16,
+        skillIds: ['seal_bulwark', 'corrode_seep', 'uni_root_crack'],
+      });
+      const st2A = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 15, maxHp: 80, shield: 2, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'back' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'back' },
+        ],
+        enemies: [foeSeepBreak],
+      });
+      const vm2A = projectRunStateToViewModel(st2A, { content: CONTENT_PACK });
+      const after2A = step(st2A, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(after2A.party.members[0]!.hp).toBe(0);
+      expect(vm2A.party[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vm2A.party[0]?.eotWarning?.badgeLabel).toBe('末·致死!');
+
+      // Repro 2B: pending_echo: 5 breaks 5 shield -> uni_root_crack deals 15 wood dmg and KILLS active ally
+      const foeEchoBreak = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_repro2b',
+        clan: 'echo',
+        element: 'wood',
+        atk: 18,
+        skillIds: ['seal_bulwark', 'uni_root_crack'],
+        statuses: [{ id: 'pending_echo', stacks: 5, duration: 1 }],
+      });
+      const st2B = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 15, maxHp: 80, shield: 5, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'back' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'back' },
+        ],
+        enemies: [foeEchoBreak],
+      });
+      const vm2B = projectRunStateToViewModel(st2B, { content: CONTENT_PACK });
+      const after2B = step(st2B, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(after2B.party.members[0]!.hp).toBe(0);
+      expect(vm2B.party[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vm2B.party[0]?.eotWarning?.badgeLabel).toBe('末·致死!');
+      expect(vm2B.party[0]?.eotWarning?.badgeLabel).not.toContain('盾抵');
+    });
+
+    it('[6581c9e6 P2-1] applies f5_abyss_fume P1->P2 corrode phase transition skillIds replacement before on_turn_end (zero phantom 夜露暗侵)', () => {
+      const base = enterFirstBattle(1506583);
+      const bossMaxHp = 200;
+      const p2Thresh = Math.floor((bossMaxHp * 7000) / 10000);
+      const bossFume = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'boss_f5_abyss_fume_p21',
+        speciesId: 'corrode_fume',
+        clan: 'corrode',
+        element: 'metal',
+        hp: p2Thresh + 3,
+        maxHp: bossMaxHp,
+        shield: 0,
+        atk: 18,
+        skillIds: ['seal_bulwark', 'corrode_seep'],
+        statuses: [{ id: 'corrode', stacks: 10, duration: 3 }],
+      });
+      const stBoss = makeCustomBattleState(base, {
+        partyOverrides: [
+          {
+            hp: 60,
+            maxHp: 80,
+            shield: 0,
+            def: 8,
+            element: 'metal',
+            row: 'front',
+            skillIds: ['seal_bulwark'],
+          },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'back' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'metal', row: 'back' },
+        ],
+        enemies: [bossFume],
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: bossFume.uid,
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [7000, 3500],
+          charge: null,
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          elementShiftIndex: 0,
+          interruptedCount: 0,
+          ultimatesUnleashed: 0,
+        } as unknown as NonNullable<RunState['battle']>['bossState'],
+      });
+      const afterBoss = step(stBoss, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      // Confirm step() transitioned phase 1->2 on EOT corrode and dealt 0 EOT damage (corrode_seep dropped)
+      expect(afterBoss.battle?.bossState?.phase).toBe(2);
+      expect(afterBoss.party.members[0]!.hp).toBe(60);
+      expect(afterBoss.party.members[1]!.hp).toBe(60);
+      expect(afterBoss.party.members[2]!.hp).toBe(60);
+
+      const vmBoss = projectRunStateToViewModel(stBoss, { content: CONTENT_PACK });
+      expect(vmBoss.party[0]?.eotWarning).toBeUndefined();
+      expect(vmBoss.party[1]?.eotWarning).toBeUndefined();
+      expect(vmBoss.party[2]?.eotWarning).toBeUndefined();
+    });
+
+    it('[6581c9e6 P2-2] detects on_turn_end apply_status pending_echo (alone & alongside corrode_seep) and single-reads unit.statuses', () => {
+      const base = enterFirstBattle(1506584);
+      const echoGenSkill: SkillDef = {
+        id: 'r150_6581_apply_pending_echo',
+        name: '幽鸣蓄响',
+        description: 'test',
+        element: 'metal',
+        clan: 'echo',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'apply_status',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'apply_status', statusId: 'pending_echo', stacks: 15, target: 'self' }],
+      };
+      const echoPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, echoGenSkill],
+      };
+
+      // Case A: alone -> kills 14-HP active ally
+      const foeEchoOnly = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_p22_only',
+        clan: 'echo',
+        element: 'metal',
+        atk: 14,
+        skillIds: ['seal_bulwark', echoGenSkill.id],
+      });
+      const stOnly = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 14, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foeEchoOnly],
+      });
+      const afterOnly = step(stOnly, { type: 'use_skill', skillIndex: 0 }, echoPack);
+      expect(afterOnly.party.members[0]!.hp).toBe(0);
+      const vmOnly = projectRunStateToViewModel(stOnly, { content: echoPack });
+      expect(vmOnly.party[0]?.eotWarning?.echoDamage).toBe(15);
+      expect(vmOnly.party[0]?.eotWarning?.lethalRisk).toBe(true);
+
+      // Case B: alongside corrode_seep -> pending_echo synced into simEnemy.pendingEcho
+      const foeBoth = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_p22_both',
+        clan: 'corrode',
+        element: 'water',
+        atk: 14,
+        skillIds: ['seal_bulwark', 'corrode_seep', echoGenSkill.id],
+      });
+      const stBoth = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 14, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foeBoth],
+      });
+      const vmBoth = projectRunStateToViewModel(stBoth, { content: echoPack });
+      expect(vmBoth.party[0]?.eotWarning?.echoDamage).toBe(15);
+      expect(vmBoth.party[0]?.eotWarning?.lethalRisk).toBe(true);
+    });
   });
 });
