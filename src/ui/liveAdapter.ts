@@ -22295,11 +22295,109 @@ function formatCourtyardHearthKindledWhisper(
   return `${prefix}燃起残灯石炉（明照${kindledRadius}格·${durationTurns}步）· 余温接力护灯照路`;
 }
 
+interface SteleBraziersSnapshotView {
+  readonly effectiveVision: number;
+  readonly unlitCount: number;
+  readonly litCount: number;
+  readonly spentCount: number;
+  readonly maxLitTurns: number;
+  readonly maxLitLightRadius: number;
+  readonly maxUnlitLightRadius: number;
+  readonly views: readonly SteleBrazierView[] | undefined;
+}
+
+function snapshotSteleBraziersOnce(
+  rawTheme: object,
+  effectiveVision: number,
+  validDims: boolean,
+  width: number,
+  height: number,
+): SteleBraziersSnapshotView {
+  const rawBraziers = readPropSafe(rawTheme, 'steleBraziers');
+  const braziersScanLen = readBoundedArrayScanLen(rawBraziers, MAX_DUNGEON_NODE_SCAN_VIEW);
+  let unlitCount = 0;
+  let litCount = 0;
+  let spentCount = 0;
+  let maxLitTurns = 0;
+  let maxLitLightRadius = 0;
+  let maxUnlitLightRadius = 0;
+  let views: SteleBrazierView[] | undefined;
+  if (braziersScanLen > 0) {
+    const braziersArr = rawBraziers as readonly unknown[];
+    for (let i = 0; i < braziersScanLen; i += 1) {
+      const node = readOwnArrayElemSafe(braziersArr, i);
+      if (!isNonArrayObjectSafe(node)) continue;
+      const rawPos = readPropSafe(node, 'pos');
+      if (!isNonArrayObjectSafe(rawPos)) continue;
+      const bState = readPropSafe(node, 'state');
+      if (bState !== 'unlit' && bState !== 'lit' && bState !== 'spent') continue;
+      const rawTurns = bState === 'lit' ? readPropSafe(node, 'turnsRemaining') : undefined;
+      const turns = typeof rawTurns === 'number' ? safeNonNegInt(rawTurns, 0) : 0;
+      const rawLightRadius = readPropSafe(node, 'lightRadius');
+      const hasValidRadius =
+        typeof rawLightRadius === 'number' &&
+        Number.isFinite(rawLightRadius) &&
+        rawLightRadius > 0;
+      const baseR =
+        hasValidRadius && Math.floor(rawLightRadius) > 0 ? Math.floor(rawLightRadius) : 6;
+      const effR = Math.min(baseR >= 6 ? Math.max(baseR, effectiveVision + 1) : baseR, 32);
+      if (bState === 'lit') {
+        if (turns > 0) {
+          litCount += 1;
+          if (turns > maxLitTurns) maxLitTurns = turns;
+          if (effR > maxLitLightRadius) maxLitLightRadius = effR;
+        } else {
+          spentCount += 1;
+        }
+      } else if (bState === 'unlit') {
+        unlitCount += 1;
+        if (effR > maxUnlitLightRadius) maxUnlitLightRadius = effR;
+      } else {
+        spentCount += 1;
+      }
+      if (validDims) {
+        const bx = readPropSafe(rawPos, 'x');
+        const by = readPropSafe(rawPos, 'y');
+        if (
+          typeof bx === 'number' &&
+          typeof by === 'number' &&
+          Number.isInteger(bx) &&
+          Number.isInteger(by) &&
+          bx >= 0 &&
+          bx < width &&
+          by >= 0 &&
+          by < height
+        ) {
+          if (views === undefined) views = [];
+          views.push({
+            x: bx,
+            y: by,
+            state: bState,
+            turnsRemaining: bState === 'lit' ? turns : 0,
+            ...(hasValidRadius ? { lightRadius: rawLightRadius } : {}),
+          });
+        }
+      }
+    }
+  }
+  return {
+    effectiveVision,
+    unlitCount,
+    litCount,
+    spentCount,
+    maxLitTurns,
+    maxLitLightRadius,
+    maxUnlitLightRadius,
+    views,
+  };
+}
+
 function projectFloorTheme(
   state: RunState,
   rawTheme: NonNullable<RunState['floorTheme']> | null,
   ruleId: unknown,
   courtyardHearths: readonly CourtyardHearthView[] | undefined,
+  steleSnapshot: SteleBraziersSnapshotView | undefined,
 ): FloorThemeView | undefined {
   if (rawTheme === null) {
     return undefined;
@@ -22378,43 +22476,22 @@ function projectFloorTheme(
       };
     }
     case 'stele_mist': {
-      const effectiveVision = resolveSteleMistEffectiveVision(state);
+      const snap =
+        steleSnapshot ??
+        snapshotSteleBraziersOnce(rawTheme, resolveSteleMistEffectiveVision(state), false, 0, 0);
+      const {
+        effectiveVision,
+        unlitCount,
+        litCount,
+        spentCount,
+        maxLitTurns,
+        maxLitLightRadius,
+        maxUnlitLightRadius,
+      } = snap;
       const baseDetail =
         effectiveVision === 5
           ? '碑廊薄雾：基础视野缩至 5 格，善用视野遗物与停步侦察'
           : `碑廊薄雾：基础视野缩至 5 格（当前生效 ${effectiveVision} 格），善用视野遗物与停步侦察`;
-      const rawBraziers = rawTheme.steleBraziers;
-      const braziersScanLen = readBoundedArrayScanLen(rawBraziers, MAX_DUNGEON_NODE_SCAN_VIEW);
-      let unlitCount = 0;
-      let litCount = 0;
-      let spentCount = 0;
-      let maxLitTurns = 0;
-      let maxLitLightRadius = 0;
-      if (braziersScanLen > 0) {
-        const braziersArr = rawBraziers as readonly unknown[];
-        for (let i = 0; i < braziersScanLen; i += 1) {
-          const node = readOwnArrayElemSafe(braziersArr, i);
-          if (!isRecord(node) || !isRecord(node.pos)) continue;
-          if (node.state === 'lit') {
-            const turns =
-              typeof node.turnsRemaining === 'number' ? safeNonNegInt(node.turnsRemaining, 0) : 0;
-            if (turns > 0) {
-              litCount += 1;
-              if (turns > maxLitTurns) maxLitTurns = turns;
-              const rawR = readPropSafe(node, 'lightRadius');
-              const baseR = typeof rawR === 'number' && Number.isFinite(rawR) && Math.floor(rawR) > 0 ? Math.floor(rawR) : 6;
-              const effR = Math.min(baseR >= 6 ? Math.max(baseR, effectiveVision + 1) : baseR, 32);
-              if (effR > maxLitLightRadius) maxLitLightRadius = effR;
-            } else {
-              spentCount += 1;
-            }
-          } else if (node.state === 'unlit') {
-            unlitCount += 1;
-          } else if (node.state === 'spent') {
-            spentCount += 1;
-          }
-        }
-      }
       const totalValidBraziers = unlitCount + litCount + spentCount;
       if (totalValidBraziers === 0) {
         return {
@@ -22426,7 +22503,9 @@ function projectFloorTheme(
           tone: 'mist',
         };
       }
-      const litRadius = maxLitLightRadius > 0 ? maxLitLightRadius : Math.min(Math.max(6, effectiveVision + 1), 32);
+      const fallbackRadius = Math.min(Math.max(6, effectiveVision + 1), 32);
+      const litRadius = maxLitLightRadius > 0 ? maxLitLightRadius : fallbackRadius;
+      const unlitRadius = maxUnlitLightRadius > 0 ? maxUnlitLightRadius : fallbackRadius;
       const chipLabel =
         litCount > 0
           ? effectiveVision <= 5
@@ -22439,7 +22518,7 @@ function projectFloorTheme(
         litCount > 0
           ? `${baseDetail} · 残碑引雾灯 ${litCount} 盏燃明（余 ${maxLitTurns} 步，照亮 ${litRadius} 格），待燃 ${unlitCount} 盏`
           : unlitCount > 0
-            ? `${baseDetail} · 残碑引雾灯 ${unlitCount} 盏待燃（踏入点燃照亮 6 格·持续 6 步，惊动近邻巡兽）`
+            ? `${baseDetail} · 残碑引雾灯 ${unlitCount} 盏待燃（踏入点燃照亮 ${unlitRadius} 格·持续 6 步，惊动近邻巡兽）`
             : `${baseDetail} · 本层残碑引雾灯已悉数燃尽`;
       return {
         ruleId: 'stele_mist',
@@ -22990,55 +23069,24 @@ function projectDungeon(
     safeFloor === 1 && rawFloorTheme !== null && rawFloorThemeRuleId === 'standard_lantern' && validDims
       ? projectCourtyardHearths(rawFloorTheme, width, height)
       : undefined;
-  const floorTheme = projectFloorTheme(state, rawFloorTheme, rawFloorThemeRuleId, courtyardHearths);
-  let steleBraziers: SteleBrazierView[] | undefined;
-  if (rawFloorTheme !== null && rawFloorThemeRuleId === 'stele_mist' && validDims) {
-    const rawBraziers = rawFloorTheme.steleBraziers;
-    const braziersScanLen = readBoundedArrayScanLen(rawBraziers, MAX_DUNGEON_NODE_SCAN_VIEW);
-    if (braziersScanLen > 0) {
-      const braziersArr = rawBraziers as readonly unknown[];
-      const projected: SteleBrazierView[] = [];
-      for (let i = 0; i < braziersScanLen; i += 1) {
-        const b = readOwnArrayElemSafe(braziersArr, i);
-        if (!isRecord(b) || !isRecord(b.pos)) continue;
-        const bx = b.pos.x;
-        const by = b.pos.y;
-        const bState = b.state;
-        if (
-          typeof bx !== 'number' ||
-          typeof by !== 'number' ||
-          !Number.isInteger(bx) ||
-          !Number.isInteger(by) ||
-          bx < 0 ||
-          bx >= width ||
-          by < 0 ||
-          by >= height ||
-          (bState !== 'unlit' && bState !== 'lit' && bState !== 'spent')
-        ) {
-          continue;
-        }
-        const turnsRemaining =
-          bState === 'lit' && typeof b.turnsRemaining === 'number'
-            ? safeNonNegInt(b.turnsRemaining, 0)
-            : 0;
-        const rawLightRadius = b.lightRadius;
-        const hasValidRadius =
-          typeof rawLightRadius === 'number' &&
-          Number.isFinite(rawLightRadius) &&
-          rawLightRadius > 0;
-        projected.push({
-          x: bx,
-          y: by,
-          state: bState,
-          turnsRemaining,
-          ...(hasValidRadius ? { lightRadius: rawLightRadius } : {}),
-        });
-      }
-      if (projected.length > 0) {
-        steleBraziers = projected;
-      }
-    }
-  }
+  const steleSnapshot =
+    rawFloorTheme !== null && rawFloorThemeRuleId === 'stele_mist'
+      ? snapshotSteleBraziersOnce(
+          rawFloorTheme,
+          resolveSteleMistEffectiveVision(state),
+          validDims,
+          width,
+          height,
+        )
+      : undefined;
+  const floorTheme = projectFloorTheme(
+    state,
+    rawFloorTheme,
+    rawFloorThemeRuleId,
+    courtyardHearths,
+    steleSnapshot,
+  );
+  const steleBraziers = steleSnapshot?.views;
 
   return {
     floor: safeFloor,

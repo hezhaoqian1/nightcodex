@@ -935,5 +935,191 @@ describe('Switch-Forecast Turn-End Source Wording & Exact Sim Parity (corrode_se
     expect(fcUnnamed?.estimatedIncomingDamage).toBeGreaterThan(0);
     expect(fcUnnamed?.tooltip).toContain(`含回合末敌方被动 ${fcUnnamed?.estimatedIncomingDamage}`);
     assertCleanPlayerCopy(fcUnnamed?.tooltip, 'unnamed passive fallback switch tooltip');
+
+    // 4. Multi-passive (2 distinct named, 1 named + 1 unnamed, and throwing pDef.name getter)
+    const multiEnemy1 = makeUnit(foe, {
+      uid: 'foe_multi_1',
+      speciesId: 'corrode_moss',
+      statuses: [],
+      skillIds: ['seal_bulwark', 'corrode_seep'],
+    });
+    const multiEnemy2 = makeUnit(foe, {
+      uid: 'foe_multi_2',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      row: 'back',
+      statuses: [],
+      skillIds: ['seal_bulwark', 'ember_glimmer'],
+    });
+    const stTwoNamed = makeLiveIntentBattle(baseBattle, {
+      activeIndex: 0,
+      members: [makeUnit(active, { hp: 1 }), makeUnit(bench, { statuses: [] })],
+      enemies: [multiEnemy1, multiEnemy2],
+    });
+    const vmTwoNamed = projectRunStateToViewModel(stTwoNamed, { content: CONTENT_PACK });
+    expect(vmTwoNamed.party[1]?.switchForecast?.tooltip).toContain('敌方「夜露暗侵」「残盏微焰」');
+
+    const stNamedPlusUnnamed = makeLiveIntentBattle(baseBattle, {
+      activeIndex: 0,
+      members: [active, makeUnit(bench, { statuses: [] })],
+      enemies: [multiEnemy1, unnamedFoe],
+      content: unnamedPack,
+    });
+    const vmNamedPlusUnnamed = projectRunStateToViewModel(stNamedPlusUnnamed, {
+      content: unnamedPack,
+    });
+    expect(vmNamedPlusUnnamed.party[1]?.switchForecast?.tooltip).toContain('敌方「夜露暗侵」等');
+
+    const throwingNameSkill: SkillDef = {
+      id: '   ',
+      name: 'ignored',
+      description: 'test',
+      element: 'water',
+      clan: 'corrode',
+      trigger: 'on_turn_end',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 4,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 4 }],
+    };
+    Object.defineProperty(throwingNameSkill, 'name', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-pdef-name');
+      },
+    });
+    const throwingPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, throwingNameSkill],
+    };
+    const stThrowName = makeLiveIntentBattle(baseBattle, {
+      activeIndex: 0,
+      members: [active, makeUnit(bench, { statuses: [] })],
+      enemies: [
+        makeUnit(foe, {
+          uid: 'foe_throw_name',
+          statuses: [],
+          skillIds: ['seal_bulwark', throwingNameSkill.id],
+        }),
+      ],
+      content: throwingPack,
+    });
+    expect(() => projectRunStateToViewModel(stThrowName, { content: throwingPack })).not.toThrow();
+    const vmThrowName = projectRunStateToViewModel(stThrowName, { content: throwingPack });
+    expect(vmThrowName.party[1]?.switchForecast?.tooltip).toContain('敌方被动');
+  });
+
+  it('[db18cee6 P1 & P2] single-reads steleBraziers/lightRadius/state without throwing-getter ViewModel wipeout and syncs unlit detail illumination radius', () => {
+    const f2 = descendToFloor2(createThemedRun(20261689));
+    const baseBraziers = f2.floorTheme!.steleBraziers!;
+    expect(baseBraziers.length).toBeGreaterThan(0);
+
+    // [P2] Unlit 2F stele_mist detail copy matches effective sim illumination radius when vision > 5
+    const boostedUnlitState: RunState = {
+      ...f2,
+      dungeon: { ...f2.dungeon, visionRadius: 7 },
+    };
+    const vmBoostedUnlit = projectRunStateToViewModel(boostedUnlitState, { content: CONTENT_PACK });
+    expect(vmBoostedUnlit.dungeon.floorTheme?.detail).toContain('踏入点燃照亮 8 格·持续 6 步');
+    assertCleanPlayerCopy(vmBoostedUnlit.dungeon.floorTheme?.detail, 'boosted unlit detail');
+
+    const defaultUnlitVm = projectRunStateToViewModel(f2, { content: CONTENT_PACK });
+    expect(defaultUnlitVm.dungeon.floorTheme?.detail).toContain('踏入点燃照亮 6 格·持续 6 步');
+
+    // [P1-a] Flipping node.lightRadius getter: strictly 1 read, chipLabel & steleBraziers[0] agree
+    let radiusReads = 0;
+    const flipRadiusNode = {
+      ...baseBraziers[0]!,
+      state: 'lit' as const,
+      turnsRemaining: 3,
+    };
+    Object.defineProperty(flipRadiusNode, 'lightRadius', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        radiusReads += 1;
+        return radiusReads === 1 ? 6 : 12;
+      },
+    });
+    const vmFlipRadius = projectRunStateToViewModel(
+      {
+        ...f2,
+        floorTheme: { ...f2.floorTheme!, steleBraziers: [flipRadiusNode] },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(radiusReads).toBe(1);
+    expect(vmFlipRadius.dungeon.floorTheme?.chipLabel).toBe('碑雾·灯照6·余3步');
+    expect(vmFlipRadius.dungeon.steleBraziers?.[0]?.lightRadius).toBe(6);
+
+    // [P1-b] Flipping rawTheme.steleBraziers & node.state getters: strictly 1 read each
+    let arrReads = 0;
+    let stateReads = 0;
+    const flipStateNode = { ...baseBraziers[0]!, turnsRemaining: 5, lightRadius: 6 };
+    Object.defineProperty(flipStateNode, 'state', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        stateReads += 1;
+        return stateReads === 1 ? 'lit' : 'unlit';
+      },
+    });
+    const flipTheme = { ...f2.floorTheme! };
+    Object.defineProperty(flipTheme, 'steleBraziers', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        arrReads += 1;
+        return arrReads === 1
+          ? [flipStateNode]
+          : [{ ...baseBraziers[0]!, state: 'unlit' as const, turnsRemaining: 0 }];
+      },
+    });
+    const vmFlipArr = projectRunStateToViewModel(
+      { ...f2, floorTheme: flipTheme },
+      { content: CONTENT_PACK },
+    );
+    expect(arrReads).toBe(1);
+    expect(stateReads).toBe(1);
+    expect(vmFlipArr.dungeon.floorTheme?.chipLabel).toBe('碑雾·灯照6·余5步');
+    expect(vmFlipArr.dungeon.steleBraziers?.[0]?.state).toBe('lit');
+
+    // [P1-c] Throwing node.lightRadius getter must NOT wipe out UiViewModel
+    const throwRadiusNode = { ...baseBraziers[0]!, state: 'lit' as const, turnsRemaining: 4 };
+    Object.defineProperty(throwRadiusNode, 'lightRadius', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-lightRadius');
+      },
+    });
+    const vmThrowRadius = projectRunStateToViewModel(
+      { ...f2, floorTheme: { ...f2.floorTheme!, steleBraziers: [throwRadiusNode] } },
+      { content: CONTENT_PACK },
+    );
+    expect(vmThrowRadius.dungeon.width).toBeGreaterThan(0);
+    expect(vmThrowRadius.party.length).toBeGreaterThan(0);
+    expect(vmThrowRadius.dungeon.floorTheme?.chipLabel).toBe('碑雾·灯照6·余4步');
+    expect(vmThrowRadius.dungeon.steleBraziers?.[0]?.state).toBe('lit');
+
+    // [P1-d] Throwing rawTheme.steleBraziers getter must NOT wipe out UiViewModel
+    const throwTheme = { ...f2.floorTheme! };
+    Object.defineProperty(throwTheme, 'steleBraziers', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-steleBraziers');
+      },
+    });
+    const vmThrowArr = projectRunStateToViewModel(
+      { ...f2, floorTheme: throwTheme },
+      { content: CONTENT_PACK },
+    );
+    expect(vmThrowArr.dungeon.width).toBeGreaterThan(0);
+    expect(vmThrowArr.party.length).toBeGreaterThan(0);
+    expect(vmThrowArr.dungeon.floorTheme?.chipLabel).toBe('碑雾·视野5');
   });
 });
