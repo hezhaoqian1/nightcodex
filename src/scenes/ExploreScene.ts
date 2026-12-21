@@ -3564,6 +3564,7 @@ export class ExploreScene extends Phaser.Scene {
     tone: 'hit',
   };
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
+  private readonly bossRailSpriteCache = new Map<string, HTMLCanvasElement>();
   private readonly battleSpotlightBreaker: OffscreenBakeCircuitBreaker = {
     factory: null,
     failures: 0,
@@ -5498,6 +5499,19 @@ export class ExploreScene extends Phaser.Scene {
         }
       });
     }
+    if (this.bossRailSpriteCache != null) {
+      safeRun(() => {
+        try {
+          for (const badgeCanvas of this.bossRailSpriteCache.values()) {
+            if (badgeCanvas != null) {
+              safeRun(() => zeroCanvasSafe(badgeCanvas));
+            }
+          }
+        } finally {
+          this.bossRailSpriteCache.clear();
+        }
+      });
+    }
     const battleSpotlight = this.battleSpotlightCanvas;
     this.battleSpotlightCanvas = null;
     if (battleSpotlight != null) {
@@ -7387,9 +7401,56 @@ export class ExploreScene extends Phaser.Scene {
     clan: string,
     element: string,
     railFacing: 'left' | 'right',
-    isBoss: boolean,
   ): string {
-    return `${speciesId}|${clan}|${element}|${railFacing}|${isBoss ? 1 : 0}`;
+    return `${speciesId}|${clan}|${element}|${railFacing}`;
+  }
+
+  private bakeRailSpriteIntoCache(
+    targetCache: Map<string, HTMLCanvasElement>,
+    maxEntries: number,
+    railKey: string,
+    spec: CreatureRenderSpec,
+    railCreateElement: typeof document.createElement,
+  ): void {
+    if (targetCache.has(railKey) || targetCache.size >= maxEntries) {
+      return;
+    }
+    let badgeCanvas: HTMLCanvasElement | null = null;
+    try {
+      badgeCanvas = document.createElement('canvas');
+    } catch {
+      badgeCanvas = null;
+    }
+    if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
+      let badgeReady = false;
+      try {
+        badgeCanvas.width = 28;
+        badgeCanvas.height = 28;
+        const badgeCtx = badgeCanvas.getContext('2d');
+        if (hasCreatureDrawCanvasPrimitives(badgeCtx)) {
+          try {
+            drawCreature(badgeCtx, spec, 14, 14, 22, 0);
+          } finally {
+            releaseCreatureContextCache(badgeCtx);
+          }
+          targetCache.set(railKey, badgeCanvas);
+          recordOffscreenBreakerSuccess(this.railSpriteBreaker, railCreateElement);
+          badgeReady = true;
+        }
+      } catch {
+        // Ignore rail badge prewarm failures; turn-order rail falls back to direct draw
+      } finally {
+        if (!badgeReady) {
+          recordOffscreenBreakerFailure(this.railSpriteBreaker, railCreateElement);
+          zeroCanvasSafe(badgeCanvas);
+        }
+      }
+    } else {
+      if (badgeCanvas != null && typeof badgeCanvas === 'object') {
+        zeroCanvasSafe(badgeCanvas);
+      }
+      recordOffscreenBreakerFailure(this.railSpriteBreaker, railCreateElement);
+    }
   }
 
   private prewarmSingleRailSprite(spec: CreatureRenderSpec): void {
@@ -7411,47 +7472,31 @@ export class ExploreScene extends Phaser.Scene {
       spec.clan,
       spec.element,
       railFacing,
-      Boolean(spec.isBoss),
     );
-    if (this.railSpriteCache.has(railKey) || this.railSpriteCache.size >= 32) {
+    if (spec.isBoss) {
+      // Keep Boss-crowned rail badges isolated in bossRailSpriteCache so railSpriteCache
+      // preserves its 4-part key contract without ever poisoning non-boss badges with Boss crowns.
+      if (this.bossRailSpriteCache instanceof Map) {
+        this.bakeRailSpriteIntoCache(
+          this.bossRailSpriteCache,
+          16,
+          railKey,
+          spec,
+          railCreateElement,
+        );
+      }
+      if (!isOffscreenBreakerTripped(this.railSpriteBreaker, railCreateElement)) {
+        this.bakeRailSpriteIntoCache(
+          this.railSpriteCache,
+          32,
+          railKey,
+          { ...spec, isBoss: false },
+          railCreateElement,
+        );
+      }
       return;
     }
-    let badgeCanvas: HTMLCanvasElement | null = null;
-    try {
-      badgeCanvas = document.createElement('canvas');
-    } catch {
-      badgeCanvas = null;
-    }
-    if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
-      let badgeReady = false;
-      try {
-        badgeCanvas.width = 28;
-        badgeCanvas.height = 28;
-        const badgeCtx = badgeCanvas.getContext('2d');
-        if (hasCreatureDrawCanvasPrimitives(badgeCtx)) {
-          try {
-            drawCreature(badgeCtx, spec, 14, 14, 22, 0);
-          } finally {
-            releaseCreatureContextCache(badgeCtx);
-          }
-          this.railSpriteCache.set(railKey, badgeCanvas);
-          recordOffscreenBreakerSuccess(this.railSpriteBreaker, railCreateElement);
-          badgeReady = true;
-        }
-      } catch {
-        // Ignore rail badge prewarm failures; turn-order rail falls back to direct draw
-      } finally {
-        if (!badgeReady) {
-          recordOffscreenBreakerFailure(this.railSpriteBreaker, railCreateElement);
-          zeroCanvasSafe(badgeCanvas);
-        }
-      }
-    } else {
-      if (badgeCanvas != null && typeof badgeCanvas === 'object') {
-        zeroCanvasSafe(badgeCanvas);
-      }
-      recordOffscreenBreakerFailure(this.railSpriteBreaker, railCreateElement);
-    }
+    this.bakeRailSpriteIntoCache(this.railSpriteCache, 32, railKey, spec, railCreateElement);
   }
 
   private syncPrewarmStageCtxCache(): void {
@@ -7868,11 +7913,16 @@ export class ExploreScene extends Phaser.Scene {
           spec.clan,
           spec.element,
           railFacing,
-          Boolean(spec.isBoss),
         );
         const stageWarm =
           this.stageCtx == null || (hasStageKeys && this.prewarmedStageCreatureKeys.has(stageKey));
-        const railWarm = railPrewarmUnavailable || this.railSpriteCache.has(railKey);
+        const railWarm =
+          railPrewarmUnavailable ||
+          (spec.isBoss
+            ? this.bossRailSpriteCache instanceof Map
+              ? this.bossRailSpriteCache.has(railKey) || this.railSpriteCache.has(railKey)
+              : this.railSpriteCache.has(railKey)
+            : this.railSpriteCache.has(railKey));
         if (!stageWarm || !railWarm) {
           upcoming.push(spec);
         }
@@ -11821,6 +11871,17 @@ export class ExploreScene extends Phaser.Scene {
         this.railSpriteCache.clear();
       }
     }
+    if (this.bossRailSpriteCache != null) {
+      try {
+        for (const badgeCanvas of this.bossRailSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.bossRailSpriteCache.clear();
+      }
+    }
     this.clearTransientFloorAndBattleRefs();
     this.vfx.clear();
     this.audio?.stopAllSfx?.();
@@ -12183,6 +12244,17 @@ export class ExploreScene extends Phaser.Scene {
         }
       } finally {
         this.railSpriteCache.clear();
+      }
+    }
+    if (this.bossRailSpriteCache != null) {
+      try {
+        for (const badgeCanvas of this.bossRailSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.bossRailSpriteCache.clear();
       }
     }
     this.prewarmedFloorTag = '';
@@ -14673,6 +14745,17 @@ export class ExploreScene extends Phaser.Scene {
           }
         } finally {
           this.railSpriteCache.clear();
+        }
+      }
+      if (this.bossRailSpriteCache != null) {
+        try {
+          for (const badgeCanvas of this.bossRailSpriteCache.values()) {
+            if (badgeCanvas != null) {
+              zeroCanvasSafe(badgeCanvas);
+            }
+          }
+        } finally {
+          this.bossRailSpriteCache.clear();
         }
       }
       this.chasingTrails.clear();
@@ -25651,14 +25734,14 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
         let railBadge: HTMLCanvasElement | undefined;
-        const railCache = this.railSpriteCache;
+        const railCache = slotIsBoss ? this.bossRailSpriteCache : this.railSpriteCache;
+        const railCacheCap = slotIsBoss ? 16 : 32;
         if (!isWarmup && railCache != null && typeof ctx.drawImage === 'function') {
           const railKey = this.buildRailSpriteCacheKey(
             slot.speciesId,
             slot.clan,
             slot.element,
             railFacing,
-            slotIsBoss,
           );
           railBadge = railCache.get(railKey);
           if (
@@ -25700,7 +25783,7 @@ export class ExploreScene extends Phaser.Scene {
                     } finally {
                       releaseCreatureContextCache(badgeCtx);
                     }
-                    if (railCache.size >= 32) {
+                    if (railCache.size >= railCacheCap) {
                       try {
                         for (const oldCanvas of railCache.values()) {
                           if (oldCanvas != null) {
@@ -26831,6 +26914,19 @@ export class ExploreScene extends Phaser.Scene {
           }
         } finally {
           this.railSpriteCache.clear();
+        }
+      });
+    }
+    if (this.bossRailSpriteCache != null) {
+      safeRun(() => {
+        try {
+          for (const badgeCanvas of this.bossRailSpriteCache.values()) {
+            if (badgeCanvas != null) {
+              safeRun(() => zeroCanvasSafe(badgeCanvas));
+            }
+          }
+        } finally {
+          this.bossRailSpriteCache.clear();
         }
       });
     }

@@ -660,16 +660,11 @@ const MAX_CODEX_PROSE_SPANS = 16;
 const CODEX_PROSE_NOWRAP_RE =
   /(?:(?:攻击|防御|速度|气血|护盾|伤害|敌意|结契率)\s{0,2}[+-]?\d{1,4}(?:\.\d{1,2})?%?[。]?|(?<!\d)[+-]?\d{1,4}(?:\.\d{1,2})?\s{0,2}(?:层|点|回合|次|名|格|步|种)|尝试结契。)/g;
 
-function createCodexProseSpan(text: string, className?: string): HTMLSpanElement {
-  const el = document.createElement('span');
-  if (className) {
-    el.className = className;
-  }
-  el.textContent = text;
-  return el;
-}
-
-function populateCodexProse(targetEl: HTMLElement, rawText: string): void {
+function populateCodexProse(
+  targetEl: HTMLElement,
+  rawText: string,
+  makeSpan: (text: string, className?: string) => HTMLSpanElement,
+): void {
   if (rawText.length === 0 || rawText.length > MAX_CODEX_PROSE_LEN) {
     targetEl.textContent = rawText;
     return;
@@ -686,9 +681,9 @@ function populateCodexProse(targetEl: HTMLElement, rawText: string): void {
     matched = true;
     matchCount += 1;
     if (match.index > lastIdx) {
-      targetEl.appendChild(createCodexProseSpan(rawText.slice(lastIdx, match.index)));
+      targetEl.appendChild(makeSpan(rawText.slice(lastIdx, match.index)));
     }
-    targetEl.appendChild(createCodexProseSpan(match[0], 'nc-nowrap'));
+    targetEl.appendChild(makeSpan(match[0], 'nc-nowrap'));
     lastIdx = match.index + match[0].length;
   }
   if (!matched) {
@@ -696,7 +691,7 @@ function populateCodexProse(targetEl: HTMLElement, rawText: string): void {
     return;
   }
   if (lastIdx < rawText.length) {
-    targetEl.appendChild(createCodexProseSpan(rawText.slice(lastIdx)));
+    targetEl.appendChild(makeSpan(rawText.slice(lastIdx)));
   }
 }
 
@@ -1544,6 +1539,8 @@ export function mountCodexModal(
     }
     return el;
   };
+  const makeProseSpan = (text: string, className?: string): HTMLSpanElement =>
+    createEl('span', className, text);
   let destroyed = false;
   let openState = false;
   let currentCodex: CodexView | null = null;
@@ -2914,7 +2911,7 @@ export function mountCodexModal(
           ? `已交锋记录档案（出没于${habitatDesc}）；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中切出挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 尝试结契。`
           : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
       const acqEl = createEl('p', 'nc-codex-acq-text');
-      populateCodexProse(acqEl, acqText);
+      populateCodexProse(acqEl, acqText, makeProseSpan);
       acqBox.appendChild(acqEl);
       detailPane.appendChild(acqBox);
     }
@@ -3025,7 +3022,11 @@ export function mountCodexModal(
         skHead.appendChild(skTags);
         skCard.appendChild(skHead);
         const skDescEl = createEl('p', 'nc-codex-skill-desc');
-        populateCodexProse(skDescEl, typeof sk.description === 'string' ? sk.description : '');
+        populateCodexProse(
+          skDescEl,
+          typeof sk.description === 'string' ? sk.description : '',
+          makeProseSpan,
+        );
         skCard.appendChild(skDescEl);
         skillList.appendChild(skCard);
         lastSkillCardEl = skCard;
@@ -3089,7 +3090,11 @@ export function mountCodexModal(
         );
         card.appendChild(head);
         const affixSummaryEl = createEl('p', 'nc-affix-summary');
-        populateCodexProse(affixSummaryEl, typeof affix.summary === 'string' ? affix.summary : '');
+        populateCodexProse(
+          affixSummaryEl,
+          typeof affix.summary === 'string' ? affix.summary : '',
+          makeProseSpan,
+        );
         card.appendChild(affixSummaryEl);
         affixList.appendChild(card);
       }

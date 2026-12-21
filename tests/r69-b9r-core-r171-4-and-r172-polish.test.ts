@@ -593,7 +593,7 @@ describe('[R69-B9R / 16781 R155 #1 05b@1080p] Eliminates 7.7px top slice on 1920
     expect(css).toMatch(/\.nc-target-popover--scrollable::after\s*\{[^}]*flex:\s*0\s+0\s+10px/);
     const idx1080 = css.indexOf('@media (min-width: 1680px) and (min-height: 1080px)');
     expect(idx1080).toBeGreaterThan(-1);
-    const slice1080 = css.slice(idx1080, idx1080 + 900);
+    const slice1080 = css.slice(idx1080, idx1080 + 2200);
     expect(slice1080).toMatch(
       /\.nc-binding-bar\s*>\s*\.nc-target-popover\.nc-target-popover--scrollable::after\s*\{[^}]*flex:\s*0\s+0\s+2px/,
     );
@@ -717,29 +717,32 @@ describe('[R69-B9R / R172-1][P1] Real Bosses (rarity: rare + hasBossEncounter) d
 });
 
 // =============================================================================
-// 4. [R172-2][P1]: TurnOrderSlotView.isBoss & ExploreScene railSpriteCache Boss key isolation
+// 4. [R172-2][P1]: TurnOrderSlotView.isBoss & ExploreScene bossRailSpriteCache isolation
 // =============================================================================
-describe('[R69-B9R / R172-2][P1] ExploreScene railSpriteCache includes isBoss in key and passes slotIsBoss to offscreen & direct draws', () => {
-  it('verifies TurnOrderSlotView has optional isBoss and ExploreScene railKey + drawCreatureScratch forward isBoss', () => {
+describe('[R69-B9R / R172-2][P1] ExploreScene isolates Boss rail badges in bossRailSpriteCache (preserving 4-part railSpriteCache keys) and passes slotIsBoss to offscreen & direct draws', () => {
+  it('verifies TurnOrderSlotView has optional isBoss and ExploreScene routes Boss badges to bossRailSpriteCache + forwards slotIsBoss', () => {
     const vmSrc = readRepoFile('src/ui/viewModel.ts');
     const slotMatch = /export interface TurnOrderSlotView\s*\{([^}]*)\}/.exec(vmSrc);
     expect(slotMatch).not.toBeNull();
     expect(slotMatch![1]).toContain('isBoss?: boolean');
 
     const sceneSrc = readRepoFile('src/scenes/ExploreScene.ts');
+    expect(sceneSrc).toContain('private readonly bossRailSpriteCache = new Map<string, HTMLCanvasElement>()');
+    expect((sceneSrc.match(/this\.bossRailSpriteCache\.clear\(\)/g) ?? []).length).toBeGreaterThanOrEqual(5);
+
     const helperIdx = sceneSrc.indexOf('private buildRailSpriteCacheKey(');
     expect(helperIdx).toBeGreaterThan(-1);
-    const helperSlice = sceneSrc.slice(helperIdx, helperIdx + 300);
-    expect(helperSlice).toMatch(/\$\{isBoss\s*\?\s*1\s*:\s*0\}/);
+    const helperSlice = sceneSrc.slice(helperIdx, helperIdx + 240);
+    expect(helperSlice).toContain('`${speciesId}|${clan}|${element}|${railFacing}`');
 
     // Every single railKey site (prewarmSingleRailSprite, enqueueUpcomingBossPhasePrewarmSpecs, drawFixedTurnOrderRail) uses buildRailSpriteCacheKey
     const railKeyCalls = sceneSrc.match(/this\.buildRailSpriteCacheKey\(/g) ?? [];
     expect(railKeyCalls.length).toBeGreaterThanOrEqual(3);
-    expect(sceneSrc).not.toMatch(/railKey\s*=\s*`\$\{(?:spec|slot)\.speciesId\}\|\$\{(?:spec|slot)\.clan\}\|\$\{(?:spec|slot)\.element\}\|\$\{railFacing\}`/);
 
     const railIdx = sceneSrc.indexOf('const railFacing = isAllySlot ?');
     expect(railIdx).toBeGreaterThan(-1);
     const railSlice = sceneSrc.slice(railIdx - 200, railIdx + 2500);
+    expect(railSlice).toContain('slotIsBoss ? this.bossRailSpriteCache : this.railSpriteCache');
     expect(railSlice).toContain('this.buildRailSpriteCacheKey(');
     expect(railSlice).not.toMatch(/drawCreatureScratch\(\s*(?:badgeCtx|ctx),\s*slot\.speciesId,\s*slot\.clan,\s*slot\.element,\s*undefined,\s*false,/);
   });

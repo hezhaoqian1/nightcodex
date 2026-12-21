@@ -13737,12 +13737,6 @@
     max-height: 216px;
   }
 
-  /* R69-B9R (16781 R154/R155 #1 05b@1080p): Tighten 1080p bottom scroll runway to 2px so scrolling Boss popover to bottom keeps title unclipped (+0.3px relTop, 0px top slice) while preserving r69-b9p 10px base & 24px 720p locks */
-  .nc-binding-bar > .nc-target-popover.nc-target-popover--scrollable::after {
-    flex: 0 0 2px;
-    min-height: 2px;
-  }
-
   /* R69-B9E (16781 R142 Top #1): Keep 1920x1080 synergy multi-foe Boss [T] popover strictly <=216px FOE_BACK_SLOTS[0] clearance while reclaiming ~6px vertical slack so 族系机制 clears the 214px fold cleanly with 0px glyph slice */
   .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     padding: 4px 10px;
@@ -13767,6 +13761,12 @@
 
   .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) > .nc-target-pop-clan > .nc-target-pop-clan-line:nth-of-type(n + 2) {
     margin-top: 3px;
+  }
+
+  /* R69-B9R (16781 R154/R155 #1 05b@1080p): Tighten 1080p bottom scroll runway to 2px so scrolling Boss popover to bottom keeps title unclipped (+0.3px relTop, 0px top slice) while preserving r69-b9p 10px base & 24px 720p locks */
+  .nc-binding-bar > .nc-target-popover.nc-target-popover--scrollable::after {
+    flex: 0 0 2px;
+    min-height: 2px;
   }
 }
 
