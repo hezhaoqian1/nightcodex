@@ -780,8 +780,8 @@ export const SEAL_COURT_INLAY_PIGMENTS: Readonly<
   vault: Object.freeze({ apron: '#401802', rail: '#431901' }),
   altar: Object.freeze({ apron: '#390B4E', rail: '#400E56' }),
   relic: Object.freeze({ apron: '#181A45', rail: '#1B1E4E' }),
-  elite: Object.freeze({ apron: '#461304', rail: '#4A1403' }),
-  boss: Object.freeze({ apron: '#4B0B08', rail: '#500C08' }),
+  elite: Object.freeze({ apron: '#431000', rail: '#481100' }),
+  boss: Object.freeze({ apron: '#470400', rail: '#4D0501' }),
 });
 
 registerAlphaTableHexes([
@@ -933,26 +933,26 @@ export const CHAMBER_FRAMING_PIGMENTS: Readonly<
     altar: Object.freeze({ apron: '#2C0840', rail: '#320A49' }),
     relic: Object.freeze({ apron: '#100D36', rail: '#13103F' }),
     elite: Object.freeze({ apron: '#421104', rail: '#481304' }),
-    boss: Object.freeze({ apron: '#4A080A', rail: '#52090B' }),
+    boss: Object.freeze({ apron: '#470002', rail: '#4D0305' }),
     secret: Object.freeze({ apron: '#410929', rail: '#480B2E' }),
   }),
   4: Object.freeze({
     sanctuary: Object.freeze({ apron: '#071C40', rail: '#08214A' }),
-    vault: Object.freeze({ apron: '#381D04', rail: '#3E2004' }),
+    vault: Object.freeze({ apron: '#391C01', rail: '#3E1D00' }),
     altar: Object.freeze({ apron: '#36094E', rail: '#3D0B58' }),
     relic: Object.freeze({ apron: '#171248', rail: '#1B1652' }),
-    elite: Object.freeze({ apron: '#461304', rail: '#4C1505' }),
-    boss: Object.freeze({ apron: '#4D0808', rail: '#540909' }),
-    secret: Object.freeze({ apron: '#47092D', rail: '#4E0B32' }),
+    elite: Object.freeze({ apron: '#430F00', rail: '#481000' }),
+    boss: Object.freeze({ apron: '#480000', rail: '#4E0202' }),
+    secret: Object.freeze({ apron: '#440128', rail: '#4B042D' }),
   }),
   5: Object.freeze({
     sanctuary: Object.freeze({ apron: '#04271D', rail: '#042D22' }),
-    vault: Object.freeze({ apron: '#381E04', rail: '#3D2104' }),
-    altar: Object.freeze({ apron: '#420945', rail: '#480B4B' }),
+    vault: Object.freeze({ apron: '#381E03', rail: '#3C1F00' }),
+    altar: Object.freeze({ apron: '#3F0142', rail: '#460549' }),
     relic: Object.freeze({ apron: '#061E41', rail: '#07234B' }),
-    elite: Object.freeze({ apron: '#461304', rail: '#4C1504' }),
-    boss: Object.freeze({ apron: '#4D080A', rail: '#54090B' }),
-    secret: Object.freeze({ apron: '#490923', rail: '#500B27' }),
+    elite: Object.freeze({ apron: '#430F00', rail: '#481101' }),
+    boss: Object.freeze({ apron: '#480002', rail: '#4E0204' }),
+    secret: Object.freeze({ apron: '#44011D', rail: '#4C0422' }),
   }),
 });
 
