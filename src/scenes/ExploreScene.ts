@@ -12484,6 +12484,15 @@ export class ExploreScene extends Phaser.Scene {
             targetSpeciesId: targetView.speciesId,
             targetClan: targetView.clan,
             targetElement: targetView.element,
+            targetIsBoss: targetView.isBoss === true,
+            ...(Array.isArray(targetView.affixes) && targetView.affixes.length > 0
+              ? {
+                  targetAffixIds: targetView.affixes
+                    .slice(0, 16)
+                    .map((a) => (a != null && typeof a.id === 'string' ? a.id : ''))
+                    .filter((id) => id.length > 0),
+                }
+              : {}),
           }
         : {}),
       ...(targetAlreadyInCodex !== undefined ? { targetAlreadyInCodex } : {}),
@@ -25977,8 +25986,8 @@ export class ExploreScene extends Phaser.Scene {
           ctx.fillStyle = PALETTE.foeOchre;
           ctx.fillRect(barX, barY, hpW, barH);
 
-          // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.24);
+          // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2 (R69-B9P [R170-1]: 0.24 -> 0.64 >= 3.11:1 across 13 models on foeOchre)
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.64);
           ctx.lineWidth = 1.6;
           ctx.beginPath();
           for (let d = -barH; d < hpW + barH; d += 8) {
@@ -26030,8 +26039,8 @@ export class ExploreScene extends Phaser.Scene {
           ctx.fillStyle = PALETTE.allyTeal;
           ctx.fillRect(shX, barY, shieldW, barH);
 
-          // 135° diagonal hatch lines for colorblind-safe shield redundancy
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.42);
+          // 135° diagonal hatch lines for colorblind-safe shield redundancy (R69-B9P [R170-1]: 0.42 -> 0.58 >= 3.23:1 across 13 models on allyTeal)
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.58);
           ctx.lineWidth = 2;
           ctx.beginPath();
           for (let d = -barH; d < shieldW + barH; d += 6) {

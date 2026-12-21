@@ -40,6 +40,8 @@ export interface PactReplaceRequest {
   readonly targetSpeciesId?: string;
   readonly targetClan?: ClanId;
   readonly targetElement?: ElementId;
+  readonly targetIsBoss?: boolean;
+  readonly targetAffixIds?: readonly string[];
   readonly targetAlreadyInCodex?: boolean;
   readonly targetRoleLabel?: string;
   readonly targetBaseStats?: PactReplaceTargetBaseStats;
@@ -589,6 +591,7 @@ interface NormalizedPactUnit {
   readonly name: string;
   readonly clan: ClanId | null;
   readonly element: ElementId | null;
+  readonly isBoss: boolean;
   readonly hp: number;
   readonly maxHp: number;
   readonly shield: number;
@@ -621,6 +624,8 @@ interface NormalizedPactRequest {
   readonly targetSpeciesId: string;
   readonly targetClan: ClanId | null;
   readonly targetElement: ElementId | null;
+  readonly targetIsBoss: boolean;
+  readonly targetAffixIds: readonly string[];
   readonly targetAlreadyInCodex: boolean | undefined;
   readonly targetRoleLabel: string;
   readonly targetBaseStats: NormalizedTargetBaseStats | null;
@@ -660,6 +665,7 @@ function readRenderableSlotSnapshot(
   const uName = readPropStrict(rawUnit, 'name');
   const uClan = readPropStrict(rawUnit, 'clan');
   const uElement = readPropStrict(rawUnit, 'element');
+  const uIsBoss = readPropStrict(rawUnit, 'isBoss');
   const uHp = readPropStrict(rawUnit, 'hp');
   const uMaxHp = readPropStrict(rawUnit, 'maxHp');
   const uShield = readPropStrict(rawUnit, 'shield');
@@ -704,6 +710,10 @@ function readRenderableSlotSnapshot(
   const safeSpeciesId = typeof uSpeciesId === 'string' ? uSpeciesId.trim() : '';
   const safeClan = resolveSafeClan(uClan);
   const safeElement = resolveSafeElement(uElement);
+  const safeIsBoss =
+    uIsBoss !== SAFE_PROP_THREW && typeof uIsBoss === 'boolean'
+      ? uIsBoss
+      : SPECIES_PREVIEW_BY_ID.get(safeSpeciesId)?.isBoss === true;
   const maxHp = Math.max(1, safeInt(uMaxHp, 1));
   const hp = uHp === Number.POSITIVE_INFINITY ? maxHp : safeInt(uHp, 0);
 
@@ -716,6 +726,7 @@ function readRenderableSlotSnapshot(
       name: resolveSafeName(uName),
       clan: safeClan,
       element: safeElement,
+      isBoss: safeIsBoss,
       hp,
       maxHp,
       shield: safeInt(uShield, 0),
@@ -739,6 +750,8 @@ function normalizePactReplaceRequest(raw: unknown): NormalizedPactRequest | null
   const rawTargetSpeciesId = readPropStrict(raw, 'targetSpeciesId');
   const rawTargetClan = readPropStrict(raw, 'targetClan');
   const rawTargetElement = readPropStrict(raw, 'targetElement');
+  const rawTargetIsBoss = readPropStrict(raw, 'targetIsBoss');
+  const rawTargetAffixIds = readPropStrict(raw, 'targetAffixIds');
   const rawTargetAlreadyInCodex = readPropStrict(raw, 'targetAlreadyInCodex');
   const rawTargetRoleLabel = readPropStrict(raw, 'targetRoleLabel');
   const rawTargetBaseStats = readPropStrict(raw, 'targetBaseStats');
@@ -801,12 +814,32 @@ function normalizePactReplaceRequest(raw: unknown): NormalizedPactRequest | null
     }
   }
 
+  const targetAffixIds: string[] = [];
+  if (rawTargetAffixIds !== SAFE_PROP_THREW && isSafeArray(rawTargetAffixIds)) {
+    const tAffixLimit = safeBoundedLength(rawTargetAffixIds, MAX_PACT_AFFIXES);
+    for (let i = 0; i < tAffixLimit; i += 1) {
+      if (!safeHasIndex(rawTargetAffixIds, i)) continue;
+      const aid = readPropStrict(rawTargetAffixIds, String(i));
+      if (aid !== SAFE_PROP_THREW && typeof aid === 'string') {
+        const trimmed = aid.length <= 64 ? aid.trim() : aid.slice(0, 64).trim();
+        if (trimmed.length > 0) targetAffixIds.push(trimmed);
+      }
+    }
+  }
+  const safeTargetSpeciesId = typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '';
+  const safeTargetIsBoss =
+    rawTargetIsBoss !== SAFE_PROP_THREW && typeof rawTargetIsBoss === 'boolean'
+      ? rawTargetIsBoss
+      : SPECIES_PREVIEW_BY_ID.get(safeTargetSpeciesId)?.isBoss === true;
+
   return {
     targetIndex: resolveSafeTargetIndex(rawTargetIndex),
     targetName: resolveSafeName(rawTargetName),
-    targetSpeciesId: typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '',
+    targetSpeciesId: safeTargetSpeciesId,
     targetClan: resolveSafeClan(rawTargetClan),
     targetElement: resolveSafeElement(rawTargetElement),
+    targetIsBoss: safeTargetIsBoss,
+    targetAffixIds,
     targetAlreadyInCodex:
       typeof rawTargetAlreadyInCodex === 'boolean' ? rawTargetAlreadyInCodex : undefined,
     targetRoleLabel: typeof rawTargetRoleLabel === 'string' ? rawTargetRoleLabel.trim() : '',
@@ -829,7 +862,8 @@ function buildPactRequestSignature(request: NormalizedPactRequest): string {
   let sig =
     `${getHiDpiRatio()}${SIG_FIELD}${request.targetIndex}${SIG_FIELD}${request.targetName}` +
     `${SIG_FIELD}${request.targetSpeciesId}${SIG_FIELD}${request.targetClan ?? ''}` +
-    `${SIG_FIELD}${request.targetElement ?? ''}` +
+    `${SIG_FIELD}${request.targetElement ?? ''}${SIG_FIELD}${request.targetIsBoss ? '1' : '0'}` +
+    `${SIG_FIELD}${request.targetAffixIds.join(',')}` +
     `${SIG_FIELD}${request.targetAlreadyInCodex !== undefined ? (request.targetAlreadyInCodex ? '1' : '0') : ''}` +
     `${SIG_FIELD}${request.targetRoleLabel}${SIG_FIELD}${statsSig}` +
     `${SIG_FIELD}${request.chancePct}` +
@@ -849,7 +883,7 @@ function buildPactRequestSignature(request: NormalizedPactRequest): string {
     sig +=
       `${SIG_RECORD}${slot.displayIdx}:${slot.slotIndex}${SIG_FIELD}${slot.isLivingActive ? '1' : '0'}` +
       `${SIG_FIELD}${slot.isRecommended ? '1' : '0'}${SIG_FIELD}${u.speciesId}` +
-      `${SIG_FIELD}${u.name}${SIG_FIELD}${u.clan ?? ''}${SIG_FIELD}${u.element ?? ''}` +
+      `${SIG_FIELD}${u.name}${SIG_FIELD}${u.clan ?? ''}${SIG_FIELD}${u.element ?? ''}${SIG_FIELD}${u.isBoss ? '1' : '0'}` +
       `${SIG_FIELD}${u.hp}${SIG_FIELD}${u.maxHp}${SIG_FIELD}${u.shield}${SIG_FIELD}${u.spd ?? ''}`;
     const affixes = u.affixes;
     const affixLimit = safeBoundedLength(affixes, MAX_PACT_AFFIXES);
@@ -978,6 +1012,8 @@ function drawMiniSprite(
   clan: ClanId,
   element: ElementId,
   facing: 'left' | 'right',
+  isBoss = false,
+  affixes?: readonly string[],
 ): void {
   const cssSize = SPRITE_SIZES.icon;
   const dpr = getHiDpiRatio();
@@ -1014,6 +1050,8 @@ function drawMiniSprite(
         clan,
         element,
         facing,
+        isBoss,
+        ...(affixes !== undefined && affixes.length > 0 ? { affixes } : {}),
       },
       cssSize / 2,
       cssSize / 2,
@@ -1173,6 +1211,7 @@ const CLAN_TACTICAL_ROLE_SHORT: Readonly<Record<ClanId, string>> = {
 interface SpeciesPreviewMeta {
   readonly clan: ClanId;
   readonly element: ElementId;
+  readonly isBoss: boolean;
   readonly maxHp: number;
   readonly atk: number;
   readonly def: number;
@@ -1185,6 +1224,7 @@ const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
     {
       clan: sp.clan,
       element: sp.element,
+      isBoss: sp.rarity === 'boss',
       maxHp: sp.baseStats.maxHp,
       atk: sp.baseStats.atk,
       def: sp.baseStats.def,
@@ -2922,6 +2962,8 @@ export function mountPactReplaceModal(
         resolvedClan,
         resolvedElement,
         'left',
+        request.targetIsBoss,
+        request.targetAffixIds.length > 0 ? request.targetAffixIds : undefined,
       );
     } else {
       targetSpriteCanvas.hidden = true;
@@ -3123,12 +3165,21 @@ export function mountPactReplaceModal(
       spriteCanvas.setAttribute('aria-hidden', 'true');
       const safeUnitClan = snap.clan;
       const safeUnitElement = snap.element;
+      const slotAffixIds: string[] = [];
+      for (let ai = 0; ai < snap.unit.affixes.length; ai += 1) {
+        const aid = snap.unit.affixes[ai]?.id;
+        if (typeof aid === 'string' && aid.length > 0) {
+          slotAffixIds.push(aid);
+        }
+      }
       drawMiniSprite(
         spriteCanvas,
         unitSpeciesId,
         safeUnitClan ?? 'corrode',
         safeUnitElement ?? 'metal',
         'right',
+        snap.unit.isBoss,
+        slotAffixIds.length > 0 ? slotAffixIds : undefined,
       );
       renderedSlotCanvases.push(spriteCanvas);
 
