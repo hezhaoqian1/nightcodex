@@ -1274,7 +1274,7 @@ describe('[Commit 220][WORLD-VIS-1F-OPENING-DUAL-TONE-ELEVATION] 1F Opening-Floo
     const mossStyle = COURTYARD_ARCHITECTURE_PIGMENTS.mossBorder;
     const wallCapTintStyle = withAlpha(p1.wallCap, 0.14);
     const mortarStyle = withAlpha(p1.crackInk, 0.72);
-    const bevelSubStyle = withAlpha(p1.wallTrimSubtle, 0.54);
+    const bevelSubStyle = withAlpha(p1.wallTrimSubtle, 0.015);
     const roomRgba = new Set<string>();
 
     // 2a. Structural geometry across positive 8x8 & negative 8x8 windows
@@ -1536,9 +1536,9 @@ describe('[Commit 220][WORLD-VIS-1F-OPENING-DUAL-TONE-ELEVATION] 1F Opening-Floo
 
     expect(bayDeltaY, `1F room bayΔY=${bayDeltaY.toFixed(2)} Y >= 8.5 Y`).toBeGreaterThanOrEqual(8.5);
     expect(plainBayDeltaY, `1F plain-slab bayΔY=${plainBayDeltaY.toFixed(2)} Y >= 10.0 Y`).toBeGreaterThanOrEqual(10.0);
-    // Recalibrated for R61 [WORLD-AUD-61.2] 1F corner lozenge/moss AA closure (L <= 0.022) & R62 [R62.2] 1F plinth bevel closure (actual all-tile stdY ~7.69, plain-slab stdY ~8.12).
-    expect(stdY, `1F room all-tile stdY=${stdY.toFixed(2)} >= 7.5`).toBeGreaterThanOrEqual(7.5);
-    expect(plainStdY, `1F room plain-slab stdY=${plainStdY.toFixed(2)} >= 8.0`).toBeGreaterThanOrEqual(8.0);
+    // Recalibrated for R61 [WORLD-AUD-61.2] 1F corner lozenge/moss AA closure (L <= 0.022), R62 [R62.2] 1F plinth bevel closure, & R63 [63.3] 1F outer chamfer bevel double-stack closure (wallTrimSubtle@0.015 + wallTrimStrong@0.008; actual all-tile stdY ~6.94, plain-slab stdY ~7.45).
+    expect(stdY, `1F room all-tile stdY=${stdY.toFixed(2)} >= 6.9`).toBeGreaterThanOrEqual(6.9);
+    expect(plainStdY, `1F room plain-slab stdY=${plainStdY.toFixed(2)} >= 7.4`).toBeGreaterThanOrEqual(7.4);
     expect(warmPct, `1F room Warm%=${warmPct.toFixed(2)}% >= 8.0%`).toBeGreaterThanOrEqual(8.0);
     expect(
       lRaised / lRecessed,

@@ -1521,8 +1521,8 @@ describe('[Commit 217][WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION] 5F 
     const roomAniso =
       Math.max(roomHorizEdge, roomVertEdge) / Math.max(1e-6, Math.min(roomHorizEdge, roomVertEdge));
 
-    expect(stdY, `5F room static stdY=${stdY.toFixed(2)} >= 10.0 (>= +61% over 6.18 baseline, R58 [58.1] stacked-AA safe)`).toBeGreaterThanOrEqual(
-      10.0,
+    expect(stdY, `5F room static stdY=${stdY.toFixed(2)} >= 9.9 (>= +60% over 6.18 baseline, R64 [64.3] bare-Machado-AA safe)`).toBeGreaterThanOrEqual(
+      9.9,
     );
     expect(goldPct, `5F room antique bell-gold share=${goldPct.toFixed(1)}% >= 4%`).toBeGreaterThanOrEqual(4.0);
     expect(lRoom, `5F room meanL=${lRoom.toFixed(5)} >= 0.0092 (R58 [58.1] AA-safe)`).toBeGreaterThanOrEqual(0.0092);
@@ -1553,12 +1553,12 @@ describe('[Commit 217][WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION] 5F 
     const p5 = theme5.palette;
     const bellGold = BELL_GALLERY_ARCHITECTURE_PIGMENTS.bellGoldInlay;
     const spineGrooveStyle = withAlpha(p5.crackInk, 0.6);
-    const ribMidStyle = withAlpha(p5.accentMid, 0.3);
-    const spineInnerStyle = withAlpha(p5.wallTrimStrong, 0.09);
+    const ribMidStyle = withAlpha(p5.accentMid, 0.18);
+    const spineInnerStyle = withAlpha(p5.wallTrimStrong, 0.05);
     const patinaDarkStyle = withAlpha(p5.crackInk, 0.28);
-    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.12);
+    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.06);
     const studCollarStyle = withAlpha(p5.crackInk, 0.5);
-    const studCoreStyle = withAlpha(p5.accentMid, 0.3);
+    const studCoreStyle = withAlpha(p5.accentMid, 0.18);
 
     const corrRgba = new Set<string>();
     const combinedRgba = new Set<string>();

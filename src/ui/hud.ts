@@ -13775,10 +13775,10 @@ export function mountHud(
           ? showTargetCycle
             ? '[F] 撤退'
             : `[F] 撤退 (+${fleeDelta}敌意)`
-          : showTargetCycle
-            ? '不可撤退'
-            : isEliteTrial
-              ? '试炼不可撤退'
+          : isEliteTrial
+            ? '试炼不可撤退'
+            : showTargetCycle
+              ? '不可撤退'
               : isBossBattle
                 ? '镇守不可撤退'
                 : '绝路不可撤退';

@@ -390,13 +390,44 @@ function clampPct(value: number): number {
 }
 
 const SETTLEMENT_BONUS_CONCISE_THRESHOLD = 12;
+const MAX_SETTLEMENT_TRIM_SCAN = 1024;
+const MAX_SETTLEMENT_STR_LEN = 512;
+
+function isSettlementWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 11 ||
+    code === 0xa0 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function boundedSettlementTrim(raw: unknown, maxLen = MAX_SETTLEMENT_STR_LEN): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_SETTLEMENT_TRIM_SCAN);
+  let start = 0;
+  while (start < scanLimit && isSettlementWsCode(raw.charCodeAt(start))) {
+    start += 1;
+  }
+  if (start >= scanLimit) return '';
+  let end = Math.min(raw.length, start + maxLen);
+  while (end > start && isSettlementWsCode(raw.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return end > start ? raw.slice(start, end) : '';
+}
 
 function formatSettlementBonusHeadline(bonusLabel: string): string {
-  const trimmed = bonusLabel.trim();
+  const trimmed = boundedSettlementTrim(bonusLabel, 256);
   if (trimmed.length <= SETTLEMENT_BONUS_CONCISE_THRESHOLD) {
     return trimmed;
   }
-  const pctMatch = /(?:[+-]|(?<!\d))\d+(?:\.\d+)?%/.exec(trimmed);
+  const pctMatch = /(?:[+-]|(?<!\d))\d{1,6}(?:\.\d{1,2})?%/.exec(trimmed);
   return pctMatch ? pctMatch[0] : trimmed;
 }
 
@@ -421,6 +452,7 @@ function drawMiniSprite(
       ? E
       : never
     : never,
+  isBoss = false,
 ): void {
   const cssSize = SPRITE_SIZES.icon;
   const dpr = getHiDpiRatio();
@@ -479,6 +511,7 @@ function drawMiniSprite(
         speciesId,
         clan,
         element,
+        isBoss,
         facing: 'right',
       },
       cssSize / 2,
@@ -536,6 +569,8 @@ export function mountSettlementOverlay(
   let openState = false;
   let lastRenderSignature: string | null = null;
   let lastBoundSignature: string | null = null;
+  let lastBoundBaseSignature: string | null = null;
+  let lastBoundDpr: number | null = null;
   let revealSessionId = 0;
   let unlockHighlightFiredForOpen = false;
   let unlockBannerPending = false;
@@ -1236,7 +1271,14 @@ export function mountSettlementOverlay(
     }
   }
 
-  const boundCanvases: HTMLCanvasElement[] = [];
+  interface PendingSpriteBake {
+    readonly canvas: HTMLCanvasElement;
+    readonly speciesId: string;
+    readonly clan: Parameters<typeof drawMiniSprite>[2];
+    readonly element: Parameters<typeof drawMiniSprite>[3];
+    readonly isBoss: boolean;
+  }
+  const boundCanvases: PendingSpriteBake[] = [];
 
   function removeRevealTimer(timerId: ReturnType<typeof globalThis.setTimeout>): void {
     const idx = revealTimers.indexOf(timerId);
@@ -1294,12 +1336,6 @@ export function mountSettlementOverlay(
     safeSetAttr(unlockBanner, 'data-ding', 'false');
   }
 
-  interface PendingSpriteBake {
-    readonly canvas: HTMLCanvasElement;
-    readonly speciesId: string;
-    readonly clan: Parameters<typeof drawMiniSprite>[2];
-    readonly element: Parameters<typeof drawMiniSprite>[3];
-  }
   const SETTLEMENT_SPRITE_BATCH_SIZE = 2;
   const pendingSpriteBakes: PendingSpriteBake[] = [];
   let pendingSpriteBakeRafId: number | null = null;
@@ -1359,7 +1395,7 @@ export function mountSettlementOverlay(
     if (raf === null) {
       while (pendingSpriteBakes.length > 0) {
         const next = pendingSpriteBakes.shift()!;
-        drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element);
+        drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element, next.isBoss);
       }
       return;
     }
@@ -1375,7 +1411,7 @@ export function mountSettlementOverlay(
         let painted = 0;
         while (painted < SETTLEMENT_SPRITE_BATCH_SIZE && pendingSpriteBakes.length > 0) {
           const next = pendingSpriteBakes.shift()!;
-          drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element);
+          drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element, next.isBoss);
           painted += 1;
         }
         if (pendingSpriteBakes.length > 0) {
@@ -1389,7 +1425,7 @@ export function mountSettlementOverlay(
       pendingSpriteBakeRafId = null;
       while (pendingSpriteBakes.length > 0) {
         const next = pendingSpriteBakes.shift()!;
-        drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element);
+        drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element, next.isBoss);
       }
     }
   }
@@ -1410,10 +1446,10 @@ export function mountSettlementOverlay(
     clearRevealTimers();
     cancelPendingSpriteBakes();
     revealItems.length = 0;
-    for (const canvas of boundCanvases) {
+    for (const item of boundCanvases) {
       try {
-        canvas.width = 0;
-        canvas.height = 0;
+        item.canvas.width = 0;
+        item.canvas.height = 0;
       } catch {
         // Ignore read-only canvas dimension stubs during teardown.
       }
@@ -1473,6 +1509,8 @@ export function mountSettlementOverlay(
       }
       lastRenderSignature = null;
       lastBoundSignature = null;
+      lastBoundBaseSignature = null;
+      lastBoundDpr = null;
       unlockHighlightFiredForOpen = false;
       cancelPendingFocusRaf();
       clearBoundList();
@@ -1521,13 +1559,31 @@ export function mountSettlementOverlay(
       const formattedBonusPct = Number.isInteger(safeBonusPct)
         ? String(safeBonusPct)
         : safeBonusPct.toFixed(1).replace(/\.0$/, '');
+      const dpr = getHiDpiRatio();
       const rawDeathCause = settlement.deathCauseName;
-      const deathCause = typeof rawDeathCause === 'string' ? rawDeathCause.trim() : '';
+      const deathCause = boundedSettlementTrim(rawDeathCause, 128);
+      const bossSpeciesIds = new Set<string>();
+      const rawCodexEntries = safeCodex !== null ? safeCodex.entries : null;
+      if (isSafeArray(rawCodexEntries)) {
+        const codexLimit = safeBoundedLength(rawCodexEntries, MAX_SETTLEMENT_CODEX_SCAN);
+        for (let i = 0; i < codexLimit; i += 1) {
+          if (!safeHasOwnIndex(rawCodexEntries, i)) continue;
+          const ce = rawCodexEntries[i];
+          if (!isSafeRecord(ce)) continue;
+          if (ce.rarity === 'boss' && typeof ce.speciesId === 'string') {
+            const safeCeId = boundedSettlementTrim(ce.speciesId, 128);
+            if (safeCeId.length > 0) {
+              bossSpeciesIds.add(safeCeId);
+            }
+          }
+        }
+      }
       const richBeasts: Array<{
         readonly speciesId: string;
         readonly name: string;
         readonly clan: ClanId | null;
         readonly element: ElementId | null;
+        readonly isBoss: boolean;
       }> = [];
       const rawNewlyBoundBeasts = settlement.newlyBoundBeasts;
       if (isSafeArray(rawNewlyBoundBeasts)) {
@@ -1547,18 +1603,23 @@ export function mountSettlementOverlay(
           if (typeof rawBeastName !== 'string') {
             continue;
           }
-          const trimmedName = rawBeastName.trim();
+          const trimmedName = boundedSettlementTrim(rawBeastName, 128);
           if (trimmedName.length === 0) {
             continue;
           }
           const rawBeastSpeciesId = beast.speciesId;
-          const safeSpeciesId =
-            typeof rawBeastSpeciesId === 'string' ? rawBeastSpeciesId.trim() : '';
+          const safeSpeciesId = boundedSettlementTrim(rawBeastSpeciesId, 128);
+          const beastRec = beast as unknown as Record<string, unknown>;
+          const isBoss =
+            beastRec.isBoss === true ||
+            beastRec.rarity === 'boss' ||
+            (safeSpeciesId.length > 0 && bossSpeciesIds.has(safeSpeciesId));
           richBeasts.push({
             speciesId: safeSpeciesId,
             name: trimmedName,
             clan: resolveSafeClanId(beast.clan),
             element: resolveSafeElementId(beast.element),
+            isBoss,
           });
         }
       }
@@ -1577,7 +1638,7 @@ export function mountSettlementOverlay(
           if (typeof name !== 'string') {
             continue;
           }
-          const trimmed = name.trim();
+          const trimmed = boundedSettlementTrim(name, 128);
           if (trimmed.length > 0) {
             fallbackNames.push(trimmed);
           }
@@ -1589,9 +1650,9 @@ export function mountSettlementOverlay(
       const rawNextTargetSummary = safeNextTarget !== null ? safeNextTarget.summary : undefined;
       const baseHintText =
         typeof rawNextTargetHint === 'string'
-          ? rawNextTargetHint.trim()
+          ? boundedSettlementTrim(rawNextTargetHint, MAX_SETTLEMENT_STR_LEN)
           : typeof rawNextTargetSummary === 'string'
-            ? rawNextTargetSummary.trim()
+            ? boundedSettlementTrim(rawNextTargetSummary, MAX_SETTLEMENT_STR_LEN)
             : '';
       const hintText = enrichStarterUnlockNextHint(
         baseHintText,
@@ -1600,8 +1661,7 @@ export function mountSettlementOverlay(
         fallbackNames,
       );
       const rawDefeatPostmortem = !isVictory ? settlement.defeatPostmortem : undefined;
-      const postmortemText =
-        typeof rawDefeatPostmortem === 'string' ? rawDefeatPostmortem.trim() : '';
+      const postmortemText = boundedSettlementTrim(rawDefeatPostmortem, MAX_SETTLEMENT_STR_LEN);
       const reducedMotion = Boolean(safeOptions?.reducedMotion);
       deferInitialFocus = safeOptions?.deferInitialFocus === true;
       const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
@@ -1620,14 +1680,12 @@ export function mountSettlementOverlay(
         starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
       const rawNextRunBonusLabel = settlement.nextRunBonusLabel;
       const bonusLabel =
-        (typeof rawNextRunBonusLabel === 'string' ? rawNextRunBonusLabel.trim() : '') ||
+        boundedSettlementTrim(rawNextRunBonusLabel, 256) ||
         (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
       const rawRunBonusDeltaLabel = settlement.runBonusDeltaLabel;
-      const deltaLabel =
-        typeof rawRunBonusDeltaLabel === 'string' ? rawRunBonusDeltaLabel.trim() : '';
+      const deltaLabel = boundedSettlementTrim(rawRunBonusDeltaLabel, 256);
       const rawNextMilestoneLabel = settlement.nextMilestoneLabel;
-      const milestoneLabel =
-        typeof rawNextMilestoneLabel === 'string' ? rawNextMilestoneLabel.trim() : '';
+      const milestoneLabel = boundedSettlementTrim(rawNextMilestoneLabel, 256);
       const carryoverLines: string[] = [];
       const rawCarryoverBullets = settlement.carryoverBullets;
       if (isSafeArray(rawCarryoverBullets)) {
@@ -1643,7 +1701,7 @@ export function mountSettlementOverlay(
           if (typeof line !== 'string') {
             continue;
           }
-          const trimmed = line.trim();
+          const trimmed = boundedSettlementTrim(line, MAX_SETTLEMENT_STR_LEN);
           if (trimmed.length > 0) {
             carryoverLines.push(trimmed);
           }
@@ -1665,27 +1723,28 @@ export function mountSettlementOverlay(
           if (typeof title !== 'string') {
             continue;
           }
-          const trimmed = title.trim();
+          const trimmed = boundedSettlementTrim(title, 256);
           if (trimmed.length > 0) {
             unlockTitles.push(trimmed);
           }
         }
       }
-      let boundSignature =
+      let boundBaseSignature =
         `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}${SIG_FIELD}${pactsSucc}` +
         `${SIG_GROUP}${unlockTitles.length}`;
       for (let i = 0; i < unlockTitles.length; i += 1) {
-        boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
+        boundBaseSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
       }
-      boundSignature += `${SIG_GROUP}${richBeasts.length}`;
+      boundBaseSignature += `${SIG_GROUP}${richBeasts.length}`;
       for (let i = 0; i < richBeasts.length; i += 1) {
         const b = richBeasts[i]!;
-        boundSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan ?? ''}${SIG_FIELD}${b.element ?? ''}`;
+        boundBaseSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan ?? ''}${SIG_FIELD}${b.element ?? ''}${SIG_FIELD}${b.isBoss ? '1' : '0'}`;
       }
-      boundSignature += `${SIG_GROUP}${fallbackNames.length}`;
+      boundBaseSignature += `${SIG_GROUP}${fallbackNames.length}`;
       for (let i = 0; i < fallbackNames.length; i += 1) {
-        boundSignature += `${SIG_FIELD}${fallbackNames[i]!}`;
+        boundBaseSignature += `${SIG_FIELD}${fallbackNames[i]!}`;
       }
+      const boundSignature = `${boundBaseSignature}${SIG_FIELD}${dpr}`;
 
       signature =
         `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
@@ -1694,7 +1753,7 @@ export function mountSettlementOverlay(
         `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
         `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}${SIG_FIELD}${postmortemText}` +
         `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
-        `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
+        `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}${SIG_FIELD}${dpr}` +
         `${SIG_GROUP}${carryoverLines.length}`;
       for (let i = 0; i < carryoverLines.length; i += 1) {
         signature += `${SIG_FIELD}${carryoverLines[i]!}`;
@@ -1838,13 +1897,13 @@ export function mountSettlementOverlay(
     replaceElementChildren(growthList, []);
     let growthCount = 0;
     for (const line of bullets.slice(0, 3)) {
-      const trimmed =
-        typeof line === 'string'
-          ? (line.length > 512 ? line.slice(0, 512) : line).trim()
-          : '';
+      const trimmed = boundedSettlementTrim(line, MAX_SETTLEMENT_STR_LEN);
       if (trimmed.length > 0) {
         const li = createEl('li', 'nc-settlement-growth-item');
-        const capMatch = trimmed.length <= 256 ? /上限\s*[+-]?\d{1,4}(?:\.\d{1,2})?%/.exec(trimmed) : null;
+        const capMatch =
+          trimmed.length <= 256
+            ? /(?:（满谱)?上限\s{0,4}[+-]?\d{1,4}(?:\.\d{1,2})?%\)?）?/.exec(trimmed)
+            : null;
         if (capMatch !== null) {
           if (capMatch.index > 0) {
             li.appendChild(createEl('span', undefined, trimmed.slice(0, capMatch.index)));
@@ -1865,7 +1924,26 @@ export function mountSettlementOverlay(
 
     // Newly bound beasts list + staggered one-by-one card flip + "叮" unlock highlight
     if (boundSignature !== lastBoundSignature) {
+      if (boundBaseSignature === lastBoundBaseSignature && lastBoundDpr !== dpr) {
+        // R69-B9Q ([R171-2]): DPR-only change redraws mounted portraits in place without re-firing reveal callbacks
+        lastBoundSignature = boundSignature;
+        lastBoundDpr = dpr;
+        cancelPendingSpriteBakes();
+        for (let i = 0; i < boundCanvases.length; i += 1) {
+          const item = boundCanvases[i]!;
+          drawMiniSprite(item.canvas, item.speciesId, item.clan, item.element, item.isBoss);
+        }
+        if (immediateReveal && revealTimers.length > 0) {
+          clearRevealTimers();
+          for (const item of revealItems) {
+            revealItem(item);
+          }
+          promoteUnlockBanner();
+        }
+      } else {
       lastBoundSignature = boundSignature;
+      lastBoundBaseSignature = boundBaseSignature;
+      lastBoundDpr = dpr;
       unlockHighlightFiredForOpen = false;
       clearBoundList();
       const sessionId = revealSessionId;
@@ -1908,18 +1986,20 @@ export function mountSettlementOverlay(
           }
           const resolvedClan = safeClan ?? 'corrode';
           const resolvedElement = safeElement ?? 'metal';
+          const spriteMeta: PendingSpriteBake = {
+            canvas: sprite,
+            speciesId: beast.speciesId,
+            clan: resolvedClan,
+            element: resolvedElement,
+            isBoss: beast.isBoss,
+          };
           const shouldDeferSpriteBake = !isPreview && deferInitialFocus;
           if (shouldDeferSpriteBake) {
-            pendingSpriteBakes.push({
-              canvas: sprite,
-              speciesId: beast.speciesId,
-              clan: resolvedClan,
-              element: resolvedElement,
-            });
+            pendingSpriteBakes.push(spriteMeta);
           } else {
-            drawMiniSprite(sprite, beast.speciesId, resolvedClan, resolvedElement);
+            drawMiniSprite(sprite, beast.speciesId, resolvedClan, resolvedElement, beast.isBoss);
           }
-          boundCanvases.push(sprite);
+          boundCanvases.push(spriteMeta);
           const info = createEl('div', 'nc-settlement-beast-info');
           info.appendChild(createEl('span', 'nc-settlement-beast-name', trimmedName));
           info.appendChild(
@@ -2109,6 +2189,7 @@ export function mountSettlementOverlay(
           revealTimers.push(bannerTimer);
         }
       }
+      }
     } else if (immediateReveal && revealTimers.length > 0) {
       // User switched to reduced motion mid-flip: cancel pending timers and finish ONLY remaining sealed items + pending banner
       clearRevealTimers();
@@ -2165,6 +2246,8 @@ export function mountSettlementOverlay(
       openState = false;
       lastRenderSignature = null;
       lastBoundSignature = null;
+      lastBoundBaseSignature = null;
+      lastBoundDpr = null;
       unlockHighlightFiredForOpen = false;
       try {
         cancelPendingFocusRaf();
@@ -2267,6 +2350,8 @@ export function mountSettlementOverlay(
     openState = false;
     lastRenderSignature = null;
     lastBoundSignature = null;
+    lastBoundBaseSignature = null;
+    lastBoundDpr = null;
     unlockHighlightFiredForOpen = false;
     cancelPendingFocusRaf();
     cancelPendingSpriteBakes();

@@ -1337,12 +1337,12 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
         drawThemedFloorSurface(f2Rec.ctx, FLOOR_THEMES[2], gx, gy, gx * 48, gy * 48, 48);
       }
     }
-    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.05))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.008))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha(p2.abyssBg, 0.76))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.02))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha('#1C2C21', 0.12))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha('#314939', 0.04))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha('#506E5A', 0.04))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.006))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#1C2C21', 0.01))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#314939', 0.004))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#506E5A', 0.002))).toBe(true);
 
     // 5. 3F seal court removes diagonal X clutter, uses warm parchment-pewter rim (R > G > B, separated from 5F violet), and restricts bronze brackets to even parity
     const p3 = FLOOR_THEMES[3].palette;
@@ -1379,7 +1379,7 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     let verifiedThreeBarGrate = false;
     const p4 = FLOOR_THEMES[4].palette;
     const mortarStyle = withAlpha(p4.crackInk, 0.62);
-    const dampDarkStyle = withAlpha(p4.accentDark, 0.22);
+    const dampDarkStyle = withAlpha(p4.accentDark, 0.04);
     for (let gy = 0; gy < gridH; gy += 1) {
       for (let gx = 0; gx < gridW; gx += 1) {
         const rec = createRecordingCtx();
@@ -2193,9 +2193,9 @@ describe('Determinism, degenerate floor normalization, and originality redline',
     expect(minorVertices, '5F 8x8 patch must exercise minor acoustic grooves').toBeGreaterThanOrEqual(4);
     expect(quietVertices, '5F 8x8 patch must exercise quiet negative-space corners').toBeGreaterThanOrEqual(2);
     expect(majorVertices + minorVertices + quietVertices).toBe(25);
-    expect(observedInnerStyles.has(withAlpha(p5.wallTrimSubtle, 0.22))).toBe(true);
-    expect(observedInnerStyles.has(withAlpha(p5.accentBright, 0.06))).toBe(true);
-    expect(observedInnerStyles.has(withAlpha(PALETTE.clanEmber, 0.06))).toBe(true);
+    expect(observedInnerStyles.has(withAlpha(p5.wallTrimSubtle, 0.13))).toBe(true);
+    expect(observedInnerStyles.has(withAlpha(p5.accentBright, 0.03))).toBe(true);
+    expect(observedInnerStyles.has(withAlpha(PALETTE.clanEmber, 0.03))).toBe(true);
   });
 
   it('upholds originality redline across docs/WORLD.md and src/render/floorThemes.ts', () => {
@@ -4008,8 +4008,8 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     expect(f1RoomRec.getSaveDepth()).toBe(0);
     expect(f1RoomRec.styles.includes(f1Palette.floorBase)).toBe(true);
     expect(f1RoomRec.styles.includes(withAlpha(f1Palette.crackInk, 0.72))).toBe(true);
-    expect(f1RoomRec.styles.includes(withAlpha(f1Palette.wallTrimSubtle, 0.54))).toBe(true);
-    expect(f1RoomRec.styles.includes(withAlpha(f1Palette.wallTrimStrong, 0.34))).toBe(true);
+    expect(f1RoomRec.styles.includes(withAlpha(f1Palette.wallTrimSubtle, 0.015))).toBe(true);
+    expect(f1RoomRec.styles.includes(withAlpha(f1Palette.wallTrimStrong, 0.008))).toBe(true);
 
     // Confirm 8-sided chamfered octagon perimeter vertices (ch = 0.235 * 48 = 11.28 -> 11.3, 36.7)
     // and recessed ±0.42 corner lozenge inlays centered at (3.84, 3.84) & (44.16, 44.16) (lozR = 0.048 * 48 = 2.304).
@@ -4246,14 +4246,14 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     let seenFracturePolygonWash = false;
     let seenMisalignedRectOnFracturedTile = false;
     const halfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const fractureHighlightStyle = withAlpha(p2.wallTrimStrong, 0.06);
+    const fractureHighlightStyle = withAlpha(p2.wallTrimStrong, 0.001);
     const parsePathPoint = (geom: string): { readonly x: number; readonly y: number } | null => {
       const m = /^(?:moveTo|lineTo)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(geom);
       if (m === null) return null;
       return { x: Number(m[1]), y: Number(m[2]) };
     };
     const grooveDarkStyle = withAlpha(p2.abyssBg, 0.76);
-    const grooveLightStyle = withAlpha(p2.wallTrimStrong, 0.05);
+    const grooveLightStyle = withAlpha(p2.wallTrimStrong, 0.008);
     let checked2FRoomTiles = 0;
     for (let i = 0; i < 6; i += 1) {
       const tileH = createRecordingCtx();
@@ -4367,12 +4367,12 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     // transverse broken-stele fractures (wallTrimStrong@0.06 + mossBright@0.08 + abyssBg@0.80),
     // and carved double-notch tablet marks (wallTrimStrong@0.08 + abyssBg@0.78).
     for (const patch of [f2HorizPatch, f2VertPatch]) {
-      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.04))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.wallTrimSubtle, 0.09))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.06))).toBe(true);
-      expect(patch.styles.includes(withAlpha('#506E5A', 0.08))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.018))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimSubtle, 0.037))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.001))).toBe(true);
+      expect(patch.styles.includes(withAlpha('#506E5A', 0.001))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.8))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.08))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.014))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.78))).toBe(true);
     }
 
@@ -4387,9 +4387,9 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     expect(f2VertPatch.ops.some((o) => o.geometry === 'lineTo(9.1,48.0)')).toBe(true);
 
     // 2F rooms emit carved stele pedestal corner grooves (verified above from actual rendered ops
-    // to stay strictly clear of topJointX), plus fractured limestone catchlights (wallTrimStrong@0.03).
+    // to stay strictly clear of topJointX), plus fractured limestone catchlights (wallTrimStrong@0.008).
     expect(f2RoomPatch.ops.some((o) => o.geometry === 'lineTo(3.6,3.6)')).toBe(true);
-    expect(f2RoomPatch.styles.includes(withAlpha(p2.wallTrimStrong, 0.03))).toBe(true);
+    expect(f2RoomPatch.styles.includes(withAlpha(p2.wallTrimStrong, 0.007))).toBe(true);
     expect(f2RoomPatch.ops.map((o) => o.geometry).join('|')).not.toBe(
       f2HorizPatch.ops.map((o) => o.geometry).join('|'),
     );
@@ -5278,10 +5278,10 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
     const f4IronShadowStyle = withAlpha(p4.abyssBg, 0.72);
     const f4WeirWashStyle = withAlpha(p4.floorWash, 0.42);
     const f4CollarWashStyle = withAlpha(p4.floorWash, 0.44);
-    const f4CurbSubStyle = withAlpha(p4.wallTrimSubtle, 0.2);
-    const f4CurbHiStyle = withAlpha(p4.wallTrimStrong, 0.07);
-    const f4SeepDarkStyle = withAlpha(p4.accentDark, 0.22);
-    const f4SeepBrightStyle = withAlpha(p4.accentBright, 0.05);
+    const f4CurbSubStyle = withAlpha(p4.wallTrimSubtle, 0.07);
+    const f4CurbHiStyle = withAlpha(p4.wallTrimStrong, 0.02);
+    const f4SeepDarkStyle = withAlpha(p4.accentDark, 0.04);
+    const f4SeepBrightStyle = withAlpha(p4.accentBright, 0.01);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
       const horiz = axis === 'horizontal';
@@ -5455,12 +5455,12 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
     const p5 = FLOOR_THEMES[5].palette;
     const f5ChamberStyle = withAlpha(p5.crackInk, 0.48);
     const f5RailGrooveStyle = withAlpha(p5.crackInk, 0.72);
-    const f5GuideRailStyle = withAlpha(p5.wallTrimSubtle, 0.44);
+    const f5GuideRailStyle = withAlpha(p5.wallTrimSubtle, 0.18);
     const f5OuterArcStyle = withAlpha(p5.crackInk, 0.6);
     const f5ValidResonantStyles = new Set<string>([
-      withAlpha(p5.wallTrimSubtle, 0.22),
-      withAlpha(p5.accentBright, 0.06),
-      withAlpha(PALETTE.clanEmber, 0.06),
+      withAlpha(p5.wallTrimSubtle, 0.13),
+      withAlpha(p5.accentBright, 0.03),
+      withAlpha(PALETTE.clanEmber, 0.03),
     ]);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
@@ -5586,9 +5586,9 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
 
       // All 3 deterministic harmonic vein styles (amethyst, echo blue, ember brass) exercise across corridor runs,
       // and both crescent-nave and quiet/stud-nave corridor tiles appear across the 16-tile stretch.
-      expect(observedResonantStyles.has(withAlpha(p5.wallTrimSubtle, 0.22))).toBe(true);
-      expect(observedResonantStyles.has(withAlpha(p5.accentBright, 0.06))).toBe(true);
-      expect(observedResonantStyles.has(withAlpha(PALETTE.clanEmber, 0.06))).toBe(true);
+      expect(observedResonantStyles.has(withAlpha(p5.wallTrimSubtle, 0.13))).toBe(true);
+      expect(observedResonantStyles.has(withAlpha(p5.accentBright, 0.03))).toBe(true);
+      expect(observedResonantStyles.has(withAlpha(PALETTE.clanEmber, 0.03))).toBe(true);
       expect(sawCenterCrescents, `5F ${axis} must exercise center standing-wave crescent motif`).toBe(true);
       expect(sawNonCrescentNave, `5F ${axis} must exercise non-crescent central nave variation`).toBe(true);
     }
@@ -8972,27 +8972,27 @@ describe('5F 幽鸣钟廊 (bell_gallery): 3-tier vertex continuity, acoustic sto
     const size = 48;
 
     const majorOuterStyle = withAlpha(p5.crackInk, 0.62);
-    const majorRimTickStyle = withAlpha(p5.wallTrimSubtle, 0.24);
+    const majorRimTickStyle = withAlpha(p5.wallTrimSubtle, 0.11);
     const minorOuterStyle = withAlpha(p5.crackInk, 0.54);
     const minorInnerStyle = withAlpha(p5.accentMid, 0.1);
-    const crackLipStyle = withAlpha(p5.wallTrimSubtle, 0.2);
+    const crackLipStyle = withAlpha(p5.wallTrimSubtle, 0.04);
     const crackInkStyle = withAlpha(p5.crackInk, 0.54);
     const patinaDarkStyle = withAlpha(p5.crackInk, 0.28);
-    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.12);
+    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.06);
     const studCollarStyle = withAlpha(p5.crackInk, 0.5);
     const studBevelStyle = withAlpha(p5.wallTrimSubtle, 0.28);
-    const studCoreStyle = withAlpha(p5.accentMid, 0.3);
+    const studCoreStyle = withAlpha(p5.accentMid, 0.18);
     const validMajorInnerStyles = new Set<string>([
-      withAlpha(p5.wallTrimSubtle, 0.22),
-      withAlpha(p5.accentBright, 0.06),
-      withAlpha(PALETTE.clanEmber, 0.06),
+      withAlpha(p5.wallTrimSubtle, 0.13),
+      withAlpha(p5.accentBright, 0.03),
+      withAlpha(PALETTE.clanEmber, 0.03),
     ]);
 
     const amberRgb = hexToRgb(PALETTE.amberPrimary);
     const forbiddenAmberPrefix = `rgba(${amberRgb.r}, ${amberRgb.g}, ${amberRgb.b},`;
     const echoRgb = hexToRgb(p5.accentBright);
     const echoPrefix = `rgba(${echoRgb.r}, ${echoRgb.g}, ${echoRgb.b},`;
-    const allowedEchoHairline = withAlpha(p5.accentBright, 0.06);
+    const allowedEchoHairline = withAlpha(p5.accentBright, 0.03);
 
     const washRgb = hexToRgb(p5.floorWash);
     const floorWashRgbaRe = new RegExp(`^rgba\\(${washRgb.r},\\s*${washRgb.g},\\s*${washRgb.b},\\s*([0-9]+(?:\\.[0-9]+)?)\\)$`);
@@ -9489,14 +9489,14 @@ describe('5F 幽鸣钟廊 (bell_gallery): 3-tier vertex continuity, acoustic sto
 
   it('verifies arc-to-center clearance (>= 1.5px at 16px), exact multi-tile size-gating across [1,4,7,8,10,11,12,15,16,48] + negative origins (-96,-144), and polluted lineCap/lineJoin parity', () => {
     const p5 = FLOOR_THEMES[5].palette;
-    const majorRimTickStyle = withAlpha(p5.wallTrimSubtle, 0.24);
+    const majorRimTickStyle = withAlpha(p5.wallTrimSubtle, 0.11);
     const minorInnerStyle = withAlpha(p5.accentMid, 0.1);
-    const crackLipStyle = withAlpha(p5.wallTrimSubtle, 0.2);
+    const crackLipStyle = withAlpha(p5.wallTrimSubtle, 0.04);
     const patinaDarkStyle = withAlpha(p5.crackInk, 0.28);
-    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.12);
+    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.06);
     const studCollarStyle = withAlpha(p5.crackInk, 0.5);
     const studBevelStyle = withAlpha(p5.wallTrimSubtle, 0.28);
-    const studCoreStyle = withAlpha(p5.accentMid, 0.3);
+    const studCoreStyle = withAlpha(p5.accentMid, 0.18);
 
     const allSizes = [0.25, 0.5, 1, 4, 7, 8, 10, 11, 11.9, 12, 12.1, 15, 15.9, 16, 16.1, 48] as const;
     const testOrigins: readonly (readonly [number, number])[] = [
@@ -10343,25 +10343,25 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
     const size = 48;
     const chamberStyle = withAlpha(p5.crackInk, 0.48);
     const railGrooveStyle = withAlpha(p5.crackInk, 0.72);
-    const guideRailStyle = withAlpha(p5.wallTrimSubtle, 0.44);
+    const guideRailStyle = withAlpha(p5.wallTrimSubtle, 0.18);
     const outerArcStyle = withAlpha(p5.crackInk, 0.6);
-    const crackLipStyle = withAlpha(p5.wallTrimSubtle, 0.2);
+    const crackLipStyle = withAlpha(p5.wallTrimSubtle, 0.04);
     const crackInkStyle = withAlpha(p5.crackInk, 0.54);
     const patinaDarkStyle = withAlpha(p5.crackInk, 0.28);
-    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.12);
+    const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.06);
     const studCollarStyle = withAlpha(p5.crackInk, 0.5);
     const studBevelStyle = withAlpha(p5.wallTrimSubtle, 0.28);
-    const studCoreStyle = withAlpha(p5.accentMid, 0.3);
+    const studCoreStyle = withAlpha(p5.accentMid, 0.18);
     const validResonantStyles = new Set<string>([
-      withAlpha(p5.wallTrimSubtle, 0.22),
-      withAlpha(p5.accentBright, 0.06),
-      withAlpha(PALETTE.clanEmber, 0.06),
+      withAlpha(p5.wallTrimSubtle, 0.13),
+      withAlpha(p5.accentBright, 0.03),
+      withAlpha(PALETTE.clanEmber, 0.03),
     ]);
     const amberRgb = hexToRgb(PALETTE.amberPrimary);
     const forbiddenAmberPrefix = `rgba(${amberRgb.r}, ${amberRgb.g}, ${amberRgb.b},`;
     const echoRgb = hexToRgb(p5.accentBright);
     const echoPrefix = `rgba(${echoRgb.r}, ${echoRgb.g}, ${echoRgb.b},`;
-    const allowedEchoHairline = withAlpha(p5.accentBright, 0.06);
+    const allowedEchoHairline = withAlpha(p5.accentBright, 0.03);
     const washRgb = hexToRgb(p5.floorWash);
     const washPrefix = `rgba(${washRgb.r}, ${washRgb.g}, ${washRgb.b},`;
     const parseFloorWashAlpha = (style: string): number | null => {
@@ -11635,14 +11635,14 @@ describe('2F 残碑回廊 (stele_slab): recessed inlaid stele-tablet room anchor
     const gridW = 8;
     const gridH = 8;
 
-    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.07);
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.005);
     const mortisePitStyle = withAlpha(p2.abyssBg, 0.74);
     const mortiseBorderStyle = withAlpha(p2.crackInk, 0.78);
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.16);
+    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.045);
     const plaqueOutlineStyle = withAlpha(p2.abyssBg, 0.8);
-    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.09);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.019);
     const plaqueInscribeDarkStyle = withAlpha(p2.abyssBg, 0.78);
 
     const hasPlaqueGrid: boolean[][] = Array.from({ length: gridH }, () => Array<boolean>(gridW).fill(false));
@@ -11839,15 +11839,15 @@ describe('2F 残碑回廊 (stele_slab): recessed inlaid stele-tablet room anchor
 
   it('bounds all 2F room painted strokes/fills strictly inside [x,x+size]x[y,y+size] across [6,8,10,12,16,24,40,48,64] with LOD size-gating and positive painted internal clearances', () => {
     const p2 = FLOOR_THEMES[2].palette;
-    const cornerLightStyle = withAlpha(p2.wallTrimStrong, 0.05);
+    const cornerLightStyle = withAlpha(p2.wallTrimStrong, 0.008);
     const cornerDarkStyle = withAlpha(p2.abyssBg, 0.76);
-    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.07);
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.005);
     const mortiseBorderStyle = withAlpha(p2.crackInk, 0.78);
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.16);
+    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.045);
     const plaqueOutlineStyle = withAlpha(p2.abyssBg, 0.8);
-    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.09);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.019);
     const plaqueInscribeDarkStyle = withAlpha(p2.abyssBg, 0.78);
 
     // Find a concrete Variant A plaque tile, Variant B plaque tile, and plain tile at 48px.
@@ -12775,8 +12775,8 @@ describe('1F 残灯外庭 (courtyard): recessed octagonal lantern-plinth room an
 
   it('enforces strict bounds across [6,8,10,12,16,24,40,48,64] and negative origins (-96,-144), <12px/<16px LOD gating, positive internal clearances, and polluted lineCap/lineJoin parity', () => {
     const p1 = FLOOR_THEMES[1].palette;
-    const outerBevelSubtleStyle = withAlpha(p1.wallTrimSubtle, 0.54);
-    const outerBevelStrongStyle = withAlpha(p1.wallTrimStrong, 0.34);
+    const outerBevelSubtleStyle = withAlpha(p1.wallTrimSubtle, 0.015);
+    const outerBevelStrongStyle = withAlpha(p1.wallTrimStrong, 0.008);
     const socketPitStyle = withAlpha(PALETTE.inkDeep, 0.72);
     const socketRimStyle = withAlpha(PALETTE.inkDeep, 0.86);
     const variantABevelStyle = withAlpha(PALETTE.borderSubtle, 0.32);
@@ -13323,24 +13323,24 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
     const size = 48;
     const troughStyle = withAlpha(p4.crackInk, 0.62);
     const mortarStyle = withAlpha(p4.crackInk, 0.78);
-    const curbSubStyle = withAlpha(p4.wallTrimSubtle, 0.2);
-    const curbHiStyle = withAlpha(p4.wallTrimStrong, 0.07);
+    const curbSubStyle = withAlpha(p4.wallTrimSubtle, 0.07);
+    const curbHiStyle = withAlpha(p4.wallTrimStrong, 0.02);
     const grateBarStyle = withAlpha(p4.wallTrimSubtle, 0.36);
     const grateShadowStyle = withAlpha(p4.abyssBg, 0.72);
     const weirWashStyle = withAlpha(p4.floorWash, 0.42);
-    const weirBevelStyle = withAlpha(p4.wallTrimSubtle, 0.44);
+    const weirBevelStyle = withAlpha(p4.wallTrimSubtle, 0.26);
     const shimmerMidStyle = withAlpha(p4.accentMid, 0.18);
     const shimmerBrightStyle = withAlpha(p4.accentBright, 0.12);
     const collarWashStyle = withAlpha(p4.floorWash, 0.44);
     const collarInnerStyle = withAlpha(p4.abyssBg, 0.48);
     const collarBevelStyle = withAlpha(p4.wallTrimSubtle, 0.16);
     const weepFillStyle = withAlpha(p4.abyssBg, 0.82);
-    const weepCheekStyle = withAlpha(p4.wallTrimSubtle, 0.18);
-    const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
-    const seepMidStyle = withAlpha(p4.accentMid, 0.08);
-    const seepBrightStyle = withAlpha(p4.accentBright, 0.05);
+    const weepCheekStyle = withAlpha(p4.wallTrimSubtle, 0.05);
+    const seepDarkStyle = withAlpha(p4.accentDark, 0.04);
+    const seepMidStyle = withAlpha(p4.accentMid, 0.02);
+    const seepBrightStyle = withAlpha(p4.accentBright, 0.01);
     const crackInkStyle = withAlpha(p4.crackInk, 0.66);
-    const crackLipStyle = withAlpha(p4.wallTrimSubtle, 0.2);
+    const crackLipStyle = withAlpha(p4.wallTrimSubtle, 0.07);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
       const horiz = axis === 'horizontal';
@@ -13613,7 +13613,7 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
     const weirShadowStyle = withAlpha(p4.abyssBg, 0.76);
     const collarWashStyle = withAlpha(p4.floorWash, 0.44);
     const weepFillStyle = withAlpha(p4.abyssBg, 0.82);
-    const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
+    const seepDarkStyle = withAlpha(p4.accentDark, 0.04);
     const crackInkStyle = withAlpha(p4.crackInk, 0.66);
     const shimmerMidStyle = withAlpha(p4.accentMid, 0.18);
     const shimmerBrightStyle = withAlpha(p4.accentBright, 0.12);
@@ -14366,13 +14366,14 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
     const rivetSocketStyle = withAlpha(p4.crackInk, 0.72);
     const rivetCapStyle = withAlpha(p4.wallTrimStrong, 0.2);
     const waterSpecularStyle = withAlpha(p4.accentMid, 0.18);
-    const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
-    const seepBrightStyle = withAlpha(p4.accentBright, 0.05);
+    const seepDarkStyle = withAlpha(p4.accentDark, 0.04);
+    const seepBrightStyle = withAlpha(p4.accentBright, 0.01);
+    const valvePatinaStyle = withAlpha(p4.accentDark, 0.22);
     const valveBedStyle = withAlpha(p4.crackInk, 0.56);
     const valveRibShadowStyle = withAlpha(p4.abyssBg, 0.68);
-    const valveRibStyle = withAlpha(p4.wallTrimSubtle, 0.38);
+    const valveRibStyle = withAlpha(p4.wallTrimSubtle, 0.28);
     const valveGrooveStyle = withAlpha(p4.crackInk, 0.76);
-    const valveCatchlightStyle = withAlpha(p4.wallTrimSubtle, 0.32);
+    const valveCatchlightStyle = withAlpha(p4.wallTrimSubtle, 0.11);
     const corridorForbiddenStyles = [
       withAlpha(p4.floorWash, 0.42),
       withAlpha(p4.floorWash, 0.44),
@@ -14473,7 +14474,7 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
             arcs.find((a) => a.mode === 'fill' && a.style === p4.floorBase && a.r < size * 0.12),
             `4F valve (${gx},${gy}) floorBase center hub arc`,
           );
-          const patinaArc = arcs.find((a) => a.mode === 'stroke' && a.style === seepDarkStyle);
+          const patinaArc = arcs.find((a) => a.mode === 'stroke' && a.style === valvePatinaStyle);
           const grooveArcs = arcs.filter((a) => a.mode === 'stroke' && a.style === valveGrooveStyle);
           const catchArc = arcs.find((a) => a.mode === 'stroke' && a.style === valveCatchlightStyle);
           expect(patinaArc, `4F valve (${gx},${gy}) inner verdigris-patina ring`).toBeDefined();
@@ -14554,11 +14555,12 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
     const rivetSocketStyle = withAlpha(p4.crackInk, 0.72);
     const rivetCapStyle = withAlpha(p4.wallTrimStrong, 0.2);
     const waterSpecularStyle = withAlpha(p4.accentMid, 0.18);
-    const valveRibStyle = withAlpha(p4.wallTrimSubtle, 0.38);
+    const valveRibStyle = withAlpha(p4.wallTrimSubtle, 0.28);
     const valveBedStyle = withAlpha(p4.crackInk, 0.56);
     const valveGrooveStyle = withAlpha(p4.crackInk, 0.76);
-    const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
-    const seepBrightStyle = withAlpha(p4.accentBright, 0.05);
+    const valvePatinaStyle = withAlpha(p4.accentDark, 0.22);
+    const seepDarkStyle = withAlpha(p4.accentDark, 0.04);
+    const seepBrightStyle = withAlpha(p4.accentBright, 0.01);
 
     let foundGrateCoord: readonly [number, number] | null = null;
     let foundValveCoord: readonly [number, number] | null = null;
@@ -14717,7 +14719,7 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
                 `4F valve @${sz}px hub rim`,
               );
               const patinaRing = requireValue(
-                vArcs.find((a) => a.mode === 'stroke' && a.style === seepDarkStyle),
+                vArcs.find((a) => a.mode === 'stroke' && a.style === valvePatinaStyle),
                 `4F valve @${sz}px inner patina ring`,
               );
               const outerGroove = requireValue(
@@ -14845,7 +14847,7 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
     );
     const parsedValvePatina = parseRgba(
       requireValue(
-        parseArcs(recValve.ops).find((a) => a.mode === 'stroke' && a.style === seepDarkStyle),
+        parseArcs(recValve.ops).find((a) => a.mode === 'stroke' && a.style === valvePatinaStyle),
         'parsed valve patina ring',
       ).style,
     );
@@ -14858,14 +14860,14 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
     const parsedValveRib = parseRgba(
       requireValue(
         parseSegments(recValve.ops).find(
-          (s) => s.style.startsWith('rgba(') && s.style !== withAlpha(p4.abyssBg, 0.68) && s.style !== withAlpha(p4.crackInk, 0.62) && s.style !== withAlpha(p4.wallTrimSubtle, 0.28) && s.style !== withAlpha(p4.wallTrimStrong, 0.14),
+          (s) => s.style.startsWith('rgba(') && s.style !== withAlpha(p4.abyssBg, 0.68) && s.style !== withAlpha(p4.crackInk, 0.62) && s.style !== withAlpha(p4.wallTrimSubtle, 0.14) && s.style !== withAlpha(p4.wallTrimStrong, 0.06),
         ),
         'parsed valve iron rib',
       ).style,
     );
 
-    const slabBevelRgbDouble = blendOverRgb(p4.wallTrimSubtle, doubleWashRgb, 0.28);
-    const slabBevelRgbFull = blendOverRgb(p4.wallTrimSubtle, fullWashRgb, 0.28);
+    const slabBevelRgbDouble = blendOverRgb(p4.wallTrimSubtle, doubleWashRgb, 0.14);
+    const slabBevelRgbFull = blendOverRgb(p4.wallTrimSubtle, fullWashRgb, 0.14);
     const valvePatinaOverWell = compositeRgba(parsedValvePatina, valveWellRgb);
 
     const highlightChecks = [
@@ -15002,7 +15004,7 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
         expect(cRec.styles.includes(rivetCapStyle), `4F ${axis} corridor (${agx},${agy}) must omit room rivet caps`).toBe(false);
         expect(cRec.styles.includes(valveBedStyle), `4F ${axis} corridor (${agx},${agy}) must omit room valve bed`).toBe(false);
         expect(cRec.styles.includes(valveGrooveStyle), `4F ${axis} corridor (${agx},${agy}) must omit room valve groove`).toBe(false);
-        expect(cRec.styles.includes(withAlpha(p4.wallTrimSubtle, 0.32)), `4F ${axis} corridor (${agx},${agy}) must omit room valve catchlight`).toBe(false);
+        expect(cRec.styles.includes(withAlpha(p4.wallTrimSubtle, 0.11)), `4F ${axis} corridor (${agx},${agy}) must omit room valve catchlight`).toBe(false);
       }
     }
 
@@ -17556,34 +17558,34 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const p2 = FLOOR_THEMES[2].palette;
     const size = 48;
     const mortarStyle = withAlpha(p2.crackInk, 0.78);
-    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.04);
-    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.09);
+    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.018);
+    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.037);
     const innerGrooveStyle = withAlpha(p2.abyssBg, 0.76);
-    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.17);
+    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.008);
 
     // Layer A Variant tokens
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.06);
-    const v0FracVeinStyle = withAlpha('#506E5A', 0.08);
+    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.001);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.001);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
-    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.035);
 
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
-    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.08);
-    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.014);
+    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.035);
     const v1RegDarkStyle = withAlpha(p2.abyssBg, 0.72);
 
     const v2RunnerStyle = withAlpha(p2.floorWash, 0.62);
     const v2BedStyle = withAlpha(p2.crackInk, 0.42);
-    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.18);
-    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.08);
+    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.035);
+    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.014);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
 
     // Layer C Weathering tokens
-    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
-    const lichenMidStyle = withAlpha('#314939', 0.1);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.018);
+    const lichenMidStyle = withAlpha('#314939', 0.008);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
-    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.15);
+    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.011);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
       const horiz = axis === 'horizontal';
@@ -17814,10 +17816,10 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     ] as const;
     const roomPlaqueOnlyStyles = [
       withAlpha(p2.abyssBg, 0.74),
-      withAlpha(p2.wallTrimStrong, 0.07),
+      withAlpha(p2.wallTrimStrong, 0.005),
       withAlpha(p2.floorWash, 0.84),
       withAlpha(p2.floorWash, 0.64),
-      withAlpha(p2.wallTrimStrong, 0.09),
+      withAlpha(p2.wallTrimStrong, 0.019),
     ] as const;
     for (let gy = 0; gy < 6; gy += 1) {
       for (let gx = 0; gx < 6; gx += 1) {
@@ -17842,22 +17844,22 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
 
   it('enforces strict bounds across [1,4,6,8,10,12,15,16,24,40,48,64] & origins [0,0],[48,96],[-96,-144], polluted lineCap/lineJoin parity, clean <16px LOD, zero cross-size RNG drift, L<=0.022 & stacked deltaL<=0.022 < L(wallCap), Normal & Machado P/D/T CVD >=4.5:1, finite WITH_ALPHA_CACHE & zero-alloc hygiene', () => {
     const p2 = FLOOR_THEMES[2].palette;
-    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.17);
+    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.008);
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.035);
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
-    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.08);
-    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.014);
+    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.035);
     const v1RegDarkStyle = withAlpha(p2.abyssBg, 0.72);
     const v2RunnerStyle = withAlpha(p2.floorWash, 0.62);
     const v2BedStyle = withAlpha(p2.crackInk, 0.42);
-    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.18);
-    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.08);
+    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.035);
+    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.014);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
-    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
-    const lichenMidStyle = withAlpha('#314939', 0.1);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.018);
+    const lichenMidStyle = withAlpha('#314939', 0.008);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
-    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.15);
+    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.011);
 
     let lichen2Coord: readonly [number, number] | null = null;
     let lichen3Coord: readonly [number, number] | null = null;
@@ -18207,27 +18209,27 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
   it('enforces exact IEEE-754 clearances for lichen [10..64], side joints & catchlights [10..64], track rail<groove & catchlight symmetry [8..64], V0 fracture/shoulder [10..64], V1 joints/bevels/registration [16..64], V2 cartouche & epitaphs [16..64], and V0/V1/V2 micro-cracks [16..64]', () => {
     const p2 = FLOOR_THEMES[2].palette;
     const mortarStyle = withAlpha(p2.crackInk, 0.78);
-    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.04);
-    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.09);
+    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.018);
+    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.037);
     const innerGrooveStyle = withAlpha(p2.abyssBg, 0.76);
-    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.17);
+    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.008);
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.06);
-    const v0FracVeinStyle = withAlpha('#506E5A', 0.08);
+    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.001);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.001);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
-    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.035);
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
-    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.08);
-    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.014);
+    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.035);
     const v1RegDarkStyle = withAlpha(p2.abyssBg, 0.72);
     const v2RunnerStyle = withAlpha(p2.floorWash, 0.62);
-    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.18);
-    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.08);
+    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.035);
+    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.014);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
-    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
-    const lichenMidStyle = withAlpha('#314939', 0.1);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.018);
+    const lichenMidStyle = withAlpha('#314939', 0.008);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
-    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.15);
+    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.011);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
       const horiz = axis === 'horizontal';
@@ -19271,7 +19273,7 @@ describe('Audit 6abb5136 Defect #4A: 1F/3F/4F/5F corridor doorway sill band clea
     const weirWashStyle = withAlpha(p4.floorWash, 0.42);
     const collarWashStyle = withAlpha(p4.floorWash, 0.44);
     const weepFillStyle = withAlpha(p4.abyssBg, 0.82);
-    const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
+    const seepDarkStyle = withAlpha(p4.accentDark, 0.04);
     const crackInkStyle = withAlpha(p4.crackInk, 0.66);
     const catwalkWashStyles = new Set([withAlpha(p4.floorWash, 0.28), withAlpha(p4.floorWash, 0.56)]);
 

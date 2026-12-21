@@ -335,7 +335,7 @@ export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
   relicSecondary: '#002D2E',
   elitePrimary: '#521705',
   eliteSecondary: '#432407',
-  bossPrimary: '#581007',
+  bossPrimary: '#510000',
   bossSecondary: '#422200',
 });
 
@@ -589,15 +589,15 @@ export const STELE_CLOISTER_ARCHITECTURE_PIGMENTS = Object.freeze({
 }
 
 const STELE_MOSS_STYLES = Object.freeze({
-  dark12: withAlpha(STELE_STONE_MOSS.dark, 0.12),
-  dark16: withAlpha(STELE_STONE_MOSS.dark, 0.16),
-  dark18: withAlpha(STELE_STONE_MOSS.dark, 0.18),
-  mid04: withAlpha(STELE_STONE_MOSS.mid, 0.04),
-  mid06: withAlpha(STELE_STONE_MOSS.mid, 0.06),
-  mid08: withAlpha(STELE_STONE_MOSS.mid, 0.08),
-  mid10: withAlpha(STELE_STONE_MOSS.mid, 0.1),
-  bright04: withAlpha(STELE_STONE_MOSS.bright, 0.04),
-  bright08: withAlpha(STELE_STONE_MOSS.bright, 0.08),
+  dark12: withAlpha(STELE_STONE_MOSS.dark, 0.01),
+  dark16: withAlpha(STELE_STONE_MOSS.dark, 0.014),
+  dark18: withAlpha(STELE_STONE_MOSS.dark, 0.018),
+  mid04: withAlpha(STELE_STONE_MOSS.mid, 0.004),
+  mid06: withAlpha(STELE_STONE_MOSS.mid, 0.005),
+  mid08: withAlpha(STELE_STONE_MOSS.mid, 0.006),
+  mid10: withAlpha(STELE_STONE_MOSS.mid, 0.008),
+  bright04: withAlpha(STELE_STONE_MOSS.bright, 0.002),
+  bright08: withAlpha(STELE_STONE_MOSS.bright, 0.001),
   pedimentWash: withAlpha(STELE_STONE_MOSS.dark, 0.38),
   pedimentMid: withAlpha(STELE_STONE_MOSS.mid, 0.34),
   pedimentBright: withAlpha(STELE_STONE_MOSS.bright, 0.28),
@@ -1223,7 +1223,7 @@ function drawSteleCloisterCorridor(
   // 2. Continuous pale ash-limestone runner track rails & inner recessed cloister slab borders
   //    drawn unbroken 0..size across every corridor tile for seamless tile-to-tile connection.
   if (size >= 8) {
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.04);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.018);
     ctx.lineWidth = railStrongLW;
     ctx.beginPath();
     if (horiz) {
@@ -1240,7 +1240,7 @@ function drawSteleCloisterCorridor(
     ctx.stroke();
 
     // Inner recessed cloister slab framing fillet + paired dark incised channel.
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.09);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.037);
     ctx.lineWidth = filletLW;
     ctx.beginPath();
     if (horiz) {
@@ -1280,7 +1280,7 @@ function drawSteleCloisterCorridor(
     const side1C0 = runnerEnd + lipOff + railStrongLW * 0.5 + 0.25;
     const side1C1 = size - borderPad;
     if (side0C1 > side0C0 + 0.2 && side1C1 > side1C0 + 0.2) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.17);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.008);
       ctx.lineWidth = sideCatchLW;
       ctx.beginPath();
       const catchA = jointA + sideCatchOff;
@@ -1457,7 +1457,7 @@ function drawSteleCloisterCorridor(
 
   if (size >= 8 && activeVariant === 0) {
     // Variant 0: Asymmetric stepped broken-stele cleavage crack + verdigris mineral vein + obsidian cleft.
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.06);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.001);
     ctx.lineWidth = fracHiLW;
     ctx.beginPath();
     if (horiz) {
@@ -1512,7 +1512,7 @@ function drawSteleCloisterCorridor(
       const shA0 = leftAvail >= rightAvail ? size * 0.18 : fracMaxA + 0.55;
       const shA1 = leftAvail >= rightAvail ? fracMinA - 0.55 : size * 0.82;
       if (shA1 > shA0 + 0.5) {
-        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.035);
         ctx.lineWidth = shoulderLW;
         ctx.beginPath();
         if (horiz) {
@@ -1526,13 +1526,13 @@ function drawSteleCloisterCorridor(
       }
     }
   } else if (activeVariant === 1) {
-    // Variant 1 (size >= 16): Crisp chiseled transverse bevels (wallTrimStrong@0.08, L <= 0.022)
+    // Variant 1 (size >= 16): Crisp chiseled transverse bevels (wallTrimStrong@0.014, L <= 0.022)
     // strictly clearing both inner cloister framing fillets & outer curb rails across 16..64px.
     const bevelCrossPad = Math.max(0.45, 0.75 * scale);
     const bevC0 = innerA + filletLW * 0.5 + bevelCrossPad;
     const bevC1 = innerB - filletLW * 0.5 - bevelCrossPad;
     if (bevC1 > bevC0 + 0.5) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.08);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.014);
       ctx.lineWidth = v1BevelLW;
       ctx.beginPath();
       if (horiz) {
@@ -1555,7 +1555,7 @@ function drawSteleCloisterCorridor(
     const regA1 = course2 - halfMortar - regPad;
     const midC = size * 0.5;
     if (regA1 > regA0 + 0.5) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.035);
       ctx.lineWidth = regLightLW;
       ctx.beginPath();
       if (horiz) {
@@ -1588,7 +1588,7 @@ function drawSteleCloisterCorridor(
     const rightC0 = tabC0 + tabNotchC + bevInset;
     const rightC1 = tabC1 - tabNotchC - bevInset;
     if (botA1 > botA0 + 0.5 && rightC1 > rightC0 + 0.5) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.035);
       ctx.lineWidth = tabBevelLW;
       ctx.beginPath();
       if (horiz) {
@@ -1623,7 +1623,7 @@ function drawSteleCloisterCorridor(
       const epiStep = (epiA1 - epiA0) / (tickCount + 1);
       for (let pass = 0; pass < 2; pass += 1) {
         const off = pass === 0 ? epiOff : 0;
-        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.08) : withAlpha(p.abyssBg, 0.78);
+        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.014) : withAlpha(p.abyssBg, 0.78);
         ctx.lineWidth = pass === 0 ? epiLightLW : epiDarkLW;
         ctx.beginPath();
         for (let i = 1; i <= tickCount; i += 1) {
@@ -1754,7 +1754,7 @@ function drawSteleCloisterCorridor(
       const kc0 = crackStepDir > 0 ? cMid - cStep : cMid + cStep;
       const kc1 = crackStepDir > 0 ? cMid + cStep : cMid - cStep;
 
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.15);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.011);
       ctx.lineWidth = crackLipLW;
       ctx.beginPath();
       if (horiz) {
@@ -2006,7 +2006,7 @@ function drawSteleInlaidPlaque(
   ctx.fillRect(bedX, bedY, bedW, bedH);
 
   // 2. +x/+y lower-right limestone catchlight along the recessed mortise rim.
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.07);
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.005);
   ctx.lineWidth = rimLW;
   ctx.beginPath();
   ctx.moveTo(bedX + rimLip, bedY + bedH + rimLip);
@@ -2087,7 +2087,7 @@ function drawSteleInlaidPlaque(
 
     // Continuous mitered top-left limestone bevel + upward-facing right shoulder catchlight (size >= 16).
     if (size >= 16 && shX > bev * 1.9 && crH > bev * 1.9) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.16);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.045);
       ctx.lineWidth = bevelLW;
       ctx.beginPath();
       ctx.moveTo(tabX + bev, tabY + tabH - bev);
@@ -2124,7 +2124,7 @@ function drawSteleInlaidPlaque(
 
       for (let pass = 0; pass < 2; pass += 1) {
         const off = pass === 0 ? lip : 0;
-        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.09) : withAlpha(p.abyssBg, 0.78);
+        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.019) : withAlpha(p.abyssBg, 0.78);
         ctx.lineWidth = pass === 0 ? insLightLW : insDarkLW;
         ctx.beginPath();
         ctx.moveTo(lintelX0 + off, lintelY + off);
@@ -2162,7 +2162,7 @@ function drawSteleInlaidPlaque(
 
   // Raised top-left limestone bevel strictly inside the main cleaved slab (size >= 16).
   if (size >= 16) {
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.16);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.045);
     ctx.lineWidth = bevelLW;
     ctx.beginPath();
     ctx.moveTo(tabX + bev, tabY + tabH - bev);
@@ -2186,7 +2186,7 @@ function drawSteleInlaidPlaque(
 
     for (let pass = 0; pass < 2; pass += 1) {
       const off = pass === 0 ? lip : 0;
-      ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.09) : withAlpha(p.abyssBg, 0.78);
+      ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.019) : withAlpha(p.abyssBg, 0.78);
       ctx.lineWidth = pass === 0 ? insLightLW : insDarkLW;
       ctx.beginPath();
       if (pass === 0 && size >= 16) {
@@ -2419,7 +2419,7 @@ function drawSteleCloisterFloor(
   // Crisp weathered ash-limestone bevel hairlines ONLY along the grand 2x2 tablet border stones
   // (replaces 6 noisy per-tile brick boxes with clean architectural sanctuary framing).
   const bevelInset = Math.min(mortarW * 0.85, size * 0.14);
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.05);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.006);
   ctx.lineWidth = Math.max(0.85, 1.08 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
@@ -2437,7 +2437,7 @@ function drawSteleCloisterFloor(
   if (size >= 8) {
     const seamLipOffset = Math.max(0.8, 0.95 * scale);
     if (qy === 0 || qx === 0) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.03);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.007);
       ctx.lineWidth = Math.max(0.75, 0.9 * scale);
       ctx.beginPath();
       if (qy === 0) {
@@ -2451,7 +2451,7 @@ function drawSteleCloisterFloor(
       ctx.stroke();
     }
 
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.02);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.006);
     ctx.lineWidth = Math.max(0.75, 0.9 * scale);
     ctx.beginPath();
     if (qy === 0) {
@@ -2516,7 +2516,7 @@ function drawSteleCloisterFloor(
     const lipOff = 0.75 * scale;
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.05);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.008);
     ctx.lineWidth = Math.max(0.8, 0.95 * scale);
     traceStelePedestalCornerGrooves(ctx, x, y, size, cornerPad, cornerArm, cornerStep, parity, lipOff, lipOff);
 
@@ -2562,7 +2562,7 @@ function drawSteleCloisterFloor(
       const bezelLipOff = Math.min(size * 0.016, (by1 - by0) * 0.25);
       ctx.lineCap = 'butt';
       ctx.lineJoin = 'miter';
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.1);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.01);
       ctx.lineWidth = Math.max(0.7, 0.85 * scale);
       ctx.beginPath();
       ctx.moveTo(bx0 + bezelLipOff, by1 + bezelLipOff);
@@ -2633,7 +2633,7 @@ function drawSteleCloisterFloor(
       const firstTickX = wideLeft + stepX;
       const lastTickX = wideLeft + stepX * tickCount;
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.05);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.008);
       ctx.lineWidth = Math.max(0.9, 1.15 * scale);
       ctx.beginPath();
       ctx.moveTo(firstTickX - stepX * 0.22 + 0.85 * scale, tickTop + 0.85 * scale);
@@ -2677,7 +2677,7 @@ function drawSteleCloisterFloor(
     ctx.lineJoin = 'miter';
 
     if (size >= 8) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.03);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.006);
       ctx.lineWidth = Math.max(0.75, 0.9 * scale);
       ctx.beginPath();
       ctx.moveTo(startX + 0.8 * scale, startY + 0.8 * scale);
@@ -4444,7 +4444,7 @@ function drawAqueductCurbWeepSlot(
     ctx.fillRect(x + notchCross, y + notchStart, weepD, weepW);
   }
 
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.05);
   ctx.lineWidth = Math.max(0.6, 0.75 * scale);
   ctx.beginPath();
   if (horiz) {
@@ -4621,7 +4621,7 @@ function drawAqueductCorridor(
     const curbLineW = Math.max(0.8, 0.95 * scale);
     const glintLineW = Math.max(0.7, 0.85 * scale);
     const lipOff = Math.min(Math.max(0.8, 0.9 * scale), Math.max(0, size * 0.06 - curbLineW * 0.5));
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.07);
     ctx.lineWidth = curbLineW;
     ctx.beginPath();
     if (horiz) {
@@ -4638,7 +4638,7 @@ function drawAqueductCorridor(
     ctx.stroke();
 
     const glintOff = Math.min(lipOff * 1.4, Math.max(0, size * 0.06 - glintLineW * 0.5));
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.07);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.02);
     ctx.lineWidth = glintLineW;
     ctx.beginPath();
     if (horiz) {
@@ -4741,7 +4741,7 @@ function drawAqueductCorridor(
       ctx.stroke();
 
       // Damp upstream stone bevel catchlight on each weir-baffle lip.
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.26);
       ctx.lineWidth = Math.max(0.7, 0.85 * scale);
       ctx.beginPath();
       if (horiz) {
@@ -4992,9 +4992,9 @@ function drawAqueductCorridor(
     const midShiftAxis = seepTrailDir * size * 0.032;
     const midShiftCross = seepSide === 0 ? -size * 0.012 : size * 0.012;
 
-    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.04);
     fillLocalEllipse(ctx, sx, sy, horiz ? majorR : minorR, horiz ? minorR : majorR);
-    ctx.fillStyle = withAlpha(p.accentMid, 0.08);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.02);
     fillLocalEllipse(
       ctx,
       horiz ? sx + midShiftAxis : sx + midShiftCross,
@@ -5002,7 +5002,7 @@ function drawAqueductCorridor(
       horiz ? midMajorR : midMinorR,
       horiz ? midMinorR : midMajorR,
     );
-    ctx.fillStyle = withAlpha(p.accentBright, 0.05);
+    ctx.fillStyle = withAlpha(p.accentBright, 0.01);
     fillLocalEllipse(
       ctx,
       horiz ? sx + scale * 0.75 : sx,
@@ -5047,7 +5047,7 @@ function drawAqueductCorridor(
       const lipStartCross = clampCoord(startCross + lipOff, stripMin, stripMax);
       const lipEndCross = clampCoord(endCross + lipOff, stripMin, stripMax);
 
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.07);
       ctx.lineWidth = lipW;
       ctx.beginPath();
       if (horiz) {
@@ -5147,7 +5147,7 @@ function drawAqueductValveCatchBasin(
   ctx.lineTo(cx + rRibEnd, cy + ribOff);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
   ctx.lineWidth = ribLW;
   ctx.beginPath();
   ctx.moveTo(cx, cy - rRibEnd);
@@ -5173,7 +5173,7 @@ function drawAqueductValveCatchBasin(
   ctx.stroke();
 
   // 5. Carved wet-stone outer coping ring: lower-right damp catchlight arc + incised perimeter groove.
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.32);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.11);
   ctx.lineWidth = catchLW;
   ctx.beginPath();
   ctx.arc(cx, cy, rCatchlight, 0, Math.PI * 0.5);
@@ -5347,7 +5347,7 @@ function drawAqueductFloor(
 
     // Broad wet slate collar around a centered recessed 3-bar iron drainage basin.
     const bevelInset = mortarW * 0.9;
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.14);
     ctx.lineWidth = Math.max(0.75, 0.85 * scale);
     drawSlabBevel(ctx, x, y, size, size, bevelInset);
 
@@ -5396,7 +5396,7 @@ function drawAqueductFloor(
     }
 
     // Subtle damp stone inner lip along the lower-right rim of the recessed drainage frame.
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.34);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.17);
     ctx.lineWidth = Math.max(0.8, 0.95 * scale);
     ctx.beginPath();
     ctx.moveTo(fx + scale, fy + fh + scale * 0.5);
@@ -5483,9 +5483,9 @@ function drawAqueductFloor(
     const seepOnTop = nextTileRng() < 0.5;
     const sx = fx + fw * (0.2 + nextTileRng() * 0.6);
     const sy = seepOnTop ? fy : fy + fh;
-    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.04);
     fillLocalEllipse(ctx, sx, sy, Math.max(1.4, size * 0.068), Math.max(0.8, size * 0.026));
-    ctx.fillStyle = withAlpha(p.accentBright, 0.05);
+    ctx.fillStyle = withAlpha(p.accentBright, 0.01);
     fillLocalEllipse(ctx, sx + scale * 0.8, sy, Math.max(0.85, size * 0.03), Math.max(0.55, size * 0.015));
     return;
   }
@@ -5516,7 +5516,7 @@ function drawAqueductFloor(
     }
     drawAqueductRoomBayBase(ctx, p, x, y, size, qx, qy, blockBias);
     const bevelInset = mortarW * 0.9;
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.14);
     ctx.lineWidth = Math.max(0.75, 0.85 * scale);
     drawSlabBevel(ctx, x, y, size, splitY - y, bevelInset);
     drawSlabBevel(ctx, x, splitY, size, y + size - splitY, bevelInset);
@@ -5539,7 +5539,7 @@ function drawAqueductFloor(
     }
     drawAqueductRoomBayBase(ctx, p, x, y, size, qx, qy, blockBias);
     const bevelInset = mortarW * 0.9;
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.14);
     ctx.lineWidth = Math.max(0.75, 0.85 * scale);
     drawSlabBevel(ctx, x, y, splitX - x, size, bevelInset);
     drawSlabBevel(ctx, splitX, y, x + size - splitX, size, bevelInset);
@@ -5558,7 +5558,7 @@ function drawAqueductFloor(
 
   // Subtle top-left diagonal wet slate sheen glint (~45%).
   if (nextTileRng() < 0.45) {
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.14);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.06);
     ctx.lineWidth = Math.max(0.7, 0.8 * scale);
     ctx.beginPath();
     ctx.moveTo(x + size * 0.12, y + size * 0.24);
@@ -5575,9 +5575,9 @@ function drawAqueductFloor(
     const minorR = Math.max(0.75, size * 0.022);
     const hiMajorR = Math.max(0.75, size * 0.022);
     const hiMinorR = Math.max(0.55, size * 0.014);
-    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.04);
     fillLocalEllipse(ctx, mx, my, horizontalSplit ? majorR : minorR, horizontalSplit ? minorR : majorR);
-    ctx.fillStyle = withAlpha(p.accentMid, 0.08);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.03);
     fillLocalEllipse(
       ctx,
       horizontalSplit ? mx + scale * 0.7 : mx,
@@ -5608,9 +5608,9 @@ function resolveBellRingStrokeStyle(
     let t2 = Math.imul(s ^ (s >>> 15), 1 | s);
     t2 = (t2 + Math.imul(t2 ^ (t2 >>> 7), 61 | t2)) ^ t2;
     const colorRoll = ((t2 ^ (t2 >>> 14)) >>> 0) / 4294967296;
-    return withAlpha(colorRoll < 0.65 ? palette.accentBright : PALETTE.clanEmber, 0.06);
+    return withAlpha(colorRoll < 0.65 ? palette.accentBright : PALETTE.clanEmber, 0.03);
   }
-  return withAlpha(palette.wallTrimSubtle, 0.22);
+  return withAlpha(palette.wallTrimSubtle, 0.13);
 }
 
 function traceCourtyardOctagon(
@@ -7023,7 +7023,7 @@ function drawCourtyardFloor(
   if (size >= 8) {
     const bIn = Math.min(mortarW * 0.9, size * 0.12);
     const bCh = ch + bIn * 0.4;
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.54);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.015);
     ctx.lineWidth = Math.max(0.8, 0.95 * scale);
     ctx.beginPath();
     ctx.moveTo(x + bIn, y + size - bCh);
@@ -7033,7 +7033,7 @@ function drawCourtyardFloor(
     ctx.lineTo(x + size - bIn, y + bCh);
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.34);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.008);
     ctx.lineWidth = Math.max(0.75, 0.9 * scale);
     ctx.beginPath();
     ctx.moveTo(x + bIn, y + bCh);
@@ -7510,7 +7510,7 @@ function drawBellGalleryCorridor(
       const lipStartCross = clampCoord(startCross + lipOffAxis, stripMin, stripMax);
       const lipStepCross = clampCoord(stepCross + lipOffAxis, stripMin, stripMax);
 
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.04);
       ctx.lineWidth = lipW;
       ctx.beginPath();
       if (horiz) {
@@ -7605,14 +7605,14 @@ function drawBellGalleryCorridor(
     const maxAxisHi = patinaBaffle < half ? doorMaxA - hiAxisR : patinaBaffle - baffleClearHi;
     const hAxis = clampCoord(fAxisA + hiOff, minAxisHi, maxAxisHi);
     const hCross = clampCoord(fCrossA + hiOff * 0.5, hiMinCross, hiMaxCross);
-    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.12);
+    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.06);
     fillLocalEllipse(ctx, horiz ? x + hAxis : x + hCross, horiz ? y + hCross : y + hAxis, hiRx, hiRy);
   }
 
   // 4. Continuous parallel bronze-amethyst acoustic guide rails (0.16 & 0.84) + directional
   //    standing-wave bell-harmonic arcs strictly bounded within [x..x+size, y..y+size] and nave [0.18..0.82].
   if (size >= 8) {
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
     ctx.lineWidth = Math.max(0.85, 1.0 * scale);
     ctx.beginPath();
     if (horiz) {
@@ -7634,7 +7634,7 @@ function drawBellGalleryCorridor(
       const curb0 = size * 0.17;
       const curb1 = size * 0.83;
       const curbLW = size * 0.018;
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.07);
       ctx.lineWidth = curbLW;
       ctx.beginPath();
       if (horiz) {
@@ -7679,7 +7679,7 @@ function drawBellGalleryCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.07);
       ctx.lineWidth = spineLW;
       ctx.beginPath();
       if (horiz) {
@@ -7695,7 +7695,7 @@ function drawBellGalleryCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.05);
       ctx.lineWidth = spineLW;
       ctx.beginPath();
       if (horiz) {
@@ -7754,7 +7754,7 @@ function drawBellGalleryCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.accentMid, 0.3);
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.18);
       ctx.lineWidth = ribCrestLW;
       ctx.beginPath();
       if (horiz) {
@@ -7778,7 +7778,7 @@ function drawBellGalleryCorridor(
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.05);
       ctx.lineWidth = ribCrestLW;
       ctx.beginPath();
       if (horiz) {
@@ -7877,7 +7877,7 @@ function drawBellGalleryCorridor(
       ctx.lineTo(cx + collarR, cy);
       ctx.stroke();
 
-      ctx.fillStyle = withAlpha(p.accentMid, 0.3);
+      ctx.fillStyle = withAlpha(p.accentMid, 0.18);
       ctx.beginPath();
       ctx.moveTo(cx, cy - coreR);
       ctx.lineTo(cx + coreR, cy);
@@ -8050,7 +8050,7 @@ function drawBellGalleryFloor(
 
   // Monumental 2x2 bell-pavilion slab-modulated wash: alternates lifted plum-amethyst slabs
   // against deeper recessed pavilion quads (solid floorWash L = 0.01109 <= 0.015, 0 extra rgba tokens).
-  const useSolidSlabWash = blockBias === 0 ? washRoll >= 0.24 : washRoll >= 0.76;
+  const useSolidSlabWash = blockBias === 0 ? washRoll >= 0.16 : washRoll >= 0.45;
   if (useSolidSlabWash) {
     ctx.fillStyle = p.floorWash;
     ctx.fillRect(x, y, size, size);
@@ -8255,7 +8255,7 @@ function drawBellGalleryFloor(
 
     // Moonlit silver-amethyst NW chamfer bevel on 2x2 pavilion outer N/W edges (qx===0 || qy===0).
     if (qx === 0 || qy === 0) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.06);
       ctx.lineWidth = slabLW;
       ctx.beginPath();
       if (qy === 0) {
@@ -8282,7 +8282,7 @@ function drawBellGalleryFloor(
   if (size >= 16 && (tierA === 'major' || tierB === 'major')) {
     const rTick0 = size * 0.37;
     const rTick1 = size * 0.45;
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.24);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.11);
     ctx.lineWidth = Math.max(0.7, 0.8 * scale);
     ctx.beginPath();
     if (tierA === 'major') {
@@ -8333,7 +8333,7 @@ function drawBellGalleryFloor(
     ctx.stroke();
 
     // Crisp silver-amethyst tuning-node corner clasps + 45-degree major medallion keystone ticks.
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.09);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.07);
     ctx.lineWidth = claspLW;
     ctx.beginPath();
     if (parity === 0) {
@@ -8500,7 +8500,7 @@ function drawBellGalleryFloor(
 
       const p0LipX = crackEdge === 3 ? p0x : p0x + lipOff;
       const p0LipY = crackEdge === 1 ? p0y : p0y + lipOff;
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.04);
       ctx.lineWidth = Math.max(0.7, 0.8 * scale);
       ctx.beginPath();
       ctx.moveTo(p0LipX, p0LipY);
@@ -8563,7 +8563,7 @@ function drawBellGalleryFloor(
     const hiOff = Math.min(Math.max(0.4, 0.65 * scale), size * 0.018);
     const hfx = clampCoord(fxA + hiOff, x + hiRx + 0.2, x + size - hiRx - 0.2);
     const hfy = clampCoord(fyA + hiOff, y + hiRy + 0.2, y + size - hiRy - 0.2);
-    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.12);
+    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.06);
     fillLocalEllipse(ctx, hfx, hfy, hiRx, hiRy);
   }
 
@@ -8612,7 +8612,7 @@ function drawBellGalleryFloor(
     ctx.stroke();
 
     // 7d. Tiny muted chime-bronze inner lozenge core (FOURTH)
-    ctx.fillStyle = withAlpha(p.accentMid, 0.3);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.18);
     ctx.beginPath();
     ctx.moveTo(cx, cy - coreR);
     ctx.lineTo(cx + coreR, cy);
@@ -9546,25 +9546,9 @@ function drawSteleCloisterWallCapPedimentRelief(
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
 
-    // 1. Recessed dark arched stele-crown pediment backing (wallShadowInk@0.42).
-    ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
-    ctx.beginPath();
-    ctx.moveTo(x0, y1);
-    ctx.lineTo(x0, plinthY);
-    ctx.lineTo(earL, plinthY);
-    ctx.lineTo(earL, springY);
-    ctx.lineTo(cx - crownR, springY);
-    traceUpperSemiArch(ctx, cx, springY, crownR);
-    ctx.lineTo(earR - chipX, springY);
-    ctx.lineTo(earR, springY + chipY);
-    ctx.lineTo(earR, plinthY);
-    ctx.lineTo(x1, plinthY);
-    ctx.lineTo(x1, y1);
-    closeSubpathOrLineTo(ctx, x0, y1);
-    ctx.fill();
-
-    // 1b. Sculpted celadon-nephrite stepped pediment slab (solid hex: 0 extra rgba tokens,
-    //     H=165.7° < 170° zero frost-aqua, clears 2F wallRimColor >= 4.85:1 Normal + Machado P/D/T).
+    // 1. Sculpted celadon-nephrite stepped pediment slab (solid hex: 0 extra rgba tokens,
+    //    H=165.7° < 170° zero frost-aqua, clears 2F wallRimColor >= 4.85:1 Normal + Machado P/D/T;
+    //    replaces redundant wallShadowInk@0.42 underfill directly with zero dead overdraw).
     ctx.fillStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.wallCeladonPlaque;
     ctx.beginPath();
     ctx.moveTo(x0, y1);
@@ -9664,9 +9648,8 @@ function drawSteleCloisterWallCapPedimentRelief(
     }
 
     // 4b. Crisp moonlit limestone stepped-cornice bevel & vaulted pediment crest highlight
-    //     (wallTrimStrong@0.68 — cool silver-sage stone highlight, >= 3.0:1 grayscale CR vs
-    //     carved shadow groove, 0 frost-aqua, Tier-1 pre-registered, strictly inset inside the
-    //     recessed pediment cavity for bold 2.5D sculptural wall readability).
+    //     (wallTrimStrong@0.40 — capped over wallCeladonPlaque so wallRimColor CR
+    //     clears >= 3.23:1 across Normal + Machado P/D/T while preserving sculptural relief).
     const moonInset = halfS + catchW * 0.53;
     const moonCrownR = crownR - moonInset - Math.max(0.14, crownR * 0.06);
     const moonShoulderY = springY + moonInset;
@@ -9684,7 +9667,7 @@ function drawSteleCloisterWallCapPedimentRelief(
     const hasMoonCheek = moonCheekBot > moonShoulderY + 0.35 && moonLeftX - catchW * 0.5 >= x0 && moonLeftX + catchW * 0.5 <= x1;
     const hasMoonPlinth = moonEarX1 > moonEarX0 + 0.35 && moonPlinthY + catchW * 0.5 <= y1;
     if (hasMoonCrown || hasMoonLeftSh || hasMoonRightSh || hasMoonCheek || hasMoonPlinth) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.68);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.4);
       ctx.lineWidth = catchW;
       ctx.beginPath();
       if (hasMoonCrown) {
