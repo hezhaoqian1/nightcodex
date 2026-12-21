@@ -498,13 +498,16 @@ function snapshotDatasetForValidation(
     }
 
     const ownKeys: string[] = [];
-    let hasCustomDisplaySym = false;
+    let hasToPrimitive = false;
+    let hasToStringTag = false;
     for (let i = 0; i < reflectedKeys.length; i += 1) {
       const k = reflectedKeys[i]!;
       if (typeof k === 'string') {
         ownKeys.push(k);
-      } else if (k === Symbol.toPrimitive || k === Symbol.toStringTag) {
-        hasCustomDisplaySym = true;
+      } else if (k === Symbol.toPrimitive) {
+        hasToPrimitive = true;
+      } else if (k === Symbol.toStringTag) {
+        hasToStringTag = true;
       }
     }
 
@@ -512,8 +515,8 @@ function snapshotDatasetForValidation(
     seen.set(obj, clone);
     assign(clone);
 
-    // [R121-4] Precompute display string ONCE at snapshot time for Symbol display traps
-    // (never copy live Symbol getters onto clone, and never invoke own toString() on live obj).
+    // [R121-4][R121-R2-1] Precompute display string ONCE at snapshot time for Symbol display keys
+    // without EVER invoking live obj.toString(), obj.valueOf(), obj[Symbol.toPrimitive](), or double-reading Symbol.toStringTag.
     const ownEnumMap = new Map<string, boolean>();
     for (let k = 0; k < ownKeys.length; k += 1) {
       const key = ownKeys[k]!;
@@ -524,8 +527,18 @@ function snapshotDatasetForValidation(
         ownEnumMap.set(key, true);
       }
     }
-    if (hasCustomDisplaySym) {
-      SNAPSHOT_PRECOMPUTED_DISPLAY.set(clone, safeDisplay(obj));
+    if (hasToStringTag) {
+      try {
+        const tag = Reflect.get(obj, Symbol.toStringTag);
+        SNAPSHOT_PRECOMPUTED_DISPLAY.set(
+          clone,
+          typeof tag === 'string' ? `[object ${tag}]` : '[object Object]',
+        );
+      } catch {
+        SNAPSHOT_PRECOMPUTED_DISPLAY.set(clone, '[Unprintable Object]');
+      }
+    } else if (hasToPrimitive) {
+      SNAPSHOT_PRECOMPUTED_DISPLAY.set(clone, '[Unprintable Object]');
     }
 
     // Collect own + inherited non-Object.prototype string keys once, preserving own enumerability

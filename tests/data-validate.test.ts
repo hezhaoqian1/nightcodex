@@ -9755,5 +9755,83 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
       expect(getElementMultiplier(hostile as unknown as (typeof ELEMENTS)[number], 'wood')).toBe(1.0);
       expect(getElementMultiplier('metal', hostile as unknown as (typeof ELEMENTS)[number])).toBe(1.0);
     }
+
+    // 7. [R121-R2-1][P2] Symbol display precompute must never invoke live obj.toString()/valueOf() or double-read throwing Symbol.toStringTag
+    {
+      // 7a. toString getter double-read / FORBIDDEN_TERM flip on object carrying Symbol.toStringTag
+      const ds1 = cloneBase();
+      let toStrReads = 0;
+      const sp1 = { ...ds1.species[0]!, [Symbol.toStringTag]: 'Tag' } as Record<PropertyKey, unknown>;
+      Object.defineProperty(sp1, 'toString', {
+        enumerable: true,
+        get() {
+          toStrReads += 1;
+          return toStrReads === 1 ? forbiddenName : () => 'ok';
+        },
+      });
+      ds1.species[0] = sp1 as unknown as CodexDataset['species'][number];
+      const res1 = validateDataset(ds1 as unknown as CodexDataset);
+      expect(toStrReads, '[R121-R2-1] toString getter must be read strictly ONCE').toBe(1);
+      expect(res1.ok).toBe(false);
+      expect(res1.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+      // 7b. valueOf getter double-read / FORBIDDEN_TERM flip on object carrying Symbol.toStringTag + toString: null
+      const ds2 = cloneBase();
+      let valOfReads = 0;
+      const sp2 = { ...ds2.species[0]!, [Symbol.toStringTag]: 'Tag', toString: null } as Record<PropertyKey, unknown>;
+      Object.defineProperty(sp2, 'valueOf', {
+        enumerable: true,
+        get() {
+          valOfReads += 1;
+          return valOfReads === 1 ? forbiddenName : () => 'ok';
+        },
+      });
+      ds2.species[0] = sp2 as unknown as CodexDataset['species'][number];
+      const res2 = validateDataset(ds2 as unknown as CodexDataset);
+      expect(valOfReads, '[R121-R2-1] valueOf getter must be read strictly ONCE').toBe(1);
+      expect(res2.ok).toBe(false);
+      expect(res2.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+      // 7c. Live toString() / [Symbol.toPrimitive]() must never be invoked with side effects on valid objects
+      const ds3 = cloneBase();
+      let mutated = false;
+      const sp3 = {
+        ...ds3.species[0]!,
+        [Symbol.toStringTag]: 'Tag',
+        toString() {
+          mutated = true;
+          return 'mutated';
+        },
+        [Symbol.toPrimitive]() {
+          mutated = true;
+          return 'mutated';
+        },
+      };
+      ds3.species[0] = sp3 as unknown as CodexDataset['species'][number];
+      const res3 = validateDataset(ds3 as unknown as CodexDataset);
+      expect(mutated, '[R121-R2-1] live toString/Symbol.toPrimitive must never execute during snapshot').toBe(false);
+      expect(res3.ok).toBe(true);
+
+      // 7d. Throwing Symbol.toStringTag getter must be read strictly ONCE (never retried inside catch)
+      const ds4 = cloneBase();
+      let throwingTagReads = 0;
+      ds4.species[0] = {
+        ...ds4.species[0]!,
+        element: {
+          get [Symbol.toStringTag]() {
+            throwingTagReads += 1;
+            if (throwingTagReads === 1) {
+              throw new Error('err1');
+            }
+            return 'SecondReadTag';
+          },
+        } as unknown as CodexDataset['species'][number]['element'],
+      };
+      const res4 = validateDataset(ds4 as unknown as CodexDataset);
+      expect(throwingTagReads, '[R121-R2-1] throwing Symbol.toStringTag getter must be read strictly ONCE').toBe(1);
+      expect(res4.ok).toBe(false);
+      expect(res4.errors.some((e) => e.message.includes('SecondReadTag'))).toBe(false);
+      expect(res4.errors.some((e) => e.message.includes('[Unprintable Object]'))).toBe(true);
+    }
   });
 });
