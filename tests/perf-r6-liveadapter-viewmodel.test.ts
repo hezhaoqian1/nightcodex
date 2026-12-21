@@ -20,6 +20,7 @@ import {
   type StarterCreatureSpec,
 } from '../src/sim/index';
 import {
+  createExploreWhisperPriorityHold,
   createLiveViewModelSource,
   evaluateRelicSynergiesReadOnly,
   getRelicSynergyTier1BonusSummary,
@@ -249,9 +250,14 @@ describe('R6-B LiveAdapter ViewModel Projection Optimization', () => {
 
     let current = exploreTrace[0]!;
     const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+    const expectedWhisperHold = createExploreWhisperPriorityHold();
 
     let prevVm = source.getSnapshot();
-    expect(prevVm).toEqual(projectRunStateToViewModel(current, { content: CONTENT_PACK }));
+    const fresh0 = projectRunStateToViewModel(current, { content: CONTENT_PACK });
+    expect(prevVm).toEqual({
+      ...fresh0,
+      latestEventLine: expectedWhisperHold.resolve(current, fresh0.latestEventLine ?? null),
+    });
 
     let sameFloorMoveSteps = 0;
     let totalCellsChecked = 0;
@@ -265,8 +271,12 @@ describe('R6-B LiveAdapter ViewModel Projection Optimization', () => {
       current = exploreTrace[i]!;
       const vm = source.getSnapshot();
       const fresh = projectRunStateToViewModel(current, { content: CONTENT_PACK });
+      const expectedLatestEventLine = expectedWhisperHold.resolve(
+        current,
+        fresh.latestEventLine ?? null,
+      );
 
-      expect(vm).toEqual(fresh);
+      expect(vm).toEqual({ ...fresh, latestEventLine: expectedLatestEventLine });
 
       if (prevState.seed === current.seed && prevState.floor === current.floor) {
         sameFloorMoveSteps += 1;

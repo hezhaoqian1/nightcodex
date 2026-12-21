@@ -465,7 +465,13 @@ describe('Track G Part 1: End-of-Turn Corrode DoT + Pending Echo Damage & Lethal
       expect(warn?.totalDamage).toBe(tc.expectedDot);
       expect(warn?.netHpDamage).toBe(tc.expectedNetHp);
       expect(warn?.lethalRisk).toBe(tc.expectedLethal);
-      expect(warn?.badgeLabel).toBe(tc.expectedLethal ? '末·致死!' : `末-${tc.expectedDot}`);
+      expect(warn?.badgeLabel).toBe(
+        tc.expectedLethal
+          ? '末·致死!'
+          : tc.expectedNetHp === 0
+            ? `末·盾抵${tc.expectedDot}`
+            : `末-${tc.expectedDot}`,
+      );
       expect(findForbiddenTerm(warn!.tooltip)).toBeNull();
       expect(findForbiddenTerm(warn!.badgeLabel)).toBeNull();
 
