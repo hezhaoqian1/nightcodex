@@ -1387,7 +1387,7 @@ export function mountChronicleModal(
     const seq = backupAsyncSeq;
     let res: unknown;
     try {
-      res = exportFn();
+      res = Reflect.apply(exportFn, callbacks, []);
     } catch {
       setBackupStatus(formatBackupExportError('invalid_meta'), 'error');
       return;
@@ -1465,12 +1465,13 @@ export function mountChronicleModal(
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
       setBackupStatus(formatBackupImportError('empty'), 'error');
-      readChronicleCb('onUiSound')?.('focus');
+      const soundFn = readChronicleCb('onUiSound');
+      if (soundFn !== undefined) Reflect.apply(soundFn, callbacks, ['focus']);
       return;
     }
     let res: unknown;
     try {
-      res = importFn(rawCode, mode);
+      res = Reflect.apply(importFn, callbacks, [rawCode, mode]);
     } catch {
       setBackupStatus(formatBackupImportError('invalid_format'), 'error');
       return;
@@ -1924,7 +1925,8 @@ export function mountChronicleModal(
         targetEl = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
-        readChronicleCb('onUiSound')?.('focus');
+        const soundFn = readChronicleCb('onUiSound');
+        if (soundFn !== undefined) Reflect.apply(soundFn, callbacks, ['focus']);
       }
       return;
     }
@@ -2167,7 +2169,8 @@ export function mountChronicleModal(
       return;
     }
     hideSilently();
-    readChronicleCb('onClose')?.();
+    const closeFn = readChronicleCb('onClose');
+    if (closeFn !== undefined) Reflect.apply(closeFn, callbacks, []);
   }
 
   function isOpen(): boolean {

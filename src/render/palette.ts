@@ -28,8 +28,10 @@ export const CLAN_LABELS: Readonly<
 });
 
 /**
- * Every foreground text/label token below is verified >= 4.5:1 (WCAG AA)
- * against bgAbyss, bgIndigo, bgPanel, and bgElevated.
+ * Foreground text/label tokens below (excluding decorative/non-text `amberMuted` `#A97434`)
+ * are verified >= 4.5:1 (WCAG AA) against bgAbyss, bgIndigo, bgPanel, and bgElevated.
+ * `amberMuted` is strictly decorative/non-text (bronze patina rings, subtle altar/floor inlays);
+ * use `amberBright` or `textPrimary` for 13-model >= 4.5:1 text on `bgElevated`.
  * Structural borderStrong is verified >= 3.0:1 against all four dark surfaces.
  */
 export const PALETTE = Object.freeze({
@@ -143,10 +145,11 @@ function formatQuantizedAlpha(q: number): string {
 
 const FALLBACK_INK_RGB: Readonly<RgbTuple> = Object.freeze({ r: 14, g: 20, b: 34 });
 const FALLBACK_INK_NUM = 0x0e1422;
+const MAX_HEX_INPUT_LEN = 64;
 const VALID_BARE_HEX6_RE = /^[0-9A-Fa-f]{6}$/;
 
 export function hexToRgb(hex: string): RgbTuple {
-  if (typeof hex !== 'string') {
+  if (typeof hex !== 'string' || hex.length === 0 || hex.length > MAX_HEX_INPUT_LEN) {
     return FALLBACK_INK_RGB;
   }
   const direct = HEX_TO_RGB_CACHE.get(hex);
@@ -336,7 +339,7 @@ function formatInkDeepWithQuantizedAlpha(q: number): string {
 }
 
 export function hexToNumber(hex: string): number {
-  if (typeof hex !== 'string') {
+  if (typeof hex !== 'string' || hex.length === 0 || hex.length > MAX_HEX_INPUT_LEN) {
     return FALLBACK_INK_NUM;
   }
   const trimmed = hex.trim();
@@ -357,7 +360,7 @@ export function withAlpha(hex: string, alpha: number): string {
       ? Math.round(Number(clamped.toFixed(3)) * ALPHA_QUANT_STEPS)
       : rounded;
 
-  if (typeof hex !== 'string') {
+  if (typeof hex !== 'string' || hex.length === 0 || hex.length > MAX_HEX_INPUT_LEN) {
     return formatInkDeepWithQuantizedAlpha(q);
   }
 

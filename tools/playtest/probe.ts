@@ -2902,6 +2902,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             drawerBodyEl && typeof drawerBodyEl.querySelectorAll === 'function'
               ? Array.from(drawerBodyEl.querySelectorAll('.nc-battle-log-item'))
               : [];
+          // [R79-2] In real src/ui/hud.ts, .nc-battle-log-group and .nc-battle-log-empty are
+          // never rendered together; query .nc-battle-log-group so a visible group holding only
+          // hidden .nc-battle-log-item children (without .nc-battle-log-empty) still triggers
+          // stale-count detection when parsedFirst > 0.
+          const bodyGroupNodes =
+            drawerBodyEl && typeof drawerBodyEl.querySelectorAll === 'function'
+              ? Array.from(drawerBodyEl.querySelectorAll('.nc-battle-log-group'))
+              : [];
           let visibleEntryCount = 0;
           for (let bi = 0; bi < bodyEntryNodes.length; bi += 1) {
             if (!isElHiddenWithin(bodyEntryNodes[bi], drawerBodyEl, bodyVisibilityHidden)) {
@@ -2960,6 +2968,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                   staleCount > 0) ||
                 (visibleEntryCount === 0 &&
                   hasFilteredEmptyPlaceholder &&
+                  Number.isFinite(parsedFirst) &&
+                  parsedFirst > 0) ||
+                (visibleEntryCount === 0 &&
+                  (bodyEntryNodes.length > 0 || bodyGroupNodes.length > 0) &&
                   Number.isFinite(parsedFirst) &&
                   parsedFirst > 0)),
           );
@@ -5003,7 +5015,8 @@ export function aggregateProbeTelemetry(
       lt.gameplayCount === 0
         ? lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0
         : lt.gameplayMaxMs < 49.95 ||
-          lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
+          lt.gameplayTotalMs <
+            lt.gameplayMaxMs + (lt.gameplayCount - 1) * 49.95 - 0.05 * lt.gameplayCount ||
           lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount
     ) {
       return false;
@@ -5018,7 +5031,11 @@ export function aggregateProbeTelemetry(
     }
     if (lt.gameplayEvents !== undefined) {
       const events = lt.gameplayEvents;
-      if (!Array.isArray(events) || events.length > lt.gameplayCount) {
+      if (
+        !Array.isArray(events) ||
+        events.length > lt.gameplayCount ||
+        (lt.gameplayCount > 0 && events.length === 0)
+      ) {
         return false;
       }
       let evSum = 0;
@@ -5060,9 +5077,13 @@ export function aggregateProbeTelemetry(
         }
       } else if (events.length > 0 && events.length < lt.gameplayCount) {
         const remainingCount = lt.gameplayCount - events.length;
+        const minRemainingSum =
+          evMax < lt.gameplayMaxMs - 0.05
+            ? lt.gameplayMaxMs + (remainingCount - 1) * 49.95
+            : remainingCount * 49.95;
         if (
           evSum + remainingCount * lt.gameplayMaxMs < lt.gameplayTotalMs - 0.05 * lt.gameplayCount ||
-          evSum + remainingCount * 49.95 > lt.gameplayTotalMs + 0.05 * lt.gameplayCount
+          evSum + minRemainingSum > lt.gameplayTotalMs + 0.05 * lt.gameplayCount
         ) {
           return false;
         }
@@ -5168,7 +5189,11 @@ export function aggregateProbeTelemetry(
     }
     if (fp.slowFramesOver50ms !== undefined) {
       const slowFrames = fp.slowFramesOver50ms;
-      if (!Array.isArray(slowFrames) || slowFrames.length > fp.over50ms) {
+      if (
+        !Array.isArray(slowFrames) ||
+        slowFrames.length > fp.over50ms ||
+        (fp.over50ms > 0 && slowFrames.length === 0)
+      ) {
         return false;
       }
       let sfMax = 0;
@@ -5196,13 +5221,35 @@ export function aggregateProbeTelemetry(
         }
         if (deltaMs > sfMax) sfMax = deltaMs;
       }
-      if (slowFrames.length === fp.over50ms && fp.over50ms > 0) {
+      if (fp.over50ms > 0 && slowFrames.length > 0) {
         if (Math.abs(sfMax - fp.maxFrameMs) > 0.05) {
           return false;
         }
       }
     }
     return true;
+  };
+  const sanitizeSegmentBattleEntries = (
+    raw: unknown,
+  ): { readonly valid: boolean; readonly entries: readonly BattleEntryMetric[] } => {
+    if (!Array.isArray(raw)) {
+      return { valid: false, entries: [] };
+    }
+    let valid = true;
+    const entries: BattleEntryMetric[] = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+        valid = false;
+        continue;
+      }
+      const item: unknown = raw[i];
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        valid = false;
+        continue;
+      }
+      entries.push(item as BattleEntryMetric);
+    }
+    return { valid, entries };
   };
   const accumulateResumeTimeoutCount = (acc: number, raw: number | undefined): number => {
     if (raw === undefined) return acc;
@@ -5220,7 +5267,10 @@ export function aggregateProbeTelemetry(
       : [];
     const hasInvalidRawGameplay = hasInvalidRawFrameDeltas(soleRawGameplay);
     const hasInvalidRawBoot = hasInvalidRawFrameDeltas(soleRawBoot);
-    const soleFpRawValid = isValidSegmentFramePacingAndRawFrames(sole.framePacing, sole.rawFrames);
+    const soleBattleEntriesCheck = sanitizeSegmentBattleEntries(sole.battleEntries);
+    const soleFpRawValid =
+      isValidSegmentFramePacingAndRawFrames(sole.framePacing, sole.rawFrames) &&
+      soleBattleEntriesCheck.valid;
     const soleHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(
       sole.framePacing,
       sole.rawFrames,
@@ -5346,7 +5396,7 @@ export function aggregateProbeTelemetry(
       warnings: sole.warnings,
       framePacing: soleFramePacing,
       longTasks: soleLongTasks,
-      battleEntries: sole.battleEntries.map((entry) => ({
+      battleEntries: soleBattleEntriesCheck.entries.map((entry) => ({
         ...entry,
         ...(entry.segmentMedianMs !== undefined
           ? {}
@@ -5486,7 +5536,11 @@ export function aggregateProbeTelemetry(
         : segHzUsable
           ? seg.framePacing.medianMs
           : Number.NaN;
-    for (const entry of seg.battleEntries) {
+    const segBattleEntriesCheck = sanitizeSegmentBattleEntries(seg.battleEntries);
+    if (!segBattleEntriesCheck.valid) {
+      anySegmentFramePacingInvalid = true;
+    }
+    for (const entry of segBattleEntriesCheck.entries) {
       battleEntries.push({
         ...entry,
         segmentBattleIndex: entry.segmentBattleIndex ?? entry.battleIndex,

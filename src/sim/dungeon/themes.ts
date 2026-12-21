@@ -269,6 +269,8 @@ const MAX_THEME_ROOM_TILE_SCANS = 2_000_000;
 const STELE_ALERT_MANHATTAN_STAMP_UNIQUE_LIMIT = 4_096;
 const MAX_PASS2_LOCAL_ALERT_BFS_CALLS = 2_048;
 const MAX_STELE_VISION_GAIN_PROBES = 256;
+const MAX_STELE_ROOM_VISION_RELOC_PROBES_TRAP = 16;
+const MAX_STELE_ROOM_VISION_RELOC_PROBES_UPGRADE = 8;
 const STELE_VISION_PROBE_RADIUS = 8;
 const STELE_VISION_PROBE_SIDE = STELE_VISION_PROBE_RADIUS * 2 + 1;
 const STELE_VISION_PROBE_CELLS =
@@ -8389,6 +8391,7 @@ interface SteleBrazierRoomCandidate {
   readonly tileTier: number;
   readonly spawnDist: number;
   readonly alertableCount: number;
+  readonly visionTier: number;
   readonly isSpecialRoom: boolean;
   readonly geoHash: number;
 }
@@ -8407,6 +8410,9 @@ interface SteleBrazierSubsetScore {
   readonly ambushCount: number;
   readonly meetsTripleSep: number;
   readonly freebieCount: number;
+  readonly zeroWalkVisionCount: number;
+  readonly lowVisionCount: number;
+  readonly visionTierSum: number;
   readonly specialRoomCount: number;
   readonly minSpread: number;
   readonly minPairDist: number;
@@ -8517,6 +8523,9 @@ function scoreSteleBrazierSubset(
   let doorwayCount = 0;
   let ambushCount = 0;
   let freebieCount = 0;
+  let zeroWalkVisionCount = 0;
+  let lowVisionCount = 0;
+  let visionTierSum = 0;
   let specialRoomCount = 0;
   let minSpawnDist = Number.MAX_SAFE_INTEGER;
   let sumSpawnDist = 0;
@@ -8536,6 +8545,13 @@ function scoreSteleBrazierSubset(
     if (item.alertableCount === 0) {
       freebieCount += 1;
     }
+    if (item.visionTier < 2) {
+      zeroWalkVisionCount += 1;
+    }
+    if (item.visionTier < 3) {
+      lowVisionCount += 1;
+    }
+    visionTierSum += item.visionTier;
     if (item.isSpecialRoom) {
       specialRoomCount += 1;
     }
@@ -8582,6 +8598,9 @@ function scoreSteleBrazierSubset(
     ambushCount,
     meetsTripleSep,
     freebieCount,
+    zeroWalkVisionCount,
+    lowVisionCount,
+    visionTierSum,
     specialRoomCount,
     minSpread,
     minPairDist,
@@ -8604,11 +8623,20 @@ function isBetterSteleBrazierSubset(
   if (candidate.freebieCount !== best.freebieCount) {
     return candidate.freebieCount < best.freebieCount;
   }
+  if (candidate.zeroWalkVisionCount !== best.zeroWalkVisionCount) {
+    return candidate.zeroWalkVisionCount < best.zeroWalkVisionCount;
+  }
   if (candidate.meetsTripleSep !== best.meetsTripleSep) {
     return candidate.meetsTripleSep < best.meetsTripleSep;
   }
   if (candidate.specialRoomCount !== best.specialRoomCount) {
     return candidate.specialRoomCount < best.specialRoomCount;
+  }
+  if (candidate.lowVisionCount !== best.lowVisionCount) {
+    return candidate.lowVisionCount < best.lowVisionCount;
+  }
+  if (candidate.visionTierSum !== best.visionTierSum) {
+    return candidate.visionTierSum > best.visionTierSum;
   }
   if (candidate.minSpread !== best.minSpread) {
     return candidate.minSpread > best.minSpread;
@@ -8632,7 +8660,8 @@ function hasPreventableSteleBrazierFlaw(
   return (
     score.doorwayCount > 0 ||
     score.ambushCount > 0 ||
-    (hasAlertableEncounters && score.freebieCount > 0)
+    (hasAlertableEncounters && score.freebieCount > 0) ||
+    score.zeroWalkVisionCount > 0
   );
 }
 
@@ -8653,7 +8682,15 @@ function reducesPreventableSteleBrazierFlaw(
   if (smaller.ambushCount < larger.ambushCount) {
     return true;
   }
-  return hasAlertableEncounters && smaller.freebieCount < larger.freebieCount;
+  if (hasAlertableEncounters) {
+    if (smaller.freebieCount > larger.freebieCount) {
+      return false;
+    }
+    if (smaller.freebieCount < larger.freebieCount) {
+      return true;
+    }
+  }
+  return smaller.zeroWalkVisionCount < larger.zeroWalkVisionCount;
 }
 
 function selectBestSteleBrazierSubset(
@@ -9475,14 +9512,20 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
 
   // Single bounded 17x17 local shadowcast (r=8) over ALREADY-snapshotted `grid.tiles`
   // (0 extra reads of `floor.tiles`). Because symmetric shadowcast visibility at r=5,6,7
-  // is an exact Euclidean-radius subset of r=8, one probe computes all three rings:
-  // - tier 3: reveals >= 1 non-secret tile in (5,6], (6,7], AND (7,8] (base 2F + +1 relic + sight_pact)
-  // - tier 2: reveals >= 1 non-secret tile in (5,6] AND either (6,7] or (7,8]
-  // - tier 1: reveals >= 1 non-secret tile in (5,6] (base 2F only)
-  // - tier 0: pure trap (+0 extra tiles at base 2F visionRadius=5)
+  // is an exact Euclidean-radius subset of r=8, one probe computes all three rings on
+  // genuine walkable non-secret tiles (wall-only reveals are downgraded strictly below
+  // any walkable reveal so sealed perimeter walls never mask a 0-walkable pure trap):
+  // - tier 4: reveals >= 1 walkable non-secret tile in (5,6], (6,7], AND (7,8] (preferred during Pass 3)
+  // - tier 3: reveals >= 1 walkable non-secret tile in (5,6] AND (6,7], plus >= 1 non-secret tile
+  //           (walkable or wall) in (7,8] (satisfies base 2F, +1 relic, and sight_pact > 0; stops Pass 3
+  //           on initial center tiles and scores equally as full visionTier=3 in subset selection)
+  // - tier 2: reveals >= 1 walkable non-secret tile in (5,6] (also neutral sentinel on probe cap)
+  // - tier 1: 0 walkable tiles in (5,6], but >= 1 walkable tile in (6,7] or (7,8],
+  //           or >= 1 non-secret wall tile in (5,6] (fallback above total-blind tier 0)
+  // - tier 0: pure trap (+0 extra tiles at base 2F visionRadius=5 and 0 walkable in r=5..8)
   const probeSteleVisionGainTier = (ox: number, oy: number): number => {
     if (visionGainProbes >= MAX_STELE_VISION_GAIN_PROBES) {
-      return 3;
+      return 2;
     }
     visionGainProbes += 1;
     if (visionProbeSubTiles === null) {
@@ -9515,9 +9558,11 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       STELE_VISION_PROBE_RADIUS,
     );
     const secretMask = getUnrevealedSecretMask();
-    let hasGain56 = false;
-    let hasGain67 = false;
-    let hasGain78 = false;
+    let hasWalk56 = false;
+    let hasWalk67 = false;
+    let hasWalk78 = false;
+    let hasAny78 = false;
+    let hasWall56 = false;
     for (let ly = 0; ly < STELE_VISION_PROBE_SIDE; ly++) {
       const gy = baseY + ly;
       if (gy < 0 || gy >= height) {
@@ -9528,7 +9573,8 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       const litRow = ly * STELE_VISION_PROBE_SIDE;
       const gRow = gy * width;
       for (let lx = 0; lx < STELE_VISION_PROBE_SIDE; lx++) {
-        if (lit[litRow + lx] !== true) {
+        const localIdx = litRow + lx;
+        if (lit[localIdx] !== true) {
           continue;
         }
         const gx = baseX + lx;
@@ -9543,26 +9589,42 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
         if (secretMask !== null && secretMask[gRow + gx] === 1) {
           continue;
         }
+        const isWalkable = subTiles[localIdx] !== 'wall';
         if (dSq <= 36) {
-          hasGain56 = true;
-          if (hasGain67 && hasGain78) {
-            return 3;
+          if (isWalkable) {
+            hasWalk56 = true;
+            if (hasWalk67 && hasWalk78) {
+              return 4;
+            }
+          } else {
+            hasWall56 = true;
           }
         } else if (dSq <= 49) {
-          hasGain67 = true;
-          if (hasGain56 && hasGain78) {
-            return 3;
+          if (isWalkable) {
+            hasWalk67 = true;
+            if (hasWalk56 && hasWalk78) {
+              return 4;
+            }
           }
         } else if (dSq <= 64) {
-          hasGain78 = true;
-          if (hasGain56 && hasGain67) {
-            return 3;
+          hasAny78 = true;
+          if (isWalkable) {
+            hasWalk78 = true;
+            if (hasWalk56 && hasWalk67) {
+              return 4;
+            }
           }
         }
       }
     }
-    if (hasGain56) {
-      return hasGain67 || hasGain78 ? 2 : 1;
+    if (hasWalk56) {
+      if (hasWalk67 && hasAny78) {
+        return 3;
+      }
+      return 2;
+    }
+    if (hasWalk67 || hasWalk78 || hasWall56) {
+      return 1;
     }
     return 0;
   };
@@ -9594,6 +9656,21 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     }
   }
   const seenRoomIds = new Set<number>();
+  let remainingEligibleRooms = 0;
+  for (const room of sortedRooms) {
+    if (
+      (room.kind === 'normal' ||
+        room.kind === 'shrine' ||
+        room.kind === 'vault' ||
+        room.kind === 'altar' ||
+        room.kind === 'elite') &&
+      Number.isInteger(room.id) &&
+      !duplicateRoomIds.has(room.id) &&
+      isValidInBoundsRoom(room, width, height)
+    ) {
+      remainingEligibleRooms += 1;
+    }
+  }
   let usedTileMask: Uint8Array | null = null;
 
   for (const room of sortedRooms) {
@@ -9609,6 +9686,9 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       !isValidInBoundsRoom(room, width, height)
     ) {
       continue;
+    }
+    if (remainingEligibleRooms > 0) {
+      remainingEligibleRooms -= 1;
     }
 
     const roomArea = room.width * room.height;
@@ -9909,134 +9989,155 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       }
     }
 
-    // Pass 3 ([WORLD-AUD-61.3]): avoid pure-trap placements where igniting reveals
-    // +0 extra tiles at base 2F (r=5->6), +1 vision relic (r=6->7), or sight_pact (r=7->8).
-    // Only runs lazily on the rare rooms where the chosen safe tile lacks full vision gain,
-    // strictly preserving tier <= 1, alertableCount > 0 (when already risked), and O(1) bounds;
-    // retains the existing candidate if a tiny synthetic room has no better tile.
-    if (bestTier <= 1 && visionGainProbes < MAX_STELE_VISION_GAIN_PROBES) {
-      const curVisionTier = probeSteleVisionGainTier(pos.x, pos.y);
-      if (curVisionTier < 3 && visionGainProbes < MAX_STELE_VISION_GAIN_PROBES) {
-        const requireAlertable = alertableCount > 0;
-        const vMinY = Math.max(minY, bestTileY - STELE_VISION_FALLBACK_WINDOW);
-        const vMaxY = Math.min(maxY, bestTileY + STELE_VISION_FALLBACK_WINDOW);
-        const vMinX = Math.max(minX, bestTileX - STELE_VISION_FALLBACK_WINDOW);
-        const vMaxX = Math.min(maxX, bestTileX + STELE_VISION_FALLBACK_WINDOW);
-        const visionCandidates: SteleBrazierTileCandidate[] = [];
-        for (let y = vMinY; y <= vMaxY; y++) {
-          const rowOffset = y * width;
-          const isInteriorY = y > minY && y < maxY;
-          const dyTarget = Math.abs(y - targetY);
-          for (let x = vMinX; x <= vMaxX; x++) {
-            const idx = rowOffset + x;
-            if (
-              idx === bestTileIdx ||
-              tiles[idx] !== 'floor' ||
-              occupiedMask[idx] === 1 ||
-              (usedTileMask !== null && usedTileMask[idx] === 1) ||
-              (playerDist[idx] ?? -1) < 0 ||
-              (encounterAdjMask !== null && encounterAdjMask[idx] === 1)
-            ) {
-              continue;
-            }
-            if (
-              requireAlertable &&
-              (alertableManhattanMask === null ||
-                reachableWithinAlertWalkMask === null ||
-                alertableManhattanMask[idx] !== 1 ||
-                reachableWithinAlertWalkMask[idx] === 0)
-            ) {
-              continue;
-            }
-            const isInterior = isInteriorY && x > minX && x < maxX;
-            const isDoorway =
-              isInterior && !hasAnyCorridorTile && secretEntryMask === null
-                ? false
-                : isRoomDoorwayOrSecretEntryTile(
-                    grid,
-                    minX,
-                    maxX,
-                    minY,
-                    maxY,
-                    x,
-                    y,
-                    secretEntryMask,
-                  );
-            if (isDoorway) {
-              continue;
-            }
-            const tier = isInterior ? 0 : 1;
-            const centerDist = Math.abs(x - targetX) + dyTarget;
-            const tileHash = mixSteleHash(
-              floorGeoHash ^
-                Math.imul(x + 1, 73856093) ^
-                Math.imul(y + 1, 19349663),
-            );
-            visionCandidates.push({
-              idx,
-              x,
-              y,
-              tier,
-              centerDist,
-              tileHash,
-            });
+    // Pass 3 ([WORLD-AUD-61.3] / [R64-64.1]): avoid pure-trap placements where igniting
+    // reveals +0 walkable non-secret tiles at base 2F (r=5->6) or +1 vision relic (r=6->7).
+    // Reserves 1 initial center probe per remaining eligible room and bounds per-room Pass-3
+    // relocation probes so earlier baffled rooms can never starve later rooms or award fake
+    // elevated visionTier on budget exhaustion. Doorway/ambush fallback tiles (bestTier >= 2)
+    // are already penalized above visionTier in subset scoring and skip probing.
+    let roomVisionTier =
+      bestTier <= 1 && visionGainProbes < MAX_STELE_VISION_GAIN_PROBES
+        ? probeSteleVisionGainTier(pos.x, pos.y)
+        : 2;
+    const relocGlobalLimit = Math.max(
+      0,
+      MAX_STELE_VISION_GAIN_PROBES - remainingEligibleRooms,
+    );
+    if (
+      bestTier <= 1 &&
+      roomVisionTier < 3 &&
+      visionGainProbes < relocGlobalLimit
+    ) {
+      const requireAlertable = alertableCount > 0;
+      const vMinY = Math.max(minY, bestTileY - STELE_VISION_FALLBACK_WINDOW);
+      const vMaxY = Math.min(maxY, bestTileY + STELE_VISION_FALLBACK_WINDOW);
+      const vMinX = Math.max(minX, bestTileX - STELE_VISION_FALLBACK_WINDOW);
+      const vMaxX = Math.min(maxX, bestTileX + STELE_VISION_FALLBACK_WINDOW);
+      const visionCandidates: SteleBrazierTileCandidate[] = [];
+      for (let y = vMinY; y <= vMaxY; y++) {
+        const rowOffset = y * width;
+        const isInteriorY = y > minY && y < maxY;
+        const dyTarget = Math.abs(y - targetY);
+        for (let x = vMinX; x <= vMaxX; x++) {
+          const idx = rowOffset + x;
+          if (
+            idx === bestTileIdx ||
+            tiles[idx] !== 'floor' ||
+            occupiedMask[idx] === 1 ||
+            (usedTileMask !== null && usedTileMask[idx] === 1) ||
+            (playerDist[idx] ?? -1) < 0 ||
+            (encounterAdjMask !== null && encounterAdjMask[idx] === 1)
+          ) {
+            continue;
           }
-        }
-        if (visionCandidates.length > 0) {
-          visionCandidates.sort(
-            (a, b) =>
-              a.tier - b.tier ||
-              a.centerDist - b.centerDist ||
-              (a.tileHash < b.tileHash ? -1 : a.tileHash > b.tileHash ? 1 : 0) ||
-              a.y - b.y ||
-              a.x - b.x,
+          if (
+            requireAlertable &&
+            (alertableManhattanMask === null ||
+              reachableWithinAlertWalkMask === null ||
+              alertableManhattanMask[idx] !== 1 ||
+              reachableWithinAlertWalkMask[idx] === 0)
+          ) {
+            continue;
+          }
+          const isInterior = isInteriorY && x > minX && x < maxX;
+          const isDoorway =
+            isInterior && !hasAnyCorridorTile && secretEntryMask === null
+              ? false
+              : isRoomDoorwayOrSecretEntryTile(
+                  grid,
+                  minX,
+                  maxX,
+                  minY,
+                  maxY,
+                  x,
+                  y,
+                  secretEntryMask,
+                );
+          if (isDoorway) {
+            continue;
+          }
+          const tier = isInterior ? 0 : 1;
+          const centerDist = Math.abs(x - targetX) + dyTarget;
+          const tileHash = mixSteleHash(
+            floorGeoHash ^
+              Math.imul(x + 1, 73856093) ^
+              Math.imul(y + 1, 19349663),
           );
-          let bestGainCandidate: SteleBrazierTileCandidate | null = null;
-          let bestGainAlertable = alertableCount;
-          let bestGainTier = curVisionTier;
-          for (let i = 0; i < visionCandidates.length; i++) {
-            if (visionGainProbes >= MAX_STELE_VISION_GAIN_PROBES) {
+          visionCandidates.push({
+            idx,
+            x,
+            y,
+            tier,
+            centerDist,
+            tileHash,
+          });
+        }
+      }
+      if (visionCandidates.length > 0) {
+        visionCandidates.sort(
+          (a, b) =>
+            a.tier - b.tier ||
+            a.centerDist - b.centerDist ||
+            (a.tileHash < b.tileHash ? -1 : a.tileHash > b.tileHash ? 1 : 0) ||
+            a.y - b.y ||
+            a.x - b.x,
+        );
+        let bestGainCandidate: SteleBrazierTileCandidate | null = null;
+        let bestGainAlertable = alertableCount;
+        let bestGainTier = roomVisionTier;
+        const maxRoomRelocProbes =
+          roomVisionTier < 2
+            ? MAX_STELE_ROOM_VISION_RELOC_PROBES_TRAP
+            : MAX_STELE_ROOM_VISION_RELOC_PROBES_UPGRADE;
+        let roomRelocProbes = 0;
+        for (let i = 0; i < visionCandidates.length; i++) {
+          if (
+            roomRelocProbes >= maxRoomRelocProbes ||
+            visionGainProbes >= relocGlobalLimit
+          ) {
+            break;
+          }
+          const cand = visionCandidates[i];
+          if (cand === undefined) {
+            continue;
+          }
+          let candAlertable = 0;
+          if (requireAlertable) {
+            if (localAlertBfsCalls >= MAX_PASS2_LOCAL_ALERT_BFS_CALLS) {
               break;
             }
-            const cand = visionCandidates[i];
-            if (cand === undefined) {
+            candAlertable = countAlertableEncountersAt({
+              x: cand.x + 0,
+              y: cand.y + 0,
+            });
+            if (candAlertable <= 0) {
               continue;
             }
-            let candAlertable = 0;
-            if (requireAlertable) {
-              if (localAlertBfsCalls >= MAX_PASS2_LOCAL_ALERT_BFS_CALLS) {
-                break;
-              }
-              candAlertable = countAlertableEncountersAt({
-                x: cand.x + 0,
-                y: cand.y + 0,
-              });
-              if (candAlertable <= 0) {
-                continue;
-              }
-            }
-            const candVisionTier = probeSteleVisionGainTier(cand.x, cand.y);
-            if (candVisionTier > bestGainTier) {
-              bestGainTier = candVisionTier;
-              bestGainCandidate = cand;
-              bestGainAlertable = candAlertable;
-              if (bestGainTier === 3) {
-                break;
-              }
+          }
+          roomRelocProbes += 1;
+          const candVisionTier = probeSteleVisionGainTier(cand.x, cand.y);
+          if (candVisionTier > bestGainTier) {
+            bestGainTier = candVisionTier;
+            bestGainCandidate = cand;
+            bestGainAlertable = candAlertable;
+            if (bestGainTier === 4) {
+              break;
             }
           }
-          if (bestGainCandidate !== null) {
-            bestTileIdx = bestGainCandidate.idx;
-            bestTileX = bestGainCandidate.x;
-            bestTileY = bestGainCandidate.y;
-            bestTier = bestGainCandidate.tier;
-            bestTileHash = bestGainCandidate.tileHash;
-            pos = { x: bestGainCandidate.x + 0, y: bestGainCandidate.y + 0 };
-            alertableCount = bestGainAlertable;
-          }
+        }
+        if (bestGainCandidate !== null) {
+          bestTileIdx = bestGainCandidate.idx;
+          bestTileX = bestGainCandidate.x;
+          bestTileY = bestGainCandidate.y;
+          bestTier = bestGainCandidate.tier;
+          bestTileHash = bestGainCandidate.tileHash;
+          pos = { x: bestGainCandidate.x + 0, y: bestGainCandidate.y + 0 };
+          alertableCount = bestGainAlertable;
+          roomVisionTier = bestGainTier;
         }
       }
     }
+    const candidateVisionTier = roomVisionTier > 3 ? 3 : roomVisionTier;
 
     seenRoomIds.add(room.id);
     if (sortedRooms.length > 1) {
@@ -10059,6 +10160,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       tileTier: bestTier,
       spawnDist: manhattanPoints(pos, spawnRef),
       alertableCount,
+      visionTier: candidateVisionTier,
       isSpecialRoom,
       geoHash: bestTileHash,
     });

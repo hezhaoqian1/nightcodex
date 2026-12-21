@@ -2149,10 +2149,15 @@ export async function inspectDeepLiveBattlePopovers(
               checkpoint: 'battle-popover:.nc-target-popover:overflow',
               samples: preScrollSamples,
             });
-            if (!initState.hasOverflowClass || !initState.cueVisible || initState.hasReachedClass) {
+            if (
+              initState.scrollTop > 2 ||
+              !initState.hasOverflowClass ||
+              !initState.cueVisible ||
+              initState.hasReachedClass
+            ) {
               failed = true;
               errors.push(
-                `battle-popover:.nc-target-popover:scrolled: initial overflowing popover missing expected overflow cue state (overflow=${String(initState.hasOverflowClass)}, cueVisible=${String(initState.cueVisible)}, reached=${String(initState.hasReachedClass)})`,
+                `battle-popover:.nc-target-popover:scrolled: initial overflowing popover missing expected overflow cue state (overflow=${String(initState.hasOverflowClass)}, cueVisible=${String(initState.cueVisible)}, reached=${String(initState.hasReachedClass)}, scrollTop=${initState.scrollTop}, sh=${initState.scrollHeight}, ch=${initState.clientHeight})`,
               );
             } else {
               await page.pressKey('ArrowDown');
@@ -2650,7 +2655,11 @@ function hasInvalidSlowFrameEvents(
   if (slowFrames === undefined) {
     return false;
   }
-  if (!Array.isArray(slowFrames) || slowFrames.length > over50ms) {
+  if (
+    !Array.isArray(slowFrames) ||
+    slowFrames.length > over50ms ||
+    (over50ms > 0 && slowFrames.length === 0)
+  ) {
     return true;
   }
   let sfMax = 0;
@@ -2678,7 +2687,7 @@ function hasInvalidSlowFrameEvents(
     }
     if (deltaMs > sfMax) sfMax = deltaMs;
   }
-  if (slowFrames.length === over50ms && over50ms > 0) {
+  if (over50ms > 0 && slowFrames.length > 0) {
     if (Math.abs(sfMax - maxFrameMs) > 0.05) {
       return true;
     }
@@ -2695,7 +2704,11 @@ function hasInvalidGameplayLongTaskEvents(
   if (gameplayEvents === undefined) {
     return false;
   }
-  if (!Array.isArray(gameplayEvents) || gameplayEvents.length > gameplayCount) {
+  if (
+    !Array.isArray(gameplayEvents) ||
+    gameplayEvents.length > gameplayCount ||
+    (gameplayCount > 0 && gameplayEvents.length === 0)
+  ) {
     return true;
   }
   let evSum = 0;
@@ -2737,9 +2750,13 @@ function hasInvalidGameplayLongTaskEvents(
     }
   } else if (gameplayEvents.length > 0 && gameplayEvents.length < gameplayCount) {
     const remainingCount = gameplayCount - gameplayEvents.length;
+    const minRemainingSum =
+      evMax < gameplayMaxMs - 0.05
+        ? gameplayMaxMs + (remainingCount - 1) * 49.95
+        : remainingCount * 49.95;
     if (
       evSum + remainingCount * gameplayMaxMs < gameplayTotalMs - 0.05 * gameplayCount ||
-      evSum + remainingCount * 49.95 > gameplayTotalMs + 0.05 * gameplayCount
+      evSum + minRemainingSum > gameplayTotalMs + 0.05 * gameplayCount
     ) {
       return true;
     }
@@ -2792,7 +2809,8 @@ export function validateRunPerfBudget(
     (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0)) ||
     (lt.gameplayCount > 0 &&
       (lt.gameplayMaxMs < 49.95 ||
-        lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
+        lt.gameplayTotalMs <
+          lt.gameplayMaxMs + (lt.gameplayCount - 1) * 49.95 - 0.05 * lt.gameplayCount ||
         lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount)) ||
     hasInvalidGameplayLongTaskEvents(
       lt.gameplayEvents,
@@ -3101,28 +3119,40 @@ export function validateRunPerfBudget(
         isFiniteNonNeg(fp.bootMaxFrameMs) &&
         Number.isFinite(segBootMax) &&
         Math.abs(segBootMax - fp.bootMaxFrameMs) > 0.05;
+      // [R80-4] Ceiling-quantile envelope `min(pq(A), pq(B)) <= pq(A ∪ B) <= max(pq(A), pq(B))`
+      // holds exact to 0.00ms even after round2, so enforce exact ±1e-6 envelope bounds.
       const medianEnvMismatch =
-        fp.medianMs < Math.min(pre.medianMs, post.medianMs) - 0.05 ||
-        fp.medianMs > Math.max(pre.medianMs, post.medianMs) + 0.05;
+        fp.medianMs < Math.min(pre.medianMs, post.medianMs) - 1e-6 ||
+        fp.medianMs > Math.max(pre.medianMs, post.medianMs) + 1e-6;
       const p95EnvMismatch =
         isFiniteNonNeg(fp.p95Ms) &&
         isFiniteNonNeg(pre.p95Ms) &&
         isFiniteNonNeg(post.p95Ms) &&
-        (fp.p95Ms < Math.min(pre.p95Ms, post.p95Ms) - 0.05 ||
-          fp.p95Ms > Math.max(pre.p95Ms, post.p95Ms) + 0.05);
+        (fp.p95Ms < Math.min(pre.p95Ms, post.p95Ms) - 1e-6 ||
+          fp.p95Ms > Math.max(pre.p95Ms, post.p95Ms) + 1e-6);
       const p99EnvMismatch =
         isFiniteNonNeg(fp.p99Ms) &&
         isFiniteNonNeg(pre.p99Ms) &&
         isFiniteNonNeg(post.p99Ms) &&
-        (fp.p99Ms < Math.min(pre.p99Ms, post.p99Ms) - 0.05 ||
-          fp.p99Ms > Math.max(pre.p99Ms, post.p99Ms) + 0.05);
+        (fp.p99Ms < Math.min(pre.p99Ms, post.p99Ms) - 1e-6 ||
+          fp.p99Ms > Math.max(pre.p99Ms, post.p99Ms) + 1e-6);
+      // [R79-1][R80-4] Avoid false positives when genuine frames sit in `(1.5*minMedian, 1.5*maxMedian]`
+      // (even under identical 2dp rounded medians), while enforcing exact 0-FP cross-bucket bounds
+      // on `pre.droppedFramesVsMedian + post.droppedFramesVsMedian`.
+      const segDropSum = pre.droppedFramesVsMedian + post.droppedFramesVsMedian;
+      const minSegDropBound = Math.min(pre.medianMs, post.medianMs) * 1.5;
+      const maxSegDropBound = Math.max(pre.medianMs, post.medianMs) * 1.5;
       const droppedMismatch =
-        Math.abs(pre.medianMs - post.medianMs) <= 0.1 &&
-        Math.abs(fp.medianMs - pre.medianMs) <= 0.1 &&
         isNonNegInt(fp.droppedFramesVsMedian) &&
         isNonNegInt(pre.droppedFramesVsMedian) &&
         isNonNegInt(post.droppedFramesVsMedian) &&
-        pre.droppedFramesVsMedian + post.droppedFramesVsMedian !== fp.droppedFramesVsMedian;
+        (segDropSum > fp.totalFrames ||
+          (isNonNegInt(fp.over20ms) && minSegDropBound > 20.05 && segDropSum > fp.over20ms) ||
+          (isNonNegInt(fp.over33ms) && minSegDropBound > 33.35 && segDropSum > fp.over33ms) ||
+          (isNonNegInt(fp.over50ms) && minSegDropBound > 50.05 && segDropSum > fp.over50ms) ||
+          (isNonNegInt(fp.over20ms) && maxSegDropBound < 19.95 && segDropSum < fp.over20ms) ||
+          (isNonNegInt(fp.over33ms) && maxSegDropBound < 33.25 && segDropSum < fp.over33ms) ||
+          (isNonNegInt(fp.over50ms) && maxSegDropBound < 49.95 && segDropSum < fp.over50ms));
       if (
         framesMismatch ||
         maxMismatch ||
@@ -3247,17 +3277,30 @@ export function validateBattleEntries(
     }
 
     if (!Array.isArray(run.battleEntries)) {
-      errors.push(`${run.runLabel}: invalid battleEntries (expected array)`);
+      errors.push(`${prefix}: ${run.runLabel}: invalid battleEntries (expected array)`);
+      processedRuns.push({
+        ...(run.seed !== undefined ? { seed: run.seed } : {}),
+        hasExplicitSeed: run.seed !== undefined,
+        ...(run.floors !== undefined ? { floors: run.floors } : {}),
+        ...(run.rendererMode !== undefined ? { rendererMode: run.rendererMode } : {}),
+        runLabel: run.runLabel,
+        motion: run.motion,
+        rawEntryCount: 0,
+        lowHzFilteredCount: 0,
+        hzSamples: runHzSamples,
+        nonBossDurations: [],
+        bossDurations: [],
+      });
       continue;
     }
     for (let entryIdx = 0; entryIdx < run.battleEntries.length; entryIdx += 1) {
       if (!Object.prototype.hasOwnProperty.call(run.battleEntries, entryIdx)) {
-        errors.push(`${run.runLabel}: sparse battleEntries hole at index ${entryIdx}`);
+        errors.push(`${prefix}: ${run.runLabel}: sparse battleEntries hole at index ${entryIdx}`);
         continue;
       }
       const rawEntry: unknown = run.battleEntries[entryIdx];
       if (typeof rawEntry !== 'object' || rawEntry === null || Array.isArray(rawEntry)) {
-        errors.push(`${run.runLabel}: invalid battleEntries[${entryIdx}] (expected object)`);
+        errors.push(`${prefix}: ${run.runLabel}: invalid battleEntries[${entryIdx}] (expected object)`);
         continue;
       }
       const entry = rawEntry as BattleEntryMetric;
@@ -3826,6 +3869,18 @@ export function validateBattleEntries(
       }
     };
 
+    const allPresetsPresentGlobal = new Set<MotionPreset>(processedRuns.map((p) => p.motion));
+    if (processedRuns.length === 0) {
+      errors.push('motion=both: no runs provided — cannot perform cross-motion comparison');
+    } else if (!allPresetsPresentGlobal.has('normal')) {
+      errors.push(
+        `motion=both: missing baseline 'normal' motion preset (present: [${[...allPresetsPresentGlobal].join(', ')}]) — cannot perform cross-motion comparison`,
+      );
+    } else if (allPresetsPresentGlobal.size < 2) {
+      errors.push(
+        `motion=both: missing paired motion preset(s) (only [${[...allPresetsPresentGlobal].join(', ')}] present across ${processedRuns.length} run(s)) — cannot perform cross-motion comparison`,
+      );
+    }
     const distinctSeeds: number[] = [];
     const seenSeeds = new Set<number>();
     for (const proc of processedRuns) {
@@ -3969,8 +4024,9 @@ export async function configureMotionPreset(
 }
 
 /**
- * Returns true ONLY for R48 pact-setup coaching hints on `.nc-pact-hint-strip`,
- * excluding R61 (`037e2ee`) full-party `[Shift+P]` codex-only shortcut fallbacks.
+ * Returns true ONLY for R48 pact-setup coaching hints (`提契：...`) on `.nc-pact-hint-strip`,
+ * excluding R61 (`037e2ee`) full-party `[Shift+P]` fallbacks and Batch 13N (`4d564ffd`)
+ * standalone negative-net Elite Trial `契修` breakdown notes.
  */
 export function isR48PactSetupHint(
   dom: Pick<DomSnapshot, 'pactHintVisible' | 'pactHintText'>,
@@ -3982,7 +4038,7 @@ export function isR48PactSetupHint(
   if (text.length === 0) {
     return false;
   }
-  return !text.includes('满编直投') && !text.includes('[Shift+P]');
+  return text.includes('提契：') && !text.includes('满编直投') && !text.includes('[Shift+P]');
 }
 
 /**
