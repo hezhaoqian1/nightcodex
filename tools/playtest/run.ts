@@ -65,6 +65,7 @@ import {
   markGameplayReadyAndAnchor,
   readDomSnapshot,
   waitForBlitStationary,
+  type BattleEntryMetric,
   type FramePacingSummary,
   type LongTaskSummary,
   type PerfSpikeAttribution,
@@ -1091,20 +1092,86 @@ export function validateCampaignCrossMotionBattleEntries(
   if (motionOption !== 'both') {
     return [];
   }
-  const attachRenderer = (
-    run: BattleEntryValidationTarget | null,
+  const errors: string[] = [];
+  const run1Group: BattleEntryValidationTarget[] = [];
+  const run2Group: BattleEntryValidationTarget[] = [];
+  const snapshotCampaignRun = (
+    rawRun: unknown,
     envRenderer: 'hardware-gpu' | 'software-60hz' | undefined,
+    runTag: 'run1' | 'run2',
+    idx: number,
   ): BattleEntryValidationTarget | null => {
-    if (run === null) return null;
-    if (run.rendererMode !== undefined || envRenderer === undefined) return run;
-    return { ...run, rendererMode: envRenderer };
+    if (rawRun === null || rawRun === undefined) return null;
+    try {
+      if (typeof rawRun !== 'object' || Array.isArray(rawRun)) {
+        errors.push(`motion=both (${runTag}): invalid campaign[${idx}] ${runTag} (expected object)`);
+        return null;
+      }
+      const keys = Object.keys(rawRun);
+      if (keys.length > 256) {
+        errors.push(`motion=both (${runTag}): campaign[${idx}] ${runTag} key count ${keys.length} exceeds max 256`);
+        return null;
+      }
+      const r = rawRun as BattleEntryValidationTarget;
+      const rawSeed = r.seed;
+      const rawFloors = r.floors;
+      const rawShots = r.screenshotsEnabled;
+      const rawRenderer = r.rendererMode;
+      const rawRunLabel = r.runLabel;
+      const rawMotion = r.motion;
+      const rawFramePacing = r.framePacing;
+      const rawBattleEntries = r.battleEntries;
+      const resolvedRenderer = rawRenderer !== undefined ? rawRenderer : envRenderer;
+      return {
+        ...(rawSeed !== undefined ? { seed: rawSeed } : {}),
+        ...(rawFloors !== undefined ? { floors: rawFloors } : {}),
+        ...(rawShots !== undefined ? { screenshotsEnabled: rawShots } : {}),
+        ...(resolvedRenderer !== undefined ? { rendererMode: resolvedRenderer } : {}),
+        runLabel: rawRunLabel,
+        motion: rawMotion,
+        ...(rawFramePacing !== undefined ? { framePacing: rawFramePacing } : {}),
+        battleEntries: rawBattleEntries,
+      };
+    } catch {
+      errors.push(`motion=both (${runTag}): unreadable campaign[${idx}] ${runTag} object`);
+      return null;
+    }
   };
-  const run1Group = campaigns
-    .map((c) => attachRenderer(c.run1, c.environment?.rendererMode))
-    .filter((r): r is BattleEntryValidationTarget => r !== null);
-  const run2Group = campaigns
-    .map((c) => attachRenderer(c.run2, c.environment?.rendererMode))
-    .filter((r): r is BattleEntryValidationTarget => r !== null);
+  try {
+    if (!Array.isArray(campaigns)) {
+      return ['motion=both: invalid campaigns input (expected array)'];
+    }
+    const campLen: unknown = campaigns.length;
+    if (typeof campLen !== 'number' || !Number.isInteger(campLen) || campLen < 0) {
+      return ['motion=both: invalid campaigns length'];
+    }
+    if (campLen > 256) {
+      return [`motion=both: campaigns length ${campLen} exceeds max 256`];
+    }
+    for (let i = 0; i < campLen; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(campaigns, i)) {
+        errors.push(`motion=both: sparse campaigns hole at index ${i}`);
+        break;
+      }
+      const c: unknown = campaigns[i];
+      if (typeof c !== 'object' || c === null || Array.isArray(c)) {
+        errors.push(`motion=both: invalid campaigns[${i}] (expected object)`);
+        continue;
+      }
+      const rec = c as {
+        readonly environment?: { readonly rendererMode?: 'hardware-gpu' | 'software-60hz' };
+        readonly run1: BattleEntryValidationTarget | null;
+        readonly run2: BattleEntryValidationTarget | null;
+      };
+      const envRenderer = rec.environment?.rendererMode;
+      const r1 = snapshotCampaignRun(rec.run1, envRenderer, 'run1', i);
+      if (r1 !== null) run1Group.push(r1);
+      const r2 = snapshotCampaignRun(rec.run2, envRenderer, 'run2', i);
+      if (r2 !== null) run2Group.push(r2);
+    }
+  } catch {
+    return ['motion=both: unreadable campaigns input'];
+  }
 
   const rewriteCampaignError = (err: string, runTag: 'run1' | 'run2'): string | null => {
     const match = /^motion=both(?:\s*\(([^)]*)\))?:(.*)$/.exec(err);
@@ -1118,7 +1185,6 @@ export function validateCampaignCrossMotionBattleEntries(
       : `motion=both (${runTag}):${detail}`;
   };
 
-  const errors: string[] = [];
   if (run1Group.length === 0) {
     errors.push('motion=both (run1): no runs provided — cannot perform cross-motion comparison');
   } else {
@@ -1191,32 +1257,64 @@ export function evaluatePlaythroughOutcomeFailures(
 export function hasConstituentLowHz(
   run: Pick<PlaythroughSummary, 'framePacing' | 'reloadSegments' | 'battleEntries'>,
 ): boolean {
-  if (isLowHzFramePacing(run.framePacing)) {
-    return true;
-  }
-  if (run.reloadSegments !== undefined) {
-    if (
-      isLowHzFramePacing(run.reloadSegments.preReload) ||
-      isLowHzFramePacing(run.reloadSegments.postReload)
-    ) {
+  try {
+    if (typeof run !== 'object' || run === null || Array.isArray(run)) {
+      return false;
+    }
+    if (isLowHzFramePacing(run.framePacing)) {
       return true;
     }
-  }
-  for (const entry of run.battleEntries) {
-    const segHz = resolveEffectiveMeasuredHz({
-      medianMs: entry.segmentMedianMs,
-      effectiveHz: entry.segmentEffectiveHz,
-    });
-    const ownHz =
-      entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
-      effectiveHzFromMedianMs(entry.medianMs) > 0
-        ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz })
-        : 0;
-    if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {
-      return true;
+    const reloadSegments = run.reloadSegments;
+    if (reloadSegments !== undefined && typeof reloadSegments === 'object' && reloadSegments !== null && !Array.isArray(reloadSegments)) {
+      if (
+        isLowHzFramePacing(reloadSegments.preReload) ||
+        isLowHzFramePacing(reloadSegments.postReload)
+      ) {
+        return true;
+      }
     }
+    const battleEntries: unknown = run.battleEntries;
+    if (!Array.isArray(battleEntries)) {
+      return false;
+    }
+    const len: unknown = battleEntries.length;
+    if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > 1024) {
+      return false;
+    }
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(battleEntries, i)) {
+        break;
+      }
+      const rawEntry: unknown = battleEntries[i];
+      if (typeof rawEntry !== 'object' || rawEntry === null || Array.isArray(rawEntry)) {
+        continue;
+      }
+      const entry = rawEntry as BattleEntryMetric;
+      const segMedianMs = entry.segmentMedianMs;
+      const segEffectiveHz = entry.segmentEffectiveHz;
+      const frameCount = entry.frameCount;
+      const medianMs = entry.medianMs;
+      const effectiveHz = entry.effectiveHz;
+      const segHz = resolveEffectiveMeasuredHz({
+        medianMs: segMedianMs,
+        effectiveHz: segEffectiveHz,
+      });
+      const ownHz =
+        typeof frameCount === 'number' &&
+        Number.isInteger(frameCount) &&
+        frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
+        typeof medianMs === 'number' &&
+        effectiveHzFromMedianMs(medianMs) > 0
+          ? resolveEffectiveMeasuredHz({ medianMs, effectiveHz })
+          : 0;
+      if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 export function formatFramePacingLine(
@@ -1381,9 +1479,30 @@ export function collectCampaignHzSamples(
   }>,
 ): readonly MeasuredHzSample[] {
   const runs: HzSampleRunTarget[] = [];
-  for (const camp of campaigns) {
-    if (camp.run1 !== null) runs.push(camp.run1);
-    if (camp.run2 !== null) runs.push(camp.run2);
+  try {
+    if (!Array.isArray(campaigns)) {
+      return [];
+    }
+    const len: unknown = campaigns.length;
+    if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > 256) {
+      return [];
+    }
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(campaigns, i)) {
+        break;
+      }
+      const camp: unknown = campaigns[i];
+      if (typeof camp !== 'object' || camp === null || Array.isArray(camp)) {
+        continue;
+      }
+      const rec = camp as { readonly run1?: HzSampleRunTarget | null; readonly run2?: HzSampleRunTarget | null };
+      const r1 = rec.run1;
+      const r2 = rec.run2;
+      if (r1 !== null && r1 !== undefined) runs.push(r1);
+      if (r2 !== null && r2 !== undefined) runs.push(r2);
+    }
+  } catch {
+    return [];
   }
   return collectSuiteHzSamples(runs, []);
 }
@@ -1392,56 +1511,133 @@ export function collectSuiteHzSamples(
   runs: ReadonlyArray<HzSampleRunTarget>,
   walkBursts: ReadonlyArray<Pick<WalkBurstReport, 'seed' | 'motion' | 'framePacing'>>,
 ): readonly MeasuredHzSample[] {
+  const safeLabel = (v: unknown): string => {
+    try {
+      return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+        ? String(v)
+        : '<invalid>';
+    } catch {
+      return '<unreadable>';
+    }
+  };
   const samples: MeasuredHzSample[] = [];
-  for (const wb of walkBursts) {
-    samples.push({
-      label: `walkBurst(seed=${wb.seed},${wb.motion})`,
-      effectiveHz: resolveEffectiveMeasuredHz(wb.framePacing),
-    });
+  try {
+    if (Array.isArray(walkBursts)) {
+      const wbLen: unknown = walkBursts.length;
+      if (typeof wbLen === 'number' && Number.isInteger(wbLen) && wbLen >= 0 && wbLen <= 256) {
+        for (let i = 0; i < wbLen; i += 1) {
+          if (!Object.prototype.hasOwnProperty.call(walkBursts, i)) {
+            break;
+          }
+          const wb: unknown = walkBursts[i];
+          if (typeof wb !== 'object' || wb === null || Array.isArray(wb)) {
+            continue;
+          }
+          const rec = wb as Pick<WalkBurstReport, 'seed' | 'motion' | 'framePacing'>;
+          samples.push({
+            label: `walkBurst(seed=${safeLabel(rec.seed)},${safeLabel(rec.motion)})`,
+            effectiveHz: resolveEffectiveMeasuredHz(rec.framePacing),
+          });
+        }
+      }
+    }
+  } catch {
+    // Keep partial valid samples rather than crashing on poisoned walkBursts.
   }
-  for (const r of runs) {
-    if (r.reloadSegments !== undefined) {
-      samples.push(
-        {
-          label: `${r.runLabel}/preReload`,
-          effectiveHz: resolveEffectiveMeasuredHz(r.reloadSegments.preReload),
-        },
-        {
-          label: `${r.runLabel}/postReload`,
-          effectiveHz: resolveEffectiveMeasuredHz(r.reloadSegments.postReload),
-        },
-      );
-    } else {
-      samples.push({
-        label: r.runLabel,
-        effectiveHz: resolveEffectiveMeasuredHz(r.framePacing),
-      });
+  try {
+    if (!Array.isArray(runs)) {
+      return samples;
     }
-    for (const entry of r.battleEntries ?? []) {
-      if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
-        const ownHz =
-          effectiveHzFromMedianMs(entry.medianMs) > 0
-            ? resolveEffectiveMeasuredHz({
-                medianMs: entry.medianMs,
-                effectiveHz: entry.effectiveHz,
-              })
-            : 0;
-        samples.push({
-          label: `${r.runLabel}/battle#${entry.battleIndex}`,
-          effectiveHz: ownHz,
-        });
+    const runsLen: unknown = runs.length;
+    if (typeof runsLen !== 'number' || !Number.isInteger(runsLen) || runsLen < 0 || runsLen > 256) {
+      return samples;
+    }
+    for (let ri = 0; ri < runsLen; ri += 1) {
+      if (!Object.prototype.hasOwnProperty.call(runs, ri)) {
+        break;
       }
-      if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined) {
-        const segHz = resolveEffectiveMeasuredHz({
-          medianMs: entry.segmentMedianMs,
-          effectiveHz: entry.segmentEffectiveHz,
-        });
-        samples.push({
-          label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
-          effectiveHz: segHz,
-        });
+      const rawRun: unknown = runs[ri];
+      if (typeof rawRun !== 'object' || rawRun === null || Array.isArray(rawRun)) {
+        continue;
+      }
+      try {
+        const r = rawRun as HzSampleRunTarget;
+        const rLabel = safeLabel(r.runLabel);
+        const reloadSegments = r.reloadSegments;
+        if (
+          reloadSegments !== undefined &&
+          typeof reloadSegments === 'object' &&
+          reloadSegments !== null &&
+          !Array.isArray(reloadSegments)
+        ) {
+          samples.push(
+            {
+              label: `${rLabel}/preReload`,
+              effectiveHz: resolveEffectiveMeasuredHz(reloadSegments.preReload),
+            },
+            {
+              label: `${rLabel}/postReload`,
+              effectiveHz: resolveEffectiveMeasuredHz(reloadSegments.postReload),
+            },
+          );
+        } else {
+          samples.push({
+            label: rLabel,
+            effectiveHz: resolveEffectiveMeasuredHz(r.framePacing),
+          });
+        }
+        const battleEntries: unknown = r.battleEntries;
+        if (Array.isArray(battleEntries)) {
+          const beLen: unknown = battleEntries.length;
+          if (typeof beLen === 'number' && Number.isInteger(beLen) && beLen >= 0 && beLen <= 1024) {
+            for (let bi = 0; bi < beLen; bi += 1) {
+              if (!Object.prototype.hasOwnProperty.call(battleEntries, bi)) {
+                break;
+              }
+              const rawEntry: unknown = battleEntries[bi];
+              if (typeof rawEntry !== 'object' || rawEntry === null || Array.isArray(rawEntry)) {
+                continue;
+              }
+              const entry = rawEntry as BattleEntryMetric;
+              const battleIndexLabel = safeLabel(entry.battleIndex);
+              const frameCount = entry.frameCount;
+              const medianMs = entry.medianMs;
+              const effectiveHz = entry.effectiveHz;
+              const segMedianMs = entry.segmentMedianMs;
+              const segEffectiveHz = entry.segmentEffectiveHz;
+              if (
+                typeof frameCount === 'number' &&
+                Number.isInteger(frameCount) &&
+                frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ
+              ) {
+                const ownHz =
+                  typeof medianMs === 'number' && effectiveHzFromMedianMs(medianMs) > 0
+                    ? resolveEffectiveMeasuredHz({ medianMs, effectiveHz })
+                    : 0;
+                samples.push({
+                  label: `${rLabel}/battle#${battleIndexLabel}`,
+                  effectiveHz: ownHz,
+                });
+              }
+              if (segMedianMs !== undefined || segEffectiveHz !== undefined) {
+                const segHz = resolveEffectiveMeasuredHz({
+                  medianMs: segMedianMs,
+                  effectiveHz: segEffectiveHz,
+                });
+                samples.push({
+                  label: `${rLabel}/battle#${battleIndexLabel}/seg`,
+                  effectiveHz: segHz,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        continue;
       }
     }
+  } catch {
+    return samples;
   }
   return samples;
 }
