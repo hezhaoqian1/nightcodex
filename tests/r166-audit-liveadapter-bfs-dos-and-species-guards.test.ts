@@ -170,6 +170,7 @@ describe('[R166-2-liveAdapter][P1] Custom ContentPack isolation from global muta
     });
 
     const mutableGlobalMap = SPECIES_BY_ID as Map<string, DataSpeciesDef>;
+    const speciesMapReadonly = Object.isFrozen(SPECIES_BY_ID);
     const origSalt = mutableGlobalMap.get('corrode_salt');
     const poisonId = 'r166_unlisted_beast';
     const poisonDataEntry: DataSpeciesDef = {
@@ -187,8 +188,16 @@ describe('[R166-2-liveAdapter][P1] Custom ContentPack isolation from global muta
     };
 
     try {
-      mutableGlobalMap.set(poisonId, poisonDataEntry);
-      mutableGlobalMap.set('corrode_salt', tamperedSaltEntry);
+      if (speciesMapReadonly) {
+        expect(() => mutableGlobalMap.set(poisonId, poisonDataEntry)).toThrow(TypeError);
+        expect(() => mutableGlobalMap.set('corrode_salt', tamperedSaltEntry)).toThrow(TypeError);
+        expect(() => Map.prototype.set.call(SPECIES_BY_ID, poisonId, poisonDataEntry)).toThrow(
+          TypeError,
+        );
+      } else {
+        mutableGlobalMap.set(poisonId, poisonDataEntry);
+        mutableGlobalMap.set('corrode_salt', tamperedSaltEntry);
+      }
 
       const unlistedFoe: CreatureInstance = {
         ...baseBattle.battle!.enemies[0]!,
@@ -322,7 +331,11 @@ describe('[R166-2-liveAdapter][P1] Custom ContentPack isolation from global muta
       });
 
       // 6. Deleting built-in from SPECIES_BY_ID still preserves frozen built-in fallback
-      mutableGlobalMap.delete('corrode_salt');
+      if (speciesMapReadonly) {
+        expect(() => mutableGlobalMap.delete('corrode_salt')).toThrow(TypeError);
+      } else {
+        mutableGlobalMap.delete('corrode_salt');
+      }
       const deletedFallbackVm = projectRunStateToViewModel(
         {
           ...baseBattle,
@@ -346,9 +359,11 @@ describe('[R166-2-liveAdapter][P1] Custom ContentPack isolation from global muta
         '#206 敌兽「盐蚀兽」蚀渊侵蚀发作（2 层）· 持续损血 5',
       );
     } finally {
-      mutableGlobalMap.delete(poisonId);
-      if (origSalt !== undefined) {
-        mutableGlobalMap.set('corrode_salt', origSalt);
+      if (!speciesMapReadonly) {
+        mutableGlobalMap.delete(poisonId);
+        if (origSalt !== undefined) {
+          mutableGlobalMap.set('corrode_salt', origSalt);
+        }
       }
     }
   });
