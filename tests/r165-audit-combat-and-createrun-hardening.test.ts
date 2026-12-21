@@ -897,8 +897,9 @@ describe('[R165-3][P1] src/sim/index.ts createRun codex & affix DoS + hostile Pr
       pactedCount: 3,
       discoveredAffixes: ['constructor'],
     };
-    // Add 42 real pacted species (50% of 84 -> +500 bp = +5% stats)
-    for (let i = 0; i < 42; i += 1) {
+    // Add 50% real pacted species (ceil(total / 2) -> >= +500 bp = +5% stats)
+    const halfSpecies = Math.ceil(CONTENT_PACK.species.length / 2);
+    for (let i = 0; i < halfSpecies; i += 1) {
       const sp = CONTENT_PACK.species[i]!;
       entries[sp.id] = {
         speciesId: sp.id,
@@ -924,7 +925,7 @@ describe('[R165-3][P1] src/sim/index.ts createRun codex & affix DoS + hostile Pr
       content: CONTENT_PACK,
       codex: {
         entries,
-        pactedSpeciesCount: 42,
+        pactedSpeciesCount: halfSpecies,
         totalSpeciesCount: CONTENT_PACK.species.length,
         globalBonusBp: 500,
       },
