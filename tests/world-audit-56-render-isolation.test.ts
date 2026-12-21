@@ -2473,12 +2473,13 @@ describe('[C208H-R1-1..3][P1] Red Team R1 regression locks (non-grid tombstones,
     ).toBe(realFloorSpy.counts.fog);
   });
 
-  it('R1-3. [C208H-R1-3] buildOverlayLastWinsVisibleCells tombstones evicted fractional keys in visibleExactMap across [vis(2.2), vis(2.4), hidden(2.1)], [vis(2.2), vis(2.4)], and [vis(2.2), vis(2.4), vis(2.2)]', () => {
+  it('R1-3. [R62.1] buildOverlayLastWinsVisibleCells keys strictly by exact packCellCoord so distinct fractional siblings survive while exact duplicates tombstone/revive last-wins', () => {
     const theme3 = FLOOR_THEMES[3];
     const flank32 = makeCell(3, 2, { walkable: true, fog: 'visible', marker: 'none' });
     const vis22 = makeCell(2.2, 2, { walkable: true, fog: 'visible', marker: 'none' });
     const vis24 = makeCell(2.4, 2, { walkable: true, fog: 'visible', marker: 'none' });
     const hidden21 = makeCell(2.1, 2, { walkable: false, fog: 'hidden', marker: 'none' });
+    const hidden22 = makeCell(2.2, 2, { walkable: false, fog: 'hidden', marker: 'none' });
     const vis22Revived = makeCell(2.2, 2, { walkable: true, fog: 'visible', marker: 'none' });
     const flank32VerdigrisOps = (ops: readonly RecordedOp[]): RecordedOp[] =>
       ops.filter(
@@ -2491,8 +2492,8 @@ describe('[C208H-R1-1..3][P1] Red Team R1 regression locks (non-grid tombstones,
           o.bounds.cy <= 3 * TILE_SIZE,
       );
 
-    // Case 1: [vis(2.2,2), vis(2.4,2), hidden(2.1,2), vis(3,2)] -> ALL co-rounded fractional coords evicted/tombstoned!
-    for (const patrolX of [2.2, 2.4, 2.1] as const) {
+    // Case 1: [vis(2.2,2), vis(2.4,2), hidden(2.1,2), vis(3,2)] -> distinct fractional siblings (2.2,2) & (2.4,2) BOTH survive hidden(2.1,2); only (2.1,2) is hidden!
+    for (const patrolX of [2.2, 2.4] as const) {
       const rec = createRecorder();
       drawSealCourtAmbientOverlay(
         rec.ctx,
@@ -2510,16 +2511,36 @@ describe('[C208H-R1-1..3][P1] Red Team R1 regression locks (non-grid tombstones,
       );
       expect(rec.getSaveDepth()).toBe(0);
       expect(
-        flank32VerdigrisOps(rec.ops),
-        `R1-3 Case 1 [vis(2.2), vis(2.4), hidden(2.1)] patrolX=${patrolX}: evicted fractional key must emit 0 flank runes`,
-      ).toHaveLength(0);
+        flank32VerdigrisOps(rec.ops).length,
+        `R1-3 Case 1 [vis(2.2), vis(2.4), hidden(2.1)] patrolX=${patrolX}: distinct fractional sibling survives`,
+      ).toBe(1);
     }
-
-    // Case 2: [vis(2.2,2), vis(2.4,2), vis(3,2)] -> (2.2,2) evicted (0 flank runes), (2.4,2) active (1 flank rune)!
-    const rec2Evicted = createRecorder();
+    const rec1Hidden21 = createRecorder();
     drawSealCourtAmbientOverlay(
-      rec2Evicted.ctx,
-      [vis22, vis24, flank32],
+      rec1Hidden21.ctx,
+      [vis22, vis24, hidden21, flank32],
+      0,
+      0,
+      TILE_SIZE,
+      theme3,
+      0.8,
+      undefined,
+      undefined,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      [{ x: 2.1, y: 2, lightRadius: 3 }],
+    );
+    expect(rec1Hidden21.getSaveDepth()).toBe(0);
+    expect(
+      flank32VerdigrisOps(rec1Hidden21.ops),
+      'R1-3 Case 1 patrolX=2.1: hidden(2.1,2) emits 0 flank runes',
+    ).toHaveLength(0);
+
+    // Case 2: exact-coord tombstone [vis(2.2,2), vis(2.4,2), hidden(2.2,2), vis(3,2)] -> (2.2,2) tombstoned (0), (2.4,2) survives (1)!
+    const rec2Tomb = createRecorder();
+    drawSealCourtAmbientOverlay(
+      rec2Tomb.ctx,
+      [vis22, vis24, hidden22, flank32],
       0,
       0,
       TILE_SIZE,
@@ -2531,16 +2552,16 @@ describe('[C208H-R1-1..3][P1] Red Team R1 regression locks (non-grid tombstones,
       VIEWPORT.height,
       [{ x: 2.2, y: 2, lightRadius: 3 }],
     );
-    expect(rec2Evicted.getSaveDepth()).toBe(0);
+    expect(rec2Tomb.getSaveDepth()).toBe(0);
     expect(
-      flank32VerdigrisOps(rec2Evicted.ops),
-      'R1-3 Case 2 [vis(2.2), vis(2.4)] patrolX=2.2: evicted (2.2,2) must emit 0 flank runes on (3,2)',
+      flank32VerdigrisOps(rec2Tomb.ops),
+      'R1-3 Case 2 [vis(2.2), vis(2.4), hidden(2.2)] patrolX=2.2: exact-coord hidden tombstones (2.2,2)',
     ).toHaveLength(0);
 
-    const rec2Winner = createRecorder();
+    const rec2Sibling = createRecorder();
     drawSealCourtAmbientOverlay(
-      rec2Winner.ctx,
-      [vis22, vis24, flank32],
+      rec2Sibling.ctx,
+      [vis22, vis24, hidden22, flank32],
       0,
       0,
       TILE_SIZE,
@@ -2552,17 +2573,17 @@ describe('[C208H-R1-1..3][P1] Red Team R1 regression locks (non-grid tombstones,
       VIEWPORT.height,
       [{ x: 2.4, y: 2, lightRadius: 3 }],
     );
-    expect(rec2Winner.getSaveDepth()).toBe(0);
+    expect(rec2Sibling.getSaveDepth()).toBe(0);
     expect(
-      flank32VerdigrisOps(rec2Winner.ops).length,
-      'R1-3 Case 2 [vis(2.2), vis(2.4)] patrolX=2.4: winning (2.4,2) still emits 1 flank rune on (3,2)',
+      flank32VerdigrisOps(rec2Sibling.ops).length,
+      'R1-3 Case 2 [vis(2.2), vis(2.4), hidden(2.2)] patrolX=2.4: distinct sibling (2.4,2) still emits 1 flank rune',
     ).toBe(1);
 
-    // Case 3: [vis(2.2,2), vis(2.4,2), vis(2.2,2), vis(3,2)] -> (2.2,2) revived (1 flank rune), (2.4,2) evicted (0 flank runes)!
-    const rec3Winner = createRecorder();
+    // Case 3: exact-coord revival [vis(2.2,2), hidden(2.2,2), vis(2.2,2), vis(3,2)] -> (2.2,2) revived (1 flank rune)!
+    const rec3Revived = createRecorder();
     drawSealCourtAmbientOverlay(
-      rec3Winner.ctx,
-      [vis22, vis24, vis22Revived, flank32],
+      rec3Revived.ctx,
+      [vis22, hidden22, vis22Revived, flank32],
       0,
       0,
       TILE_SIZE,
@@ -2574,32 +2595,11 @@ describe('[C208H-R1-1..3][P1] Red Team R1 regression locks (non-grid tombstones,
       VIEWPORT.height,
       [{ x: 2.2, y: 2, lightRadius: 3 }],
     );
-    expect(rec3Winner.getSaveDepth()).toBe(0);
+    expect(rec3Revived.getSaveDepth()).toBe(0);
     expect(
-      flank32VerdigrisOps(rec3Winner.ops).length,
-      'R1-3 Case 3 [vis(2.2), vis(2.4), vis(2.2)] patrolX=2.2: revived last-wins (2.2,2) emits 1 flank rune on (3,2)',
+      flank32VerdigrisOps(rec3Revived.ops).length,
+      'R1-3 Case 3 [vis(2.2), hidden(2.2), vis(2.2)] patrolX=2.2: revived exact-coord (2.2,2) emits 1 flank rune',
     ).toBe(1);
-
-    const rec3Evicted = createRecorder();
-    drawSealCourtAmbientOverlay(
-      rec3Evicted.ctx,
-      [vis22, vis24, vis22Revived, flank32],
-      0,
-      0,
-      TILE_SIZE,
-      theme3,
-      0.8,
-      undefined,
-      undefined,
-      VIEWPORT.width,
-      VIEWPORT.height,
-      [{ x: 2.4, y: 2, lightRadius: 3 }],
-    );
-    expect(rec3Evicted.getSaveDepth()).toBe(0);
-    expect(
-      flank32VerdigrisOps(rec3Evicted.ops),
-      'R1-3 Case 3 [vis(2.2), vis(2.4), vis(2.2)] patrolX=2.4: evicted (2.4,2) must emit 0 flank runes on (3,2)',
-    ).toHaveLength(0);
   });
 });
 

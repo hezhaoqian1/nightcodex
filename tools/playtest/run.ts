@@ -1792,19 +1792,19 @@ export function auditPlaytestDocSyntax(
     }
   }
 
-  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1][R71-1][R160-8][R73-3][R74-2][R75-2][R76-4][R164-5][R77-5]
+  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1][R71-1][R160-8][R73-3][R74-2][R75-2][R76-4][R164-5][R77-5][R78-4]
   //     Every `shots=ON` performance-reporting clause MUST carry the canonical caliber isolation tag
   //     `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its immediate clause so screenshot-enabled
   //     runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
-    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|med|median|medianMs|p50|p50Ms|p99|p99Ms|p95|p95Ms|p95FrameMs|bMax|bCold|bSteady|coldB1|preMax|postMax|openWallMs|firstRaf|firstRafMs|over(?:50|33|20)(?:ms)?|framesOver(?:50|33|20)ms|battleEntryMaxFrameMs|battleEntryColdMaxFrameMs|battleEntrySteadyMaxFrameMs|battleEntryFramesOver(?:50|33|20)ms|effectiveHz|dropped|droppedFramesVsMedian|maxExcessOverMedianMs|bootMax|bootMaxMs|bootMaxFrameMs|maxDurationMs|gameplayWall|gameplayWallDurationMs|wallDurationMs|entranceDurationMs|hudVisibleMs|longTasksCount|longTasksMaxMs|gameplayCount|gameplayMaxMs|gameplayTotalMs|layoutCheckPausedMs|screenshotPausedMs|r2PauseMs|wall|lt|LT)(?:\s{0,2}[:=]\s{0,2})\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:`\s*)?(?:ms`?\s*)?(?:(?:局内|次|个|条)\s*)?`?(?:(?:LT|LongTask)\b|慢帧|长任务)|\b\d+\s*(?:`\s*)?帧\s*(?:`\s*)?(?:>\s*(?:20|33(?:\.3)?|50)(?:ms)?|\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*ms)|\b\d+\s*(?:`\s*)?>\s*(?:20|33(?:\.3)?|50)(?:ms)?\b|>\s*(?:20|33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
+    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|med|median|medianMs|p50|p50Ms|p99|p99Ms|p95|p95Ms|p95FrameMs|bMax|bCold|bSteady|coldB1|preMax|postMax|openWallMs|firstRaf|firstRafMs|over(?:50|33|20)(?:ms)?|framesOver(?:50|33|20)ms|battleEntryMaxFrameMs|battleEntryColdMaxFrameMs|battleEntrySteadyMaxFrameMs|battleEntryFramesOver(?:50|33|20)ms|effectiveHz|dropped|droppedFramesVsMedian|maxExcessOverMedianMs|bootMax|bootMaxMs|bootMaxFrameMs|maxDurationMs|gameplayWall|gameplayWallDurationMs|wallDurationMs|entranceDurationMs|hudVisibleMs|longTasksCount|longTasksMaxMs|gameplayCount|gameplayMaxMs|gameplayTotalMs|layoutCheckPausedMs|screenshotPausedMs|r2PauseMs|wall|lt|LT)["'`]?(?:\s{0,2}(?:<=|>=|<|>|[:=])\s{0,2})["'`]?\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:`\s*)?(?:ms`?\s*)?(?:(?:局内|次|个|条)\s*)?`?(?:(?:LT|LongTask)\b|慢帧|长任务)|零\s{0,2}(?:局内\s{0,2})?`?(?:(?:LT|LongTask)\b|慢帧|长任务)|\b\d+\s*(?:`\s*)?帧\s*(?:`\s*)?(?:>\s*(?:20|33(?:\.3)?|50)(?:ms)?|\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*ms)|\b\d+\s*(?:`\s*)?>\s*(?:20|33(?:\.3)?|50)(?:ms)?\b|>\s*(?:20|33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
   const shotsTriggerRe =
-    /`?shots=ON`?|`?screenshotsEnabled=true`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|,，]+)?|`?\b[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis\b`?/g;
+    /`?shots=ON`?|`?screenshotsEnabled=true`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|,，]+)?|`?\b[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis\b`?/gi;
   const newRunCommaBoundaryRe =
     /[,，]\s*(?:`?Run\s*\d+|次轮|第\s*\d+\s*轮|复跑|另测|再跑|以及|另(?:一次|外|一轮)?|又|与|和)/i;
   const disjunctiveBetweenRe =
-    /、|——|(?<!\d)\/(?!\d)|(?<![a-zA-Z0-9])(?:以及|及|与|和|并|且|而|复跑|再跑|另测|次轮|对比|相比|另(?:一次|外|一轮)?|较|vs\.?)(?![a-zA-Z0-9])|[+→&]|(?<![a-zA-Z0-9])(?:并|且|而|复跑|再跑|另测|次轮|对比|相比)(?=[a-zA-Z0-9`])/i;
+    /、|——|(?<!\d)\/(?!\d)|(?<![a-zA-Z0-9])(?:以及|及|与|和|并|且|而|随后|接着|紧接|复跑|再跑|另测|次轮|对比|相比|另(?:一次|外|一轮)?|较|vs\.?)(?![a-zA-Z0-9])|[+→&]|(?<![a-zA-Z0-9])(?:并|且|而|随后|接着|紧接|复跑|再跑|另测|次轮|对比|相比)(?=[a-zA-Z0-9`])/i;
   const hasDisallowedCommaBetween = (
     fullClause: string,
     betweenStart: number,
@@ -1857,10 +1857,10 @@ export function auditPlaytestDocSyntax(
     return false;
   };
   const getShotsTriggerClass = (tok: string): 'shots' | 'vis_exit' | 'capture' | 'flag' | 'vis_run' => {
-    if (/^`?(?:shots=ON|screenshotsEnabled=true)`?$/.test(tok)) return 'shots';
-    if (/^VIS_(?:CAPTURE_)?EXIT=[01]$/.test(tok)) return 'vis_exit';
-    if (tok.startsWith('--screenshots')) return 'flag';
-    if (/^`?[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis`?$/.test(tok)) return 'vis_run';
+    if (/^`?(?:shots=ON|screenshotsEnabled=true)`?$/i.test(tok)) return 'shots';
+    if (/^VIS_(?:CAPTURE_)?EXIT=[01]$/i.test(tok)) return 'vis_exit';
+    if (tok.toLowerCase().startsWith('--screenshots')) return 'flag';
+    if (/^`?[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis`?$/i.test(tok)) return 'vis_run';
     return 'capture';
   };
   const docLines = docText.split(/\r?\n/);
@@ -1892,7 +1892,7 @@ export function auditPlaytestDocSyntax(
       }
       continue;
     }
-    if (/^\s*#/.test(line)) {
+    if (/^\s*#/.test(line) && !shotsPerfMetricRe.test(line)) {
       continue;
     }
     // Split prose clauses (`；`/`。`/`;`/markdown table `|`) so CLI command table cells never
@@ -1900,7 +1900,20 @@ export function auditPlaytestDocSyntax(
     const clauses = line.split(/[；。;|]/);
     for (let cIdx = 0; cIdx < clauses.length; cIdx += 1) {
       const clause = clauses[cIdx]!;
-      const triggerMatches = Array.from(clause.matchAll(shotsTriggerRe));
+      const tagSpans: Array<{ readonly start: number; readonly end: number }> = [];
+      let searchPos = 0;
+      while (searchPos < clause.length) {
+        const tagIdx = clause.indexOf(SHOTS_CALIBER_TAG, searchPos);
+        if (tagIdx < 0) break;
+        tagSpans.push({ start: tagIdx, end: tagIdx + SHOTS_CALIBER_TAG.length });
+        searchPos = tagIdx + SHOTS_CALIBER_TAG.length;
+      }
+      const rawTriggerMatches = Array.from(clause.matchAll(shotsTriggerRe));
+      const triggerMatches = rawTriggerMatches.filter((m) => {
+        const mStart = m.index ?? 0;
+        const mEnd = mStart + m[0].length;
+        return !tagSpans.some((sp) => mStart >= sp.start && mEnd <= sp.end);
+      });
       if (triggerMatches.length === 0) {
         continue;
       }

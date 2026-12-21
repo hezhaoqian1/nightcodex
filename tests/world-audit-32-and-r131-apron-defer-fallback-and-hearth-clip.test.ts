@@ -955,7 +955,21 @@ describe('[WORLD-AUD-32.2][P2] / [R131-5][P2] 2F & 5F tryCollect*CoordCell throw
       ).toHaveLength(0);
     }
 
-    // Fractional rounding duplicate [visible@19.1, hidden@18.9] -> 0 strokes
+    // [R62.1] Exact-coord fractional duplicate [visible@19.1, hidden@19.1] -> 0 strokes,
+    // while distinct fractional sibling [visible@19.1, hidden@18.9] preserves (19.1, 5.0)!
+    expect(
+      run5fPlayer(
+        [
+          onScreen,
+          makeCell(19.1, 5.0, { fog: 'visible' }),
+          makeCell(19.1, 5.0, { fog: 'hidden' }),
+        ],
+        throwingLookup,
+        19,
+        5,
+      ),
+      '5F player fallback exact fractional [visible@19.1, hidden@19.1] must emit 0 strokes',
+    ).toHaveLength(0);
     expect(
       run5fPlayer(
         [
@@ -966,9 +980,9 @@ describe('[WORLD-AUD-32.2][P2] / [R131-5][P2] 2F & 5F tryCollect*CoordCell throw
         throwingLookup,
         19,
         5,
-      ),
-      '5F player fallback fractional [visible@19.1, hidden@18.9] must emit 0 strokes',
-    ).toHaveLength(0);
+      ).length,
+      '5F player fallback distinct fractional sibling [visible@19.1, hidden@18.9] must preserve (19.1, 5.0)',
+    ).toBeGreaterThan(0);
 
     // Reverse [hidden, visible] -> matches baseline bit-for-bit
     expect(
@@ -1060,21 +1074,44 @@ describe('[WORLD-AUD-32.2][P2] / [R131-5][P2] 2F & 5F tryCollect*CoordCell throw
         ).toHaveLength(0);
       }
 
-      // Fractional rounding duplicate [visible@19.1, hidden@18.9] -> 0 mist
+      // [R62.1] Exact-coord fractional duplicate [visible@19.1, hidden@19.1] -> 0 mist,
+      // while distinct fractional sibling [visible@19.1, hidden@18.9] preserves (19.1, 5.0)!
       expect(
         run2fCoord(
           [
             onScreen,
             makeCell(19.1, 5.0, { fog: 'visible' }),
-            makeCell(18.9, 5.0, { fog: 'hidden' }),
+            makeCell(19.1, 5.0, { fog: 'hidden' }),
           ],
           throwingLookup,
           mode,
           19,
           5,
         ),
-        `2F ${mode} fallback fractional [visible@19.1, hidden@18.9] must emit 0 mist`,
+        `2F ${mode} fallback exact fractional [visible@19.1, hidden@19.1] must emit 0 mist`,
       ).toHaveLength(0);
+      const fracSiblingMist = run2fCoord(
+        [
+          onScreen,
+          makeCell(19.1, 5.0, { fog: 'visible' }),
+          makeCell(18.9, 5.0, { fog: 'hidden' }),
+        ],
+        throwingLookup,
+        mode,
+        19,
+        5,
+      );
+      if (mode === 'player') {
+        expect(
+          fracSiblingMist.length,
+          '2F player fallback distinct fractional sibling [visible@19.1, hidden@18.9] must preserve (19.1, 5.0)',
+        ).toBeGreaterThan(0);
+      } else {
+        expect(
+          fracSiblingMist,
+          '2F brazier fallback requires exact integer coord (fractional sibling emits 0 mist)',
+        ).toHaveLength(0);
+      }
 
       // Reverse [hidden, visible] -> matches baseline bit-for-bit
       expect(

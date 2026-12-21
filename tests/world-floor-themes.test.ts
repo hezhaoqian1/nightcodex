@@ -2438,7 +2438,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     expect(warnStrokePath.filter((o) => o.op === 'moveTo')).toHaveLength(8); // 4 corners * 2 tiles
 
     // Surge: subtractive abyssal sheen (CORRODE_TIDE_ABYSS_FILL@0.58) + full solid brighter luminous rect rim (accentBright@0.82)
-    // + stronger animated horizontal ripples (accentBright, 0.40..0.56).
+    // + stronger animated horizontal ripples (accentBright, 0.52..0.64).
     expect(surgeRec.ops.some((o) => o.op === 'fill' && o.style === withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58))).toBe(true);
     const surgeRimIdx = surgeRec.ops.findIndex((o) => o.op === 'stroke' && o.style === withAlpha(p4.accentBright, 0.82));
     expect(surgeRimIdx).toBeGreaterThan(-1);
@@ -2452,8 +2452,8 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     expect(surgeRimRects).toHaveLength(2); // Full solid perimeter rect per flooded visible tile
     const surgeRippleOp = surgeRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright);
     expect(surgeRippleOp).toBeDefined();
-    expect(surgeRippleOp!.alpha).toBeGreaterThanOrEqual(0.4 - 1e-6);
-    expect(surgeRippleOp!.alpha).toBeLessThanOrEqual(0.56 + 1e-6);
+    expect(surgeRippleOp!.alpha).toBeGreaterThanOrEqual(0.52 - 1e-6);
+    expect(surgeRippleOp!.alpha).toBeLessThanOrEqual(0.64 + 1e-6);
 
     // 3. Surge ripple coordinates must remain strictly inside [tx + pad, tx + tileSize - pad] across all timeSec values.
     const pad = tileSize * 0.14;
@@ -2677,8 +2677,8 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     expect(warningPeakRimAlpha).toBeCloseTo(0.8, 4);
     expect(surgeFillAlpha).toBeCloseTo(0.58, 3);
     expect(surgeSolidRimAlpha).toBeCloseTo(0.82, 3);
-    expect(surgeRippleTrough.alpha).toBeCloseTo(0.4, 4);
-    expect(surgeRipplePeak.alpha).toBeCloseTo(0.56, 4);
+    expect(surgeRippleTrough.alpha).toBeCloseTo(0.52, 4);
+    expect(surgeRipplePeak.alpha).toBeCloseTo(0.64, 4);
 
     // Strict monotonic alpha AND stroke-weight escalation from actual rendered ops:
     expect(surgeFillAlpha).toBeGreaterThan(warningPeakFillAlpha);
