@@ -6451,7 +6451,7 @@ export function prewarmCreatureRenderer(
     return 0;
   }
 
-  // Snapshot bounded valid specs once so downstream passes never re-read sparse/revoked inputs.
+  // Snapshot bounded valid specs once.
   const validSpecs: CreatureRenderSpec[] = [];
   const seenSpecies = new Set<string>();
   for (let i = 0; i < specsLimit; i += 1) {
@@ -6461,7 +6461,7 @@ export function prewarmCreatureRenderer(
       continue;
     }
     const rawId = safeCreatureProp<unknown>(rawSpec, 'speciesId', '');
-    // R69-B9J ([R164-5]): Truncate oversized speciesId <= 128 before storing in validSpecs/seen Set to prevent 800MB key amplification
+    // R69-B9J ([R164-5]): Cap speciesId <= 128 before caching.
     const safeId =
       typeof rawId === 'string'
         ? rawId.length <= MAX_SPECIES_CACHE_KEY_LEN
