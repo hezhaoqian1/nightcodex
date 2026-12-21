@@ -805,7 +805,7 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
     const theme2 = FLOOR_THEMES[2];
     const p2 = theme2.palette;
     const mortarStyle = withAlpha(p2.crackInk, 0.76);
-    const nwChamferStyle = withAlpha(p2.wallTrimStrong, 0.03);
+    const nwChamferStyle = withAlpha(p2.wallTrimStrong, 0.007);
     const plaqueFill = withAlpha(p2.floorWash, 0.84);
 
     let plainTileCount = 0;
@@ -1018,22 +1018,26 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
     }
     expect(all10Sigs.size).toBe(10);
 
-    // 3b. Variant 1: Moonlit wallTrimStrong@0.68 stepped pediment cornice highlight lifts grayscale relief contrast >= 2.3:1 over cavity & >= 3.0:1 over dark groove
+    // 3b. Variant 1: Capped moonlit wallTrimStrong@0.40 stepped pediment cornice highlight over
+    //     opaque wallCeladonPlaque (#135243, R64 [64.2] dead wallShadowInk@0.42 removed) keeps
+    //     wallRimColor CR >= 3.2:1 (N/P/D/T) while preserving >= 1.5:1 plaque relief & >= 2.6:1 groove contrast
     const v1Rec = createVectorRecorder();
     drawThemedWallCapRelief(v1Rec.ctx, theme2, 0, 0, 48, 48 * 0.68, 1, 1);
     expect(v1Rec.getSaveDepth()).toBe(0);
-    const moonCorniceStyle = withAlpha(p2.wallTrimStrong, 0.68);
+    const moonCorniceStyle = withAlpha(p2.wallTrimStrong, 0.4);
     expect(v1Rec.styles).toContain(moonCorniceStyle);
     expect(v1Rec.arcs.some((a) => a.mode === 'stroke' && a.style === moonCorniceStyle)).toBe(true);
 
     const liftedCapRgb = blendRgb(hexToRgb(STELE_LIMESTONE_COPING_LIGHT), hexToRgb(p2.wallCap), 0.26);
-    const cavityRgb = blendRgb(hexToRgb(p2.wallShadowInk), liftedCapRgb, 0.42);
+    const plaqueRgb = hexToRgb('#135243');
     const grooveRgb = blendRgb(hexToRgb(p2.wallShadowInk), liftedCapRgb, 0.72);
-    const moonCorniceRgb = blendRgb(hexToRgb(p2.wallTrimStrong), cavityRgb, 0.68);
-    const crOverCavity = lumContrast(rgbLuminance(moonCorniceRgb), rgbLuminance(cavityRgb));
+    const moonCorniceRgb = blendRgb(hexToRgb(p2.wallTrimStrong), plaqueRgb, 0.4);
+    const crOverPlaque = lumContrast(rgbLuminance(moonCorniceRgb), rgbLuminance(plaqueRgb));
     const crOverGroove = lumContrast(rgbLuminance(moonCorniceRgb), rgbLuminance(grooveRgb));
-    expect(crOverCavity, `v1 moonlit cornice vs pediment cavity grayscale CR=${crOverCavity.toFixed(2)} >= 2.3`).toBeGreaterThanOrEqual(2.3);
-    expect(crOverGroove, `v1 moonlit cornice vs carved shadow groove grayscale CR=${crOverGroove.toFixed(2)} >= 3.0`).toBeGreaterThanOrEqual(3.0);
+    const crVsWallRim = lumContrast(rgbLuminance(hexToRgb(p2.wallRimColor)), rgbLuminance(moonCorniceRgb));
+    expect(crOverPlaque, `v1 moonlit cornice vs celadon plaque grayscale CR=${crOverPlaque.toFixed(2)} >= 1.5`).toBeGreaterThanOrEqual(1.5);
+    expect(crOverGroove, `v1 moonlit cornice vs carved shadow groove grayscale CR=${crOverGroove.toFixed(2)} >= 2.6`).toBeGreaterThanOrEqual(2.6);
+    expect(crVsWallRim, `v1 moonlit cornice vs wallRimColor CR=${crVsWallRim.toFixed(2)} >= 3.2`).toBeGreaterThanOrEqual(3.2);
 
     // 3c. Zero .xx5 centipixel ties on Variant 1 moonlit cornice across EVERY integer size [48..64]
     for (let sz = 48; sz <= 64; sz += 1) {

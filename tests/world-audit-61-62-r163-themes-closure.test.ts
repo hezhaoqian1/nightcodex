@@ -532,7 +532,7 @@ describe('Commit 208N-Themes Closure — R60.2 (floorThemes) + @mon-core [R163-1
     const p4 = theme4.palette;
     const oldGrate4 = withAlpha(p4.wallTrimSubtle, 0.56);
     const newGrate4 = withAlpha(p4.wallTrimSubtle, 0.36);
-    const valve4 = withAlpha(p4.wallTrimSubtle, 0.38);
+    const valve4 = withAlpha(p4.wallTrimSubtle, 0.28);
     expect(newGrate4).not.toBe(valve4);
 
     let sawRoomGrate = false;
@@ -547,7 +547,7 @@ describe('Commit 208N-Themes Closure — R60.2 (floorThemes) + @mon-core [R163-1
       }
     }
     expect(sawRoomGrate, '4F room sweep must observe 0.36 grate bars').toBe(true);
-    expect(sawRoomValve, '4F room sweep must still observe disjoint 0.38 valve ribs').toBe(true);
+    expect(sawRoomValve, '4F room sweep must still observe disjoint 0.28 valve ribs').toBe(true);
 
     let sawCorrGrate = false;
     for (const axis of ['horizontal', 'vertical'] as const) {
@@ -871,11 +871,11 @@ describe('Commit 208N-Themes Closure — R60.2 (floorThemes) + @mon-core [R163-1
     }
     expect(saw4Collar).toBe(true);
 
-    // 5F room minor arc (accentMid@0.10) & resolveBellRingStrokeStyle non-major (wallTrimSubtle@0.22)
+    // 5F room minor arc (accentMid@0.10) & resolveBellRingStrokeStyle non-major (wallTrimSubtle@0.13)
     const theme5 = FLOOR_THEMES[5];
     const p5 = theme5.palette;
     const new5Minor = withAlpha(p5.accentMid, 0.1);
-    const new5BellRing = withAlpha(p5.wallTrimSubtle, 0.22);
+    const new5BellRing = withAlpha(p5.wallTrimSubtle, 0.13);
     let saw5Minor = false;
     let saw5BellRing = false;
     for (let gy = 0; gy < 8; gy += 1) {
@@ -900,7 +900,7 @@ describe('Commit 208N-Themes Closure — R60.2 (floorThemes) + @mon-core [R163-1
       ['4F collar bevel@0.16 over collarPlate', new4Collar, collarPlate4, p4.wallRimColor, rgbLuminance(hexToRgb(p4.wallCap))],
       ['4F collar bevel@0.16 over floorWash', new4Collar, hexToRgb(p4.floorWash), p4.wallRimColor, rgbLuminance(hexToRgb(p4.wallCap))],
       ['5F minor arc@0.10 over sanctumSlate', new5Minor, hexToRgb(BELL_GALLERY_ARCHITECTURE_PIGMENTS.sanctumSlate), p5.wallRimColor, rgbLuminance(hexToRgb(p5.wallCap))],
-      ['5F bell ring@0.22 over sanctumSlate', new5BellRing, hexToRgb(BELL_GALLERY_ARCHITECTURE_PIGMENTS.sanctumSlate), p5.wallRimColor, rgbLuminance(hexToRgb(p5.wallCap))],
+      ['5F bell ring@0.13 over sanctumSlate', new5BellRing, hexToRgb(BELL_GALLERY_ARCHITECTURE_PIGMENTS.sanctumSlate), p5.wallRimColor, rgbLuminance(hexToRgb(p5.wallCap))],
     ];
     // 3F room patina worst-case 3-fleck stack (sandstoneSlab -> 2x accentDark@0.09 -> accentMid@0.05)
     const sand3Rgb = hexToRgb(SEAL_COURT_ARCHITECTURE_PIGMENTS.sandstoneSlab);

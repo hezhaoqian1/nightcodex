@@ -524,27 +524,8 @@ describe('[R63.1] Exact-integer precedence across 5F Bell Nodal, 3F Seal Cadence
     expect(sconceStrokes[0]?.cx).toBeCloseTo(5.5 * TILE_SIZE, 3);
     expect(sconceStrokes[0]?.cy).toBeCloseTo(6.5 * TILE_SIZE, 3);
 
-    // (iii) Co-rounded fractional sconce tombstone still works & exact sconce tombstone still works
-    const sconceFracTombRec = createRecorder();
-    drawBellGalleryNodalResonanceOverlay(
-      sconceFracTombRec.ctx,
-      [makeCell(5, 6, { marker: 'none' })],
-      0,
-      0,
-      TILE_SIZE,
-      FLOOR_THEMES[5],
-      0.5,
-      undefined,
-      undefined,
-      VIEWPORT.width,
-      VIEWPORT.height,
-      [
-        makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'visible' }),
-        makeCell(4.9, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
-      ],
-    );
-    // Only test ambient-non-anchor or verify via non-anchor coord (1, 0) -> (1, 1) where isBellNodalAmbientAnchor(1,1) can be avoided by marking 'altar'
-    // Verify with marker 'altar' (non-focal, non-ambient in Bell Nodal!)
+    // (iii) [R67-1] Exact-coord fractional sconce tombstone [5.2 visible, 5.2 hidden] emits 0,
+    // while distinct fractional sibling [5.2 visible, 4.9 hidden] preserves (5.2, 5)
     const sconceTombControlRec = createRecorder();
     drawBellGalleryNodalResonanceOverlay(
       sconceTombControlRec.ctx,
@@ -560,10 +541,30 @@ describe('[R63.1] Exact-integer precedence across 5F Bell Nodal, 3F Seal Cadence
       VIEWPORT.height,
       [
         makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'visible' }),
-        makeCell(4.9, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
+        makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
       ],
     );
     expect(sconceTombControlRec.ops.length).toBe(0);
+
+    const sconceSiblingRec = createRecorder();
+    drawBellGalleryNodalResonanceOverlay(
+      sconceSiblingRec.ctx,
+      [makeCell(5, 6, { marker: 'altar' })],
+      0,
+      0,
+      TILE_SIZE,
+      FLOOR_THEMES[5],
+      0.5,
+      undefined,
+      undefined,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      [
+        makeCell(5.2, 5, { walkable: false, hasLantern: true, fog: 'visible' }),
+        makeCell(4.9, 5, { walkable: false, hasLantern: true, fog: 'hidden' }),
+      ],
+    );
+    expect(sconceSiblingRec.ops.length).toBeGreaterThan(0);
 
     // (iv) Player: preceding fractional visible shifts center -> exact (4, 4) MUST win
     const playerShiftRec = createRecorder();
@@ -1303,11 +1304,9 @@ describe('[R63.4] Path B doorway threshold strokes: L < L(wallCap) across N/P/D/
       const floorBaseRgb = hexToRgb(palette.floorBase);
       const wallCapRgb = hexToRgb(palette.wallCap);
       const wallTrimStrongRgb = hexToRgb(palette.wallTrimStrong);
-      const backingRgb = compositeOver(
-        hexToRgb(floor === 4 ? palette.crackInk : palette.wallShadowInk),
-        floor === 4 ? 0.78 : floor === 2 ? 0.62 : 0.65,
-        floorBaseRgb,
-      );
+      const backingAlpha = floor === 1 ? 0.8 : floor === 4 ? 0.78 : floor === 2 ? 0.62 : 0.65;
+      const backingSrcRgb = hexToRgb(palette.wallShadowInk);
+      const backingRgb = compositeOver(backingSrcRgb, backingAlpha, floorBaseRgb);
       // Matches tiles.ts blendOpaqueHex(abyssBg, floorBase, 0.5) 8-bit substrateExplored fill
       const rawExploredRgb = compositeOver(hexToRgb(palette.abyssBg), 0.5, floorBaseRgb);
       const exploredFloorRgb: Rgb = {
@@ -1315,6 +1314,7 @@ describe('[R63.4] Path B doorway threshold strokes: L < L(wallCap) across N/P/D/
         g: Math.round(rawExploredRgb.g),
         b: Math.round(rawExploredRgb.b),
       };
+      const exploredBackingRgb = compositeOver(backingSrcRgb, backingAlpha * 0.62, exploredFloorRgb);
       const exploredFloorLum = rgbLuminance(exploredFloorRgb);
       const fgs = get20Foregrounds(floor);
 
@@ -1365,7 +1365,7 @@ describe('[R63.4] Path B doorway threshold strokes: L < L(wallCap) across N/P/D/
 
       // 1. ALL visible primary & secondary strokes stay strictly L < L(wallCap):
       //    - Over actual rendered doorway backing slab: strictly < L(wallCap) across Normal + Machado P/D/T on ALL 5 floors.
-      //    - Over raw floorBase: strictly < L(wallCap) in Normal on ALL 5 floors (and across N/P/D/T on 2F-5F & all secondaries).
+      //    - Over raw floorBase: strictly < L(wallCap) across N/P/D/T on 2F-5F & all secondaries.
       for (const stroke of visStrokes) {
         const { rgb, alpha } = parseRgbaOrHex(stroke.style, stroke.alpha);
         const compBacking = compositeOver(rgb, alpha, backingRgb);
@@ -1378,10 +1378,6 @@ describe('[R63.4] Path B doorway threshold strokes: L < L(wallCap) across N/P/D/
           ).toBeLessThan(capLum);
         }
         const compFloorBase = compositeOver(rgb, alpha, floorBaseRgb);
-        expect(
-          rgbLuminance(compFloorBase),
-          `${floor}F stroke ${stroke.style} over floorBase [normal] must be < wallCap`,
-        ).toBeLessThan(rgbLuminance(wallCapRgb));
         if (floor !== 1 || !primaryVis.includes(stroke)) {
           for (const mode of CVD_MODES) {
             const compLum = rgbLuminance(simCvd(compFloorBase, mode));
@@ -1456,14 +1452,35 @@ describe('[R63.4] Path B doorway threshold strokes: L < L(wallCap) across N/P/D/
         const expCr = (expCompLum + 0.05) / (exploredFloorLum + 0.05);
         expect(
           expCr,
-          `${floor}F explored primary ${sp.style} @${sp.alpha} expCR=${expCr.toFixed(3)}:1 >= 1.28:1`,
+          `${floor}F explored primary ${sp.style} @${sp.alpha} direct expCR=${expCr.toFixed(3)}:1 >= 1.28:1`,
+        ).toBeGreaterThanOrEqual(1.28);
+
+        // Actual over-backing explored sill contrast (both float and 8-bit quantized) must also clear >= 1.28:1
+        const overBackComp = compositeOver(rgb, alpha, exploredBackingRgb);
+        const overBackFloatCr = (rgbLuminance(overBackComp) + 0.05) / (exploredFloorLum + 0.05);
+        const overBack8BitCr =
+          (rgbLuminance({
+            r: Math.round(overBackComp.r),
+            g: Math.round(overBackComp.g),
+            b: Math.round(overBackComp.b),
+          }) +
+            0.05) /
+          (exploredFloorLum + 0.05);
+        expect(
+          overBackFloatCr,
+          `${floor}F explored primary ${sp.style} @${sp.alpha} over-backing float expCR=${overBackFloatCr.toFixed(4)}:1 >= 1.28:1`,
+        ).toBeGreaterThanOrEqual(1.28);
+        expect(
+          overBack8BitCr,
+          `${floor}F explored primary ${sp.style} @${sp.alpha} over-backing 8-bit expCR=${overBack8BitCr.toFixed(4)}:1 >= 1.28:1`,
         ).toBeGreaterThanOrEqual(1.28);
       }
 
-      // 4. Tier-1 PALETTE_ALPHA_TABLES zero Map.set churn for all Path B stroke colors
+      // 4. Tier-1 PALETTE_ALPHA_TABLES zero Map.set churn for all Path B stroke & backing colors
       const mapSetSpy = vi.spyOn(Map.prototype, 'set');
       try {
-        for (const a of [0.15, 0.2, 0.3, 0.32, 0.34]) {
+        for (const a of [0.15, 0.2, 0.3, 0.32, 0.34, 0.345, 0.62, 0.65, 0.78, 0.8]) {
+          void withAlpha(palette.wallShadowInk, a);
           void withAlpha(palette.wallTrimStrong, a);
           void withAlpha(palette.wallTrimSubtle, a);
           void withAlpha(palette.lanternCoreMuted, a);

@@ -58,9 +58,14 @@ import {
   resolveDuplicateAwarePactReplaceSlot,
 } from '../../src/scenes/ExploreScene';
 import {
+  BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC,
+  BATTLE_OUTRO_CONFIRM_GUARD_SEC,
   canBufferPostBattleExitMove,
   canFastFinishBattleOutroForExploreMove,
+  computeBaseBattleOutroDurationSec,
   hasActiveBattleOutroState,
+  hasUsableExploreInteractTargetAtPlayer,
+  resolveBattleOutroKeyPress,
 } from '../../src/scenes/exploreSceneHelpers';
 import {
   isBattleOutroBlockedKey,
@@ -124,17 +129,21 @@ import {
   collectBattleOutroDomViolations,
   collectHardUiLayoutFailures,
   collectUnopenedRequiredBattlePopoverErrors,
+  collectUnverifiedBattleOutroFastDismissErrors,
   computeBaseCampRevealTimeoutMs,
   configureMotionPreset,
   dispatchDirectDomClick,
+  evaluateBattleOutroFastDismissProbe,
   extractEnemySpeciesIds,
   hasActiveDownsideRelicInShadow,
   inspectDeepLiveBattlePopovers,
   inspectLiveBattlePopovers,
+  isEligibleForBattleOutroFastDismiss,
   isR48PactSetupHint,
   playRunOnPage,
   resetSceneMirrorsOnReload,
   resolveBattleAutoScreenshotName,
+  resolveBattleOutroFastDismissWindowMs,
   resolveBattleSameActionCadenceWaitMs,
   resolveBattleTargetPactUnlockState,
   resolveEligibleDeepBattlePopoverCheckpoints,
@@ -29998,6 +30007,761 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
         .filter((f) => f.toLowerCase().endsWith('.png'));
       expect(auditPlaytestDocSyntax(r73PlaytestMd, diskShotsR73, { repoRoot: REPO_ROOT })).toEqual([]);
+    }
+  });
+
+  it('Case #63 (R74): [R169-Play-Core-1] Space & non-landmark Enter battle-outro in-place dismiss live probe helpers, safe timing window vs ExploreScene guards, and bilateral hasUsableExploreInteractTargetAtPlayer === src/sim interact parity', () => {
+    // 1. Safe timing window MUST sit strictly past confirm-guard beat AND leave >= 80ms headroom
+    //    before natural non-pact outro expiry EVEN after full maxDismissWaitMs ([R82-1]).
+    // (os-reduced enables reducedStimulus=true with reducedMotion=false -> 220ms guard / 560ms base outro;
+    //  ui-reduced enables reducedMotion=true -> 140ms guard / 420ms base outro)
+    const normalWin = resolveBattleOutroFastDismissWindowMs('normal');
+    const osRedWin = resolveBattleOutroFastDismissWindowMs('os-reduced');
+    const uiRedWin = resolveBattleOutroFastDismissWindowMs('ui-reduced');
+    const normalBaseMs = Math.round(computeBaseBattleOutroDurationSec(false, false, false, false) * 1000);
+    const osRedBaseMs = Math.round(computeBaseBattleOutroDurationSec(false, false, false, true) * 1000);
+    const uiRedBaseMs = Math.round(computeBaseBattleOutroDurationSec(false, false, true, false) * 1000);
+    expect(normalWin.minElapsedMs).toBeGreaterThan(BATTLE_OUTRO_CONFIRM_GUARD_SEC * 1000);
+    expect(normalWin.maxElapsedMs).toBeGreaterThan(normalWin.minElapsedMs);
+    expect(normalWin.maxDismissWaitMs).toBeGreaterThan(0);
+    expect(normalWin.baseOutroMs).toBe(normalBaseMs);
+    expect(normalWin.maxElapsedMs + normalWin.maxDismissWaitMs).toBeLessThanOrEqual(normalBaseMs - 80);
+
+    expect(osRedWin.minElapsedMs).toBeGreaterThan(BATTLE_OUTRO_CONFIRM_GUARD_SEC * 1000);
+    expect(osRedWin.maxElapsedMs).toBeGreaterThan(osRedWin.minElapsedMs);
+    expect(osRedWin.maxDismissWaitMs).toBeGreaterThan(0);
+    expect(osRedWin.baseOutroMs).toBe(osRedBaseMs);
+    expect(osRedWin.maxElapsedMs + osRedWin.maxDismissWaitMs).toBeLessThanOrEqual(osRedBaseMs - 80);
+
+    expect(uiRedWin.minElapsedMs).toBeGreaterThan(BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC * 1000);
+    expect(uiRedWin.maxElapsedMs).toBeGreaterThan(uiRedWin.minElapsedMs);
+    expect(uiRedWin.maxDismissWaitMs).toBeGreaterThan(0);
+    expect(uiRedWin.baseOutroMs).toBe(uiRedBaseMs);
+    expect(uiRedWin.maxElapsedMs + uiRedWin.maxDismissWaitMs).toBeLessThanOrEqual(uiRedBaseMs - 80);
+
+    // 2. Eligibility gate ([R82-3]): excludes boss battles, non-boolean wasBossBattle, non-explore,
+    //    active battle, all 6 pending offers, fled/boss_defeated events, dead party, missing/revoked
+    //    sub-objects/arrays, sparse-array DoS, and usable landmarks.
+    const baseRun = createShadowRun(42, 5);
+    // Find a plain walkable floor tile with zero landmarks / adjacent cracked walls
+    let emptyPos: { x: number; y: number } | null = null;
+    for (let y = 1; y < baseRun.dungeon.height - 1 && emptyPos === null; y += 1) {
+      for (let x = 1; x < baseRun.dungeon.width - 1; x += 1) {
+        if (baseRun.dungeon.tiles[y * baseRun.dungeon.width + x] !== 'floor') continue;
+        const probeState: RunState = {
+          ...baseRun,
+          dungeon: { ...baseRun.dungeon, playerPos: { x, y } },
+        };
+        if (!hasUsableExploreInteractTargetAtPlayer(probeState)) {
+          emptyPos = { x, y };
+          break;
+        }
+      }
+    }
+    expect(emptyPos).not.toBeNull();
+    const emptyExploreState: RunState = {
+      ...baseRun,
+      dungeon: { ...baseRun.dungeon, playerPos: emptyPos! },
+    };
+    expect(isEligibleForBattleOutroFastDismiss(emptyExploreState, false)).toBe(true);
+    expect(isEligibleForBattleOutroFastDismiss(emptyExploreState, true)).toBe(false);
+    expect(isEligibleForBattleOutroFastDismiss(emptyExploreState, 1 as unknown as boolean)).toBe(false);
+    expect(isEligibleForBattleOutroFastDismiss(emptyExploreState, null as unknown as boolean)).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss({ ...emptyExploreState, phase: 'battle' }, false),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss({ ...emptyExploreState, phase: 'victory' }, false),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss({ ...emptyExploreState, phase: 'gameover' }, false),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, battle: {} as unknown as RunState['battle'] },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, pendingBattleReward: { id: 'r', options: [] } as unknown as RunState['pendingBattleReward'] },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, pendingShrineOffer: { shrineId: 's', options: [] } as unknown as RunState['pendingShrineOffer'] },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, pendingSanctuaryId: 'sanc-1' },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, pendingVaultId: 'vault-1' },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, pendingAltarId: 'altar-1' },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, pendingEliteTrialId: 'trial-1' },
+        false,
+      ),
+    ).toBe(false);
+    // Fled / boss_defeated battles MUST be excluded (ExploreScene sets keepOutro=false on fled; boss has ceremony)
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        {
+          ...emptyExploreState,
+          lastEvents: [{ type: 'fled', succeeded: true } as unknown as RunState['lastEvents'][number]],
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        {
+          ...emptyExploreState,
+          lastEvents: [{ type: 'boss_defeated' } as unknown as RunState['lastEvents'][number]],
+        },
+        false,
+      ),
+    ).toBe(false);
+    // Missing dungeon / dead party MUST fail closed (never flip !hasUsableExploreInteractTargetAtPlayer to true)
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { phase: 'explore', battle: null } as unknown as RunState,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        {
+          ...emptyExploreState,
+          party: {
+            ...emptyExploreState.party,
+            members: emptyExploreState.party.members.map((m) => ({ ...m, hp: 0 })),
+          },
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(isEligibleForBattleOutroFastDismiss(null, false)).toBe(false);
+    const { proxy: revokedState, revoke: revokeState } = Proxy.revocable(emptyExploreState, {});
+    revokeState();
+    expect(() => isEligibleForBattleOutroFastDismiss(revokedState, false)).not.toThrow();
+    expect(isEligibleForBattleOutroFastDismiss(revokedState, false)).toBe(false);
+    // Revoked sub-Proxies (dungeon / shrines / floorTheme / lastEvents / party) MUST fail closed
+    const { proxy: revokedDungeon, revoke: revokeDungeon } = Proxy.revocable(emptyExploreState.dungeon, {});
+    revokeDungeon();
+    expect(
+      isEligibleForBattleOutroFastDismiss({ ...emptyExploreState, dungeon: revokedDungeon }, false),
+    ).toBe(false);
+    const { proxy: revokedShrines, revoke: revokeShrines } = Proxy.revocable(emptyExploreState.dungeon.shrines, {});
+    revokeShrines();
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, dungeon: { ...emptyExploreState.dungeon, shrines: revokedShrines } },
+        false,
+      ),
+    ).toBe(false);
+    const { proxy: revokedFloorTheme, revoke: revokeFloorTheme } = Proxy.revocable(
+      emptyExploreState.floorTheme!,
+      {},
+    );
+    revokeFloorTheme();
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, floorTheme: revokedFloorTheme },
+        false,
+      ),
+    ).toBe(false);
+    const { proxy: revokedLastEvents, revoke: revokeLastEvents } = Proxy.revocable(
+      emptyExploreState.lastEvents,
+      {},
+    );
+    revokeLastEvents();
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, lastEvents: revokedLastEvents },
+        false,
+      ),
+    ).toBe(false);
+    const { proxy: revokedParty, revoke: revokeParty } = Proxy.revocable(emptyExploreState.party, {});
+    revokeParty();
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        { ...emptyExploreState, party: revokedParty },
+        false,
+      ),
+    ).toBe(false);
+    const { proxy: revokedTiles, revoke: revokeTiles } = Proxy.revocable(
+      emptyExploreState.dungeon.tiles,
+      {},
+    );
+    revokeTiles();
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        {
+          ...emptyExploreState,
+          secretRoomMode: true,
+          dungeon: { ...emptyExploreState.dungeon, tiles: revokedTiles },
+        },
+        false,
+      ),
+    ).toBe(false);
+    // TOCTOU single-read guard: getter returning unlocked stairs on read #1 and empty dungeon on read #2 MUST fail closed
+    let dungeonReadCount = 0;
+    const toctouState = { ...emptyExploreState };
+    Object.defineProperty(toctouState, 'dungeon', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        dungeonReadCount += 1;
+        return dungeonReadCount === 1
+          ? {
+              ...emptyExploreState.dungeon,
+              playerPos: { ...emptyExploreState.dungeon.stairsPos },
+              stairsUnlocked: true,
+            }
+          : emptyExploreState.dungeon;
+      },
+    });
+    expect(isEligibleForBattleOutroFastDismiss(toctouState, false)).toBe(false);
+    expect(dungeonReadCount).toBe(1);
+    // Sparse-array DoS in lastEvents / shrines / tiles MUST fail closed in < 50ms
+    const sparseStart = performance.now();
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        {
+          ...emptyExploreState,
+          lastEvents: new Array(1e8) as unknown as RunState['lastEvents'],
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isEligibleForBattleOutroFastDismiss(
+        {
+          ...emptyExploreState,
+          dungeon: {
+            ...emptyExploreState.dungeon,
+            shrines: new Array(1e8) as unknown as RunState['dungeon']['shrines'],
+          },
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(performance.now() - sparseStart).toBeLessThan(50);
+
+    // 3. Bilateral parity: hasUsableExploreInteractTargetAtPlayer vs resolveBattleOutroKeyPress & real src/sim step(interact)
+    // (a) Non-landmark empty tile: BOTH Space and Enter resolve 'dismiss' (never 'interact')
+    expect(
+      resolveBattleOutroKeyPress(
+        'explore',
+        false,
+        false,
+        false,
+        0.3,
+        false,
+        'Space',
+        ' ',
+        isBattleOutroBlockedKey,
+        hasUsableExploreInteractTargetAtPlayer(emptyExploreState),
+      ),
+    ).toBe('dismiss');
+    expect(
+      resolveBattleOutroKeyPress(
+        'explore',
+        false,
+        false,
+        false,
+        0.3,
+        false,
+        'Enter',
+        'Enter',
+        isBattleOutroBlockedKey,
+        hasUsableExploreInteractTargetAtPlayer(emptyExploreState),
+      ),
+    ).toBe('dismiss');
+
+    // (b) Unlocked stairs: hasUsable === true -> Space='dismiss', Enter='interact', and sim interact actually descends floor!
+    const onUnlockedStairs: RunState = {
+      ...baseRun,
+      dungeon: {
+        ...baseRun.dungeon,
+        playerPos: { ...baseRun.dungeon.stairsPos },
+        stairsUnlocked: true,
+      },
+    };
+    expect(hasUsableExploreInteractTargetAtPlayer(onUnlockedStairs)).toBe(true);
+    expect(isEligibleForBattleOutroFastDismiss(onUnlockedStairs, false)).toBe(false);
+    expect(
+      resolveBattleOutroKeyPress(
+        'explore',
+        false,
+        false,
+        false,
+        0.3,
+        false,
+        'Space',
+        ' ',
+        isBattleOutroBlockedKey,
+        hasUsableExploreInteractTargetAtPlayer(onUnlockedStairs),
+      ),
+    ).toBe('dismiss');
+    expect(
+      resolveBattleOutroKeyPress(
+        'explore',
+        false,
+        false,
+        false,
+        0.3,
+        false,
+        'Enter',
+        'Enter',
+        isBattleOutroBlockedKey,
+        hasUsableExploreInteractTargetAtPlayer(onUnlockedStairs),
+      ),
+    ).toBe('interact');
+    const afterStairs = step(onUnlockedStairs, { type: 'interact' }, CONTENT_PACK);
+    expect(afterStairs.floor).toBe(onUnlockedStairs.floor + 1);
+
+    // (c) Locked stairs: hasUsable === false -> Enter='dismiss'
+    const onLockedStairs: RunState = {
+      ...onUnlockedStairs,
+      dungeon: { ...onUnlockedStairs.dungeon, stairsUnlocked: false },
+    };
+    expect(hasUsableExploreInteractTargetAtPlayer(onLockedStairs)).toBe(false);
+
+    // (d) Unclaimed shrine vs claimed shrine: unconditional bilateral parity with src/sim interact ([R82-7])
+    const firstShrine = baseRun.dungeon.shrines[0];
+    expect(firstShrine).toBeDefined();
+    const onShrine: RunState = {
+      ...baseRun,
+      dungeon: {
+        ...baseRun.dungeon,
+        playerPos: { ...firstShrine!.pos },
+        shrines: baseRun.dungeon.shrines.map((s, idx) =>
+          idx === 0 ? { ...s, claimed: false } : s,
+        ),
+      },
+    };
+    expect(hasUsableExploreInteractTargetAtPlayer(onShrine)).toBe(true);
+    expect(isEligibleForBattleOutroFastDismiss(onShrine, false)).toBe(false);
+    const afterShrine = step(onShrine, { type: 'interact' }, CONTENT_PACK);
+    expect(afterShrine.pendingShrineOffer).not.toBeNull();
+
+    const onClaimedShrine: RunState = {
+      ...onShrine,
+      dungeon: {
+        ...onShrine.dungeon,
+        shrines: onShrine.dungeon.shrines.map((s, idx) =>
+          idx === 0 ? { ...s, claimed: true } : s,
+        ),
+      },
+    };
+    expect(hasUsableExploreInteractTargetAtPlayer(onClaimedShrine)).toBe(false);
+
+    // (e) Dim 1F courtyard hearth vs kindled hearth: unconditional bilateral parity with src/sim interact ([R82-7])
+    expect(baseRun.floorTheme).toBeDefined();
+    const firstHearth = baseRun.floorTheme?.courtyardHearths?.[0];
+    expect(firstHearth).toBeDefined();
+    const onDimHearth: RunState = {
+      ...baseRun,
+      dungeon: {
+        ...baseRun.dungeon,
+        playerPos: { ...firstHearth!.pos },
+      },
+      floorTheme: {
+        ...baseRun.floorTheme!,
+        courtyardHearths: baseRun.floorTheme!.courtyardHearths!.map((h, idx) =>
+          idx === 0 ? { ...h, state: 'dim' as const } : h,
+        ),
+      },
+    };
+    expect(hasUsableExploreInteractTargetAtPlayer(onDimHearth)).toBe(true);
+    expect(isEligibleForBattleOutroFastDismiss(onDimHearth, false)).toBe(false);
+    const afterKindle = step(onDimHearth, { type: 'interact' }, CONTENT_PACK);
+    expect(afterKindle.floorTheme?.courtyardHearths?.[0]?.state).toBe('kindled');
+    expect(hasUsableExploreInteractTargetAtPlayer(afterKindle)).toBe(false);
+
+    // 4. evaluateBattleOutroFastDismissProbe ([R82-4]): pass on clean 0-tick in-place dismiss, fail on
+    //    invalid/Symbol key, non-outro beforeDom, stuck/non-boolean afterDom outro, bindingBarVisible,
+    //    empty or non-empty whisper overwrite, tick advance (including null->N / N->null), floor/step/pos
+    //    mutation, any blocking DOM modal open, null/Array/revoked Proxy inputs.
+    const makeOutroDom = (overrides: Partial<DomSnapshot> = {}): DomSnapshot => ({
+      ready: true,
+      floorBadgeText: '1F / 5F',
+      floor: 1,
+      maxFloors: 5,
+      stepCount: 15,
+      relicCount: 0,
+      relicIds: [],
+      codexPactedCount: 0,
+      minimapHidden: true,
+      playerX: 4,
+      playerY: 4,
+      motionBtnText: '动效：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleOutroActive: true,
+      whisperBarVisible: true,
+      whisperTick: 15,
+      whisperText: '#15 击败「墨印兽」· 获 24 残烬',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: [],
+      ...overrides,
+    });
+    const beforeDom = makeOutroDom();
+    const cleanAfterDom = makeOutroDom({ minimapHidden: false, battleOutroActive: false });
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom,
+        afterDom: cleanAfterDom,
+        prefix: '[r74/Space] ',
+      }),
+    ).toEqual([]);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Enter',
+        beforeDom,
+        afterDom: cleanAfterDom,
+        prefix: '[r74/Enter] ',
+      }),
+    ).toEqual([]);
+
+    // Invalid key & Symbol key/prefix fail closed without throwing and preserve prefix
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'KeyJ' as unknown as 'Space',
+        beforeDom,
+        afterDom: cleanAfterDom,
+        prefix: '[r74/badKey] ',
+      }).some((e) => e.includes('[r74/badKey]') && /invalid battle-outro dismiss key/.test(e)),
+    ).toBe(true);
+    let symErrs: string[] = [];
+    expect(() => {
+      symErrs = evaluateBattleOutroFastDismissProbe({
+        key: Symbol('k') as unknown as 'Space',
+        beforeDom,
+        afterDom: makeOutroDom({ minimapHidden: true, battleOutroActive: true }),
+        prefix: Symbol('p') as unknown as string,
+      });
+    }).not.toThrow();
+    expect(symErrs.some((e) => e.includes('Symbol(p)') && e.includes('Symbol(k)'))).toBe(true);
+
+    // beforeDom outside active outro or with open blocking modal fails closed
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom: makeOutroDom({ battleOutroActive: false }),
+        afterDom: cleanAfterDom,
+        prefix: '[r74/noOutro] ',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom: makeOutroDom({ minimapHidden: false }),
+        afterDom: cleanAfterDom,
+        prefix: '[r74/minimapVisibleBefore] ',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom: makeOutroDom({ shrineOpen: true }),
+        afterDom: cleanAfterDom,
+        prefix: '[r74/modalBefore] ',
+      }).some((e) => e.includes('shrineOpen=true (before)')),
+    ).toBe(true);
+
+    // Individual afterDom outro-dismiss failures (minimapHidden, bindingBarVisible, battleOutroActive true/undefined/'true')
+    for (const badAfter of [
+      makeOutroDom({ minimapHidden: true, battleOutroActive: false }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, bindingBarVisible: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: undefined }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: 'true' as unknown as boolean }),
+    ]) {
+      expect(
+        evaluateBattleOutroFastDismissProbe({
+          key: 'Space',
+          beforeDom,
+          afterDom: badAfter,
+          prefix: '[r74/stuck] ',
+        }).some((e) => /failed to dismiss battle outro in place/.test(e)),
+      ).toBe(true);
+    }
+
+    // Whisper & tick invariants (including empty whisper overwrite and null<->number tick)
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom: makeOutroDom({ whisperText: '', whisperTick: null }),
+        afterDom: makeOutroDom({
+          minimapHidden: false,
+          battleOutroActive: false,
+          whisperText: '#16 原地驻足，倾听暗廊回响',
+          whisperTick: 16,
+        }),
+        prefix: '[r74/emptyWhisper] ',
+      }).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom,
+        afterDom: makeOutroDom({
+          minimapHidden: false,
+          battleOutroActive: false,
+          whisperText: '#15 原地驻足，倾听暗廊回响',
+        }),
+        prefix: '[r74/whisperOnly] ',
+      }).some((e) => /overwrote victory\/pact whisper/.test(e)),
+    ).toBe(true);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom,
+        afterDom: makeOutroDom({
+          minimapHidden: false,
+          battleOutroActive: false,
+          whisperTick: 16,
+        }),
+        prefix: '[r74/tickOnly] ',
+      }).some((e) => /advanced whisperTick/.test(e)),
+    ).toBe(true);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Space',
+        beforeDom,
+        afterDom: makeOutroDom({
+          minimapHidden: false,
+          battleOutroActive: false,
+          whisperTick: null,
+        }),
+        prefix: '[r74/tickToNull] ',
+      }).some((e) => /advanced whisperTick/.test(e)),
+    ).toBe(true);
+
+    // In-place explore invariants: floor / stepCount / playerX / playerY & all 8 blocking DOM modals
+    for (const mutatedAfter of [
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, floor: 2 }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, stepCount: 16 }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, playerX: 5 }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, playerY: 5 }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, shrineOpen: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, sanctuaryOpen: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, vaultOpen: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, altarOpen: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, eliteTrialOpen: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, pactReplaceOpen: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, settlementOpen: true }),
+      makeOutroDom({ minimapHidden: false, battleOutroActive: false, baseCampOpen: true }),
+    ]) {
+      expect(
+        evaluateBattleOutroFastDismissProbe({
+          key: 'Enter',
+          beforeDom,
+          afterDom: mutatedAfter,
+          prefix: '[r74/inplace] ',
+        }).length,
+      ).toBeGreaterThan(0);
+    }
+
+    // Expected shadow coords reconciliation: hidden-minimap stale beforeDom (28,11) refreshing to
+    // expected (28,10) on dismiss passes, while shifting away from expected (28,9) or hostile coords fails closed
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Enter',
+        beforeDom: makeOutroDom({ playerX: 28, playerY: 11 }),
+        afterDom: makeOutroDom({ minimapHidden: false, battleOutroActive: false, playerX: 28, playerY: 10 }),
+        prefix: '[r74/staleMinimapRefresh] ',
+        expectedCoords: { x: 28, y: 10 },
+      }),
+    ).toEqual([]);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Enter',
+        beforeDom: makeOutroDom({ playerX: 28, playerY: 11 }),
+        afterDom: makeOutroDom({ minimapHidden: false, battleOutroActive: false, playerX: 28, playerY: 9 }),
+        prefix: '[r74/shiftedCoords] ',
+        expectedCoords: { x: 28, y: 10 },
+      }).some((e) => /shifted playerCoords/.test(e)),
+    ).toBe(true);
+    expect(
+      evaluateBattleOutroFastDismissProbe({
+        key: 'Enter',
+        beforeDom,
+        afterDom: cleanAfterDom,
+        prefix: '[r74/badCoords] ',
+        expectedCoords: { x: Number.NaN, y: 10 },
+      }).some((e) => /unreadable expectedCoords/.test(e)),
+    ).toBe(true);
+
+    // Hostile/null/Array/revoked Proxy beforeDom & afterDom fail closed without throwing and preserve prefix
+    const { proxy: revokedBeforeDom, revoke: revokeBeforeDom } = Proxy.revocable(beforeDom, {});
+    revokeBeforeDom();
+    const { proxy: revokedAfterDom, revoke: revokeAfterDom } = Proxy.revocable(cleanAfterDom, {});
+    revokeAfterDom();
+    for (const [bDom, aDom] of [
+      [null as unknown as DomSnapshot, cleanAfterDom],
+      [beforeDom, [] as unknown as DomSnapshot],
+      [revokedBeforeDom, cleanAfterDom],
+      [beforeDom, revokedAfterDom],
+    ] as const) {
+      let errs: string[] = [];
+      expect(() => {
+        errs = evaluateBattleOutroFastDismissProbe({
+          key: 'Space',
+          beforeDom: bDom,
+          afterDom: aDom,
+          prefix: '[r74/hostile] ',
+        });
+      }).not.toThrow();
+      expect(errs.some((e) => e.includes('[r74/hostile]'))).toBe(true);
+    }
+
+    // 5. collectUnverifiedBattleOutroFastDismissErrors ([R82-5]): silent-skip completeness gate
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', [], {
+        screenshotsEnabled: false,
+        eligibleCount: 3,
+        outcome: 'victory',
+      }),
+    ).toEqual([]);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', [], {
+        screenshotsEnabled: true,
+        eligibleCount: 0,
+        outcome: 'gameover',
+      }),
+    ).toEqual([]);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', [], {
+        screenshotsEnabled: true,
+        eligibleCount: 3,
+        outcome: 'desync_aborted',
+      }),
+    ).toEqual([]);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', ['Space'], {
+        screenshotsEnabled: true,
+        eligibleCount: 1,
+        outcome: 'victory',
+      }),
+    ).toEqual([]);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', ['Space', 'Enter'], {
+        screenshotsEnabled: true,
+        eligibleCount: 3,
+        outcome: 'victory',
+      }),
+    ).toEqual([]);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', [], {
+        screenshotsEnabled: true,
+        eligibleCount: 1,
+        outcome: 'victory',
+      }).some((e) => /verified 0\/1/.test(e)),
+    ).toBe(true);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', ['Space'], {
+        screenshotsEnabled: true,
+        eligibleCount: 2,
+        outcome: 'victory',
+      }).some((e) => /verified 1\/2/.test(e) && e.includes('Enter')),
+    ).toBe(true);
+    // Duplicate key ['Space', 'Space'] MUST NOT satisfy 2-key coverage
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', ['Space', 'Space'], {
+        screenshotsEnabled: true,
+        eligibleCount: 2,
+        outcome: 'victory',
+      }).some((e) => /verified 1\/2/.test(e)),
+    ).toBe(true);
+    // Hostile/revoked/sparse inputs fail closed without throwing
+    const { proxy: revokedKeys, revoke: revokeKeys } = Proxy.revocable(['Space', 'Enter'], {});
+    revokeKeys();
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', revokedKeys as unknown as ('Space' | 'Enter')[], {
+        screenshotsEnabled: true,
+        eligibleCount: 2,
+        outcome: 'victory',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', new Array(1e8) as unknown as ('Space' | 'Enter')[], {
+        screenshotsEnabled: true,
+        eligibleCount: 2,
+        outcome: 'victory',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      collectUnverifiedBattleOutroFastDismissErrors('run1', ['Space', 'Enter'], {
+        screenshotsEnabled: 'yes' as unknown as boolean,
+        eligibleCount: 2,
+        outcome: 'victory',
+      }).length,
+    ).toBeGreaterThan(0);
+
+    // 6. Clean 60Hz zero timing perturbation + dual-anchor/blur/deadline-cap guards ([R82-1/2/6])
+    const playthroughSrc = fs.readFileSync(
+      path.resolve(REPO_ROOT, 'tools/playtest/playthrough.ts'),
+      'utf8',
+    );
+    expect(playthroughSrc).toContain(
+      'await sleep(canExerciseFastDismiss && !fastDismissHandledThisBattle ? 25 : 30);',
+    );
+    expect(playthroughSrc).toContain('outroEarliestStartMs + fastDismissWindow.baseOutroMs - 60');
+    expect(playthroughSrc).toContain('!hasOpenBlockingDomModal(lastOutroDom)');
+    expect(playthroughSrc).toContain('typeof active.blur === "function"');
+
+    // 6. Batch 13T–13U & [R169-Play-Core-1] r142-clean/r142-vis full-truth PLAYTEST.md sync ([R82-8])
+    {
+      const r74PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+      expect(r74PlaytestMd).toContain('7902a364');
+      expect(r74PlaytestMd).toContain('35c27040');
+      expect(r74PlaytestMd).toContain('73905ba1');
+      expect(r74PlaytestMd).toContain('`18728e56-dirty` = Batch 13T `7902a364` + `R73 73905ba1` + `R74`，早于 Batch 13U `35c27040`');
+      expect(r74PlaytestMd).toContain('[R169-Play-Core-1]');
+      expect(r74PlaytestMd).toContain('r142-clean');
+      expect(r74PlaytestMd).toContain('r142-vis');
+      expect(r74PlaytestMd).toContain('battleOutroFastDismissKeysVerified');
+      expect(r74PlaytestMd).toContain('#63');
+      const r74TestFileCount = Number.parseInt(
+        /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r74PlaytestMd)?.[1] ?? '0',
+        10,
+      );
+      expect(r74TestFileCount).toBeGreaterThanOrEqual(927);
+      const diskShotsR74 = fs
+        .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+        .filter((f) => f.toLowerCase().endsWith('.png'));
+      expect(auditPlaytestDocSyntax(r74PlaytestMd, diskShotsR74, { repoRoot: REPO_ROOT })).toEqual([]);
     }
   });
 });

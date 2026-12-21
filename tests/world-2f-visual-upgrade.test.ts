@@ -892,7 +892,7 @@ describe('Commit 144 — 2F「残碑回廊」Visual Upgrade & Non-Grid Lookup', 
   it('4. [WORLD-VIS-2F] enriches 2F vignette with cold silver-jade mist stops (accentMid/accentDark) while keeping 1F/3F/4F/5F untouched, zero WITH_ALPHA_CACHE churn, zero static rebakes, and saveDepth === 0', () => {
     const p2 = FLOOR_THEMES[2].palette;
     const expectedF2MistMid = withAlpha(p2.accentMid, 0.035);
-    const expectedF2MistDark = withAlpha(p2.accentDark, 0.12);
+    const expectedF2MistDark = withAlpha(p2.accentDark, 0.1);
 
     // 4a. Direct fallback path (no DOM): capture vignette radial gradient stops across all 5 floors
     const vignetteByFloor = new Map<FloorNumber, readonly string[]>();
@@ -920,7 +920,7 @@ describe('Commit 144 — 2F「残碑回廊」Visual Upgrade & Non-Grid Lookup', 
       const p = FLOOR_THEMES[floor].palette;
       const stops = vignetteByFloor.get(floor) ?? [];
       expect(stops.some((s) => s.includes(withAlpha(p.accentMid, 0.035))), `${floor}F must stay untouched`).toBe(false);
-      expect(stops.some((s) => s.includes(withAlpha(p.accentDark, 0.12))), `${floor}F must stay untouched`).toBe(false);
+      expect(stops.some((s) => s.includes(withAlpha(p.accentDark, 0.1))), `${floor}F must stay untouched`).toBe(false);
       if (floor === 5) {
         expect(stops).toEqual([
           `0:${withAlpha(p.abyssBg, 0)}`,

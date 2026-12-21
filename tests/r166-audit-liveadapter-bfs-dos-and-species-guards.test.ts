@@ -9,6 +9,7 @@ import {
   getCachedAffixIds,
   getCachedPrimaryFoeStatusChips,
   resolveExploreClickAction,
+  resolveExploreEmptyInteractWhisper,
 } from '../src/scenes/exploreSceneHelpers';
 import {
   createRun,
@@ -1237,6 +1238,105 @@ describe('[R167-6][P2] & [R167-7][P2] 60Hz frozen affix/status ViewModel fast-pa
       });
       expect(action, `${c.listKey}.${c.flagKey} throwing getter must fail closed`).toBeNull();
     }
+  });
+
+  it('[6581c9e6 P1-3 & P2-3] single-reads enemy.uid in projectBattle, isolates distant corrupted tiles from BFS box, and suppresses empty-interact whisper on stairs_down when stairsPos is omitted', () => {
+    // [P1-3] Flipping boss enemy.uid getter ('boss_real_uid' on read #1, 'decoy_uid' on reads #2+)
+    // MUST be read only ONCE so boss identity, instanceId, and phase-lock stay consistent!
+    const baseBattle = enterFirstBattle(20261669);
+    const foe0 = baseBattle.battle!.enemies[0]!;
+    let uidReads = 0;
+    const flippingBoss: Record<string, unknown> = { ...foe0 };
+    Object.defineProperty(flippingBoss, 'uid', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        uidReads += 1;
+        return uidReads === 1 ? 'boss_real_uid' : 'decoy_uid';
+      },
+    });
+    const vmBossUid = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        battle: {
+          ...baseBattle.battle!,
+          isBoss: true,
+          pactTargetUid: 'boss_real_uid',
+          enemies: [flippingBoss as unknown as CreatureInstance],
+          bossState: {
+            archetypeId: 'f3_corrode_kiln',
+            bossUid: 'boss_real_uid',
+            phase: 1,
+            maxPhases: 2,
+            charge: null,
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            elementShiftIndex: 0,
+            interruptedCount: 0,
+            ultimatesUnleashed: 0,
+          } as unknown as NonNullable<RunState['battle']>['bossState'],
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(uidReads).toBe(1);
+    expect(vmBossUid.battle?.foes[0]?.instanceId).toBe('boss_real_uid');
+    expect(vmBossUid.battle?.foes[0]?.isBoss).toBe(true);
+    expect(vmBossUid.battle?.foes[0]?.bondStatusBadge?.label).toBe('待入终阶');
+
+    // [P2-3a] Distant corrupted null tile at (9,9) outside [0..2]x[0..5] box must NOT suppress valid nearby approach whisper
+    const grid10 = makeFloorGrid(20261670, 10, 10, { x: 1, y: 1 });
+    const tiles10 = [...grid10.dungeon.tiles] as unknown[];
+    tiles10[9 * 10 + 9] = null;
+    const encNear: EncounterNode = {
+      id: 'enc_r166_p23_near',
+      speciesId: 'corrode_moss',
+      tier: 'common',
+      pos: { x: 1, y: 4 },
+      aiState: 'chasing',
+      aggroRadius: 6,
+      resolved: false,
+    };
+    const vmNear = projectRunStateToViewModel(
+      {
+        ...grid10,
+        tick: 55,
+        dungeon: {
+          ...grid10.dungeon,
+          tiles: tiles10 as unknown as DungeonFloor['tiles'],
+          encounters: [encNear],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: encNear.id,
+            from: { x: 1, y: 5 },
+            to: { x: 1, y: 4 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmNear.latestEventLine).toContain('逼近');
+    expect(vmNear.latestEventLine).toContain('距 3 格');
+
+    // [P2-3b] resolveExploreEmptyInteractWhisper with stairsPos=undefined while standing on stairs_down tile returns null
+    const grid5 = makeFloorGrid(20261671, 5, 5, { x: 2, y: 2 });
+    const tiles5 = [...grid5.dungeon.tiles];
+    tiles5[2 * 5 + 2] = 'stairs_down';
+    const onStairsState: RunState = {
+      ...grid5,
+      tick: 21,
+      dungeon: {
+        ...grid5.dungeon,
+        tiles: tiles5,
+        stairsUnlocked: true,
+        stairsPos: undefined as unknown as DungeonFloor['stairsPos'],
+      },
+      lastEvents: [{ type: 'interacted' } as unknown as SimEvent],
+    };
+    expect(resolveExploreEmptyInteractWhisper(onStairsState, onStairsState)).toBeNull();
   });
 });
 

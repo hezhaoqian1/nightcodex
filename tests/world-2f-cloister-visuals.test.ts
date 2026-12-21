@@ -573,7 +573,7 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
   it('emits recessed dark pediment backing, celadon-lichen patina wash/bar/catchlight, and upper-right cleavage notch distinct from variant=0 and all 10 floor reliefs', () => {
     const theme2 = FLOOR_THEMES[2];
     const p2 = theme2.palette;
-    const backingStyle = withAlpha(p2.wallShadowInk, 0.42);
+    const plaqueBackingStyle = '#135243';
     const frameStyle = withAlpha(p2.wallShadowInk, 0.72);
     const patinaWashStyle = withAlpha('#1C2C21', 0.38);
     const patinaMidStyle = withAlpha('#314939', 0.34);
@@ -596,9 +596,10 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
     expect(rec0.strokeCount()).toBe(2);
     expect(rec0.styles).toEqual([withAlpha(p2.wallTrimStrong, 0.3), frameStyle]);
 
-    // 2. Variant=1 carved broken-stele pediment emits recessed dark backing + celadon-lichen accents + cleavage notch.
+    // 2. Variant=1 carved broken-stele pediment emits opaque celadon pediment plaque (R64 [64.2] dead wallShadowInk@0.42 removed) + celadon-lichen accents + cleavage notch.
     expect(rec1.ops.join('|')).not.toBe(rec0.ops.join('|'));
-    expect(rec1.styles.includes(backingStyle), '2F v1 must fill recessed dark pediment backing (wallShadowInk@0.42)').toBe(true);
+    expect(rec1.styles.includes(plaqueBackingStyle), '2F v1 must fill opaque celadon pediment plaque (#135243)').toBe(true);
+    expect(rec1.styles.includes(withAlpha(p2.wallShadowInk, 0.42)), '2F v1 retires dead wallShadowInk@0.42 fill').toBe(false);
     expect(rec1.styles.includes(patinaWashStyle), '2F v1 must paint celadon-lichen patina wash (accentDark@0.38)').toBe(true);
     expect(rec1.styles.includes(patinaMidStyle), '2F v1 must draw celadon-lichen crown bar/arch (accentMid@0.34)').toBe(true);
     expect(rec1.styles.includes(patinaBrightStyle), '2F v1 must draw subtle celadon catchlight (accentBright@0.28)').toBe(true);
@@ -610,7 +611,7 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
       rec1.styles.some((s) => s.startsWith(trimSubtlePrefix)),
       '2F v1 must pair cleavage notch with subtle wallTrimSubtle bevel',
     ).toBe(true);
-    expect(rec1.arcs.some((a) => a.mode === 'fill' && a.style === backingStyle), '2F v1 recessed backing must include arched stele crown').toBe(true);
+    expect(rec1.arcs.some((a) => a.mode === 'fill' && a.style === plaqueBackingStyle), '2F v1 celadon pediment plaque must include arched stele crown').toBe(true);
     expect(rec1.arcs.some((a) => a.mode === 'stroke' && a.style === frameStyle), '2F v1 outer carved frame must include arched stele crown').toBe(true);
 
     // 3. Non-binary variants (-1, 2, NaN) resolve deterministically to variant=1.
@@ -1100,8 +1101,8 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
     const accentMidRgb = hexToRgb('#314939');
     const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
     const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
-    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.04);
-    const filletStyle = withAlpha(p2.wallTrimSubtle, 0.09);
+    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.018);
+    const filletStyle = withAlpha(p2.wallTrimSubtle, 0.037);
     const floorBaseRgb = hexToRgb(p2.floorBase);
     const floorWashRgb = hexToRgb(p2.floorWash);
     const wash78Rgb = blendOverRgb(p2.floorWash, floorBaseRgb, 0.78);

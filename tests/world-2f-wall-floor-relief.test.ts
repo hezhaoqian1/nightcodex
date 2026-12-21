@@ -1544,7 +1544,7 @@ describe('[Commit 203][WORLD-VIS-2F-WALL-FLOOR-RELIEF] 2F Wall-Floor Relief & Ar
   it('3. fills plain 2F flagstone bezel depression with solid p.floorBase (#0C130A) right before bezel catchlight (>=16px, gated <16px), preserves allRoomRgba <= 24, and leaks 0 frost-aqua across 2F static stone', () => {
     const theme2 = FLOOR_THEMES[2];
     const p2 = theme2.palette;
-    const bezelCatchlight = withAlpha(p2.wallTrimSubtle, 0.1);
+    const bezelCatchlight = withAlpha(p2.wallTrimSubtle, 0.01);
     const plaqueFill = withAlpha(p2.floorWash, 0.84);
 
     const frostHexes = [p2.accentDark, p2.accentMid, p2.accentBright] as const;

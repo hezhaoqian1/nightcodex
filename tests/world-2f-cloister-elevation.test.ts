@@ -1255,9 +1255,9 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
       const atmo3Check = minContrast20(atmo3);
       expect(atmo3Check.minCr, `2F ${name}+3L atmo minCR20=${atmo3Check.minCr.toFixed(2)} >= 4.5`).toBeGreaterThanOrEqual(4.5);
 
-      // Jade veil (cold & warm oasis blend w in [0..1] @ peak 0.74) + 3-layer stack (N/P/D/T L <= 0.022)
+      // Jade veil (live asymmetric cold 0.28*(1-w) + warm oasis 0.50*w for w in [0..1]) + 3-layer stack (N/P/D/T L <= 0.022)
       for (const w of [0, 0.25, 0.5, 0.75, 1] as const) {
-        const veiled = blendRgb(blendRgb(warmVeilRgb, coldVeilRgb, w), bgRgb, 0.74);
+        const veiled = blendRgb(warmVeilRgb, blendRgb(coldVeilRgb, bgRgb, 0.28 * (1 - w)), 0.5 * w);
         const veiledAtmo = apply3LayerAtmo(veiled);
         expect(maxLum4(veiledAtmo), `2F ${name}+veil(w=${w})+3L maxL(N/P/D/T) <= 0.022`).toBeLessThanOrEqual(0.022);
         const vCheck = minContrast20(veiledAtmo);
@@ -1273,14 +1273,14 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
       }
 
       // 8-stack seam+lichen (dark16 -> mid08 -> dark12 x3 -> mid04 x2 -> bright04)
-      let stack8 = blendRgb(mossDarkRgb, bgRgb, 0.16);
-      stack8 = blendRgb(mossMidRgb, stack8, 0.08);
-      stack8 = blendRgb(mossDarkRgb, stack8, 0.12);
-      stack8 = blendRgb(mossDarkRgb, stack8, 0.12);
-      stack8 = blendRgb(mossDarkRgb, stack8, 0.12);
-      stack8 = blendRgb(mossMidRgb, stack8, 0.04);
-      stack8 = blendRgb(mossMidRgb, stack8, 0.04);
-      stack8 = blendRgb(mossBrightRgb, stack8, 0.04);
+      let stack8 = blendRgb(mossDarkRgb, bgRgb, 0.014);
+      stack8 = blendRgb(mossMidRgb, stack8, 0.006);
+      stack8 = blendRgb(mossDarkRgb, stack8, 0.01);
+      stack8 = blendRgb(mossDarkRgb, stack8, 0.01);
+      stack8 = blendRgb(mossDarkRgb, stack8, 0.01);
+      stack8 = blendRgb(mossMidRgb, stack8, 0.004);
+      stack8 = blendRgb(mossMidRgb, stack8, 0.004);
+      stack8 = blendRgb(mossBrightRgb, stack8, 0.002);
       expect(rgbLuminance(stack8), `2F ${name}+8-stack L <= 0.022`).toBeLessThanOrEqual(0.022);
       const s8Check = minContrast20(stack8);
       expect(s8Check.minCr, `2F ${name}+8-stack minCR20=${s8Check.minCr.toFixed(2)} >= 4.5`).toBeGreaterThanOrEqual(4.5);
@@ -1289,6 +1289,14 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
       const litFloorLum = rgbLuminance(addLightRgb(bgRgb, amberRgb, 0.209));
       expect(litFloorLum, `2F ${name}+Pass3@0.209 L=${litFloorLum.toFixed(5)} < litWallCap=${litWallCapLum.toFixed(5)}`).toBeLessThan(litWallCapLum);
     }
+
+    // Commit 222 regression lock: live cold veil @0.28 preserves >= 12.0 Y & >= 2.0x celadon-vs-obsidian bay relief
+    const coldVeiledCel = blendRgb(coldVeilRgb, hexToRgb(STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon), 0.28);
+    const coldVeiledInk = blendRgb(coldVeilRgb, inkRgb, 0.28);
+    const coldVeiledBayDeltaY = rgbRec709Y(coldVeiledCel) - rgbRec709Y(coldVeiledInk);
+    const coldVeiledBayRatio = rgbRec709Y(coldVeiledCel) / rgbRec709Y(coldVeiledInk);
+    expect(coldVeiledBayDeltaY, `2F cold-veiled bay deltaY=${coldVeiledBayDeltaY.toFixed(2)} >= 12.0 Y`).toBeGreaterThanOrEqual(12.0);
+    expect(coldVeiledBayRatio, `2F cold-veiled bay ratio=${coldVeiledBayRatio.toFixed(2)}x >= 2.0x`).toBeGreaterThanOrEqual(2.0);
 
     // Wall pigments clear 2F wallRimColor (#B8C6B6) >= 4.5:1 across Normal + Machado P/D/T
     const wallRimRgb = hexToRgb(p2.wallRimColor);
@@ -1313,7 +1321,7 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
     const jadeFillet = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleJadeFillet;
     const sunkenInk = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.sunkenInkSlate;
     const plaqueFill = withAlpha(p2.floorWash, 0.84);
-    const plainBezelStyle = withAlpha(p2.wallTrimSubtle, 0.1);
+    const plainBezelStyle = withAlpha(p2.wallTrimSubtle, 0.01);
     const wallCapLum = relativeLuminance(p2.wallCap);
 
     // 2a. Structural geometry & existing fillRect preservation across positive & negative 8x8 grids
@@ -1549,12 +1557,12 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
     const celRgbR = hexToRgb(STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon);
     const sampleBevelRec = createVectorRecorder();
     drawThemedFloorSurface(sampleBevelRec.ctx, theme2, 5, 1, 0, 0, 48, 'none');
-    expect(sampleBevelRec.styles.includes(withAlpha(p2.wallTrimSubtle, 0.05))).toBe(true);
+    expect(sampleBevelRec.styles.includes(withAlpha(p2.wallTrimSubtle, 0.006))).toBe(true);
     expect(sampleBevelRec.styles.includes(withAlpha(p2.wallTrimSubtle, 0.12))).toBe(false);
     const plaqueTripleCross = blendRgb(
       trimStrRgbR,
-      blendRgb(trimStrRgbR, blendRgb(trimSubRgbR, celRgbR, 0.05), 0.02),
-      0.07,
+      blendRgb(trimStrRgbR, blendRgb(trimSubRgbR, celRgbR, 0.006), 0.006),
+      0.005,
     );
     expect(maxLum4Room(plaqueTripleCross), '[61.1] 2F plaque triple-crossing maxL(N/P/D/T) <= 0.022').toBeLessThanOrEqual(0.022);
     expect(minContrast20(plaqueTripleCross).minCr, '[61.1] 2F plaque triple-crossing minCR20 >= 4.50').toBeGreaterThanOrEqual(4.5);
@@ -1788,7 +1796,7 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
       }
       return hi;
     };
-    expect(corrTrimTokens.has(withAlpha(p2.wallTrimSubtle, 0.09)), '2F corr inner fillet uses wallTrimSubtle@0.09').toBe(true);
+    expect(corrTrimTokens.has(withAlpha(p2.wallTrimSubtle, 0.037)), '2F corr inner fillet uses wallTrimSubtle@0.037').toBe(true);
     expect(corrTrimTokens.has(withAlpha(p2.wallTrimSubtle, 0.11)), '2F corr retires wallTrimSubtle@0.11').toBe(false);
     const trimSubRgbC = hexToRgb(p2.wallTrimSubtle);
     const trimStrRgbC = hexToRgb(p2.wallTrimStrong);
@@ -1796,7 +1804,7 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
       ['steleBayCeladon', hexToRgb(STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon)],
       ['floorWash', hexToRgb(p2.floorWash)],
     ] as const) {
-      const v0Cross = blendRgb(trimStrRgbC, blendRgb(trimSubRgbC, subRgb, 0.09), 0.06);
+      const v0Cross = blendRgb(trimStrRgbC, blendRgb(trimSubRgbC, subRgb, 0.037), 0.001);
       expect(maxLum4Corr(v0Cross), `[61.1] 2F V0 fillet+v0Frac over ${subName} maxL(N/P/D/T) <= 0.022`).toBeLessThanOrEqual(0.022);
       expect(minContrast20(v0Cross).minCr, `[61.1] 2F V0 fillet+v0Frac over ${subName} minCR20 >= 4.50`).toBeGreaterThanOrEqual(4.5);
     }
@@ -1820,7 +1828,7 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
     const celadonPlaque = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.wallCeladonPlaque;
     const obsidianCore = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.wallObsidianCore;
     const backingStyle = withAlpha(p2.wallShadowInk, 0.42);
-    const corniceStyle = withAlpha(p2.wallTrimStrong, 0.68);
+    const corniceStyle = withAlpha(p2.wallTrimStrong, 0.4);
     const frameStyle = withAlpha(p2.wallShadowInk, 0.72);
 
     // 4a. v0 stays 100% bit-identical
@@ -1831,7 +1839,8 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
     expect(v0Rec.styles.includes(celadonPlaque)).toBe(false);
     expect(v0Rec.styles.includes(obsidianCore)).toBe(false);
 
-    // 4b. v1 emits celadonPlaque & obsidianCore after backingStyle & before moss patina / cornice / frame
+    // 4b. v1 retires dead wallShadowInk@0.42 fill under opaque celadonPlaque (R64 [64.2]) & emits
+    //     celadonPlaque -> obsidianCore -> moss patina -> capped cornice@0.40 -> frame
     const v1Rec = createVectorRecorder();
     drawThemedWallCapRelief(v1Rec.ctx, theme2, 0, 0, 48, 48 * 0.68, 1, 1);
     expect(v1Rec.getSaveDepth()).toBe(0);
@@ -1841,9 +1850,9 @@ describe('[Commit 221][WORLD-VIS-2F-CLOISTER-ELEVATION][WORLD-AUD-61.1] 2F Broke
     const idxCore = v1Rec.styles.indexOf(obsidianCore);
     const idxCornice = v1Rec.styles.indexOf(corniceStyle);
     const idxFrame = v1Rec.styles.indexOf(frameStyle);
-    expect(idxBack).toBe(0);
-    expect(idxPlaque).toBe(1);
-    expect(idxCore).toBe(2);
+    expect(idxBack).toBe(-1);
+    expect(idxPlaque).toBe(0);
+    expect(idxCore).toBe(1);
     expect(idxCornice).toBeGreaterThan(idxCore);
     expect(idxFrame).toBeGreaterThan(idxCornice);
 

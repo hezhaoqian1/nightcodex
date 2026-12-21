@@ -3986,6 +3986,7 @@ function resolveBossBattleTacticalHintImpl(
     return activeMemberUidSnap;
   };
   let activeMemberMaxHpSnap: number | null | undefined;
+  let activeMemberMaxHpThrew = false;
   const getActiveMemberMaxHp = (): number | null => {
     if (activeMemberMaxHpSnap === undefined) {
       try {
@@ -3995,6 +3996,7 @@ function resolveBossBattleTacticalHintImpl(
             ? rawMaxHp
             : null;
       } catch {
+        activeMemberMaxHpThrew = true;
         activeMemberMaxHpSnap = null;
       }
     }
@@ -7122,6 +7124,7 @@ function resolveBossBattleTacticalHintImpl(
     !activeFainted &&
     activeMemberHp !== null &&
     activeMemberHp > 0 &&
+    (getActiveMemberMaxHp() !== null || activeMemberMaxHpThrew) &&
     activeViewGlobal != null
   ) {
     let rawEotWarning: unknown = undefined;
