@@ -256,7 +256,7 @@ function isFocusableLike(value: unknown): value is FocusableLike {
 }
 
 const MAX_SHRINE_TRIM_SCAN = 1024;
-const MAX_SHRINE_EFFECT_SCAN_LEN = 1024;
+const MAX_SHRINE_EFFECT_SCAN_LEN = 65_536;
 const MAX_SHRINE_TOKEN_SPANS = 16;
 
 function isShrineWsCode(code: number): boolean {

@@ -379,9 +379,9 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-const MAX_ELITE_TOKEN_SCAN_LEN = 512;
+const MAX_ELITE_TOKEN_SCAN_LEN = 65_536;
 const MAX_ELITE_TOKEN_SPANS = 16;
-const MAX_ELITE_COPY_LEN = 512;
+const MAX_ELITE_COPY_LEN = 65_536;
 const MAX_ELITE_TRIM_SCAN = 1024;
 
 function isEliteWsCode(code: number): boolean {
