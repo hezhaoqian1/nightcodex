@@ -1839,6 +1839,379 @@ describe('Wave R150-UX: computeUnitEotWarning Enemy on_turn_end Damaging Passive
       const vmBoth = projectRunStateToViewModel(stBoth, { content: echoPack });
       expect(vmBoth.party[0]?.eotWarning?.echoDamage).toBe(15);
       expect(vmBoth.party[0]?.eotWarning?.lethalRisk).toBe(true);
+
+      // Case C: explicit getter counter verifying single-read of unit.statuses inside computeUnitEotWarning (1-member party)
+      const stFast = makeCustomBattleState(base, {
+        partyOverrides: [
+          {
+            hp: 40,
+            maxHp: 80,
+            shield: 0,
+            def: 8,
+            element: 'earth',
+            row: 'front',
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+          },
+        ],
+        enemies: [
+          makeNonAttackingFoe(base.battle!.enemies[0]!, {
+            uid: 'foe_r150_p22_single_read',
+            skillIds: ['seal_bulwark'],
+            statuses: [{ id: 'pending_echo', stacks: 6, duration: 1 }],
+          }),
+        ],
+      });
+      let eotStatusesReads = 0;
+      const origStatuses = stFast.party.members[0]!.statuses;
+      const trackedActive: CreatureInstance = { ...stFast.party.members[0]! };
+      Object.defineProperty(trackedActive, 'statuses', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          const stack = new Error().stack ?? '';
+          if (
+            stack.includes('computeUnitEotWarning') ||
+            stack.includes('simulateEnemyTurnEndPassivesForWarning')
+          ) {
+            eotStatusesReads += 1;
+          }
+          return origStatuses;
+        },
+      });
+      const stTracked: RunState = {
+        ...stFast,
+        party: { ...stFast.party, activeIndex: 0, members: [trackedActive] },
+      };
+      const vmTracked = projectRunStateToViewModel(stTracked, { content: CONTENT_PACK });
+      expect(vmTracked.party[0]?.eotWarning?.corrodeDamage).toBe(5);
+      expect(vmTracked.party[0]?.eotWarning?.echoDamage).toBe(6);
+      expect(eotStatusesReads).toBe(1);
+    });
+
+    it('[6581c9e6 R2-P1-1] runs sim when enemy has on_turn_end strip_shield + on_break (uni_root_crack) even with pending_echo === 0', () => {
+      const base = enterFirstBattle(1506585);
+      const stripOnlySkill: SkillDef = {
+        id: 'r150_6581_r2_strip_only_eot',
+        name: '裂盾残响',
+        description: 'test',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'strip_shield',
+        power: 10,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'strip_shield', power: 10 }],
+      };
+      const packWithStrip: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, stripOnlySkill],
+      };
+      const foe = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_r2_p11',
+        clan: 'seal',
+        element: 'earth',
+        atk: 16,
+        skillIds: ['seal_bulwark', stripOnlySkill.id, 'uni_root_crack'],
+        statuses: [],
+      });
+      const st = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 10, maxHp: 80, shield: 5, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foe],
+      });
+      const after = runPureTurnEndStep(st, packWithStrip);
+      expect(after.party.members[0]!.hp).toBe(0);
+
+      const vm = projectRunStateToViewModel(st, { content: packWithStrip });
+      expect(vm.party[0]?.eotWarning).toBeDefined();
+      expect(vm.party[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vm.party[0]?.eotWarning?.badgeLabel).toBe('末·致死!');
+      expect(vm.party[0]?.eotWarning?.totalDamage).toBeGreaterThanOrEqual(10);
+      expect(vm.party[0]?.eotWarning?.tooltip).toContain('裂石断根');
+    });
+
+    it('[6581c9e6 R2-P1-2] boss corrode phase transition preserves weakness (清异留弱) and cleanses pending_echo on sim & fast path (f3_abyss, f5_abyss_fume, f5_warden_brazier)', () => {
+      const base = enterFirstBattle(1506586);
+      const bossMaxHp = 200;
+      const p2Thresh = Math.floor((bossMaxHp * 7000) / 10000);
+
+      // (A) Real 3F Boss f3_abyss P1->P2: retains corrode_seep AND preserves weakness: 5 (-60% dmg)
+      const f3Boss = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'boss_f3_abyss_r2_p12',
+        speciesId: 'corrode_abyss',
+        clan: 'corrode',
+        element: 'water',
+        hp: p2Thresh + 3,
+        maxHp: bossMaxHp,
+        shield: 0,
+        atk: 18,
+        weakness: 5,
+        skillIds: ['seal_bulwark', 'corrode_seep'],
+        statuses: [
+          { id: 'corrode', stacks: 10, duration: 10 },
+          { id: 'weakness', stacks: 5, duration: 5 },
+        ],
+      });
+      const makeF3State = (activeHp: number): RunState => {
+        const stF3Base = makeCustomBattleState(base, {
+          partyOverrides: [
+            { hp: activeHp, maxHp: 80, shield: 0, def: 8, element: 'fire', row: 'front', atk: 1 },
+            { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+          ],
+          enemies: [f3Boss],
+          bossState: {
+            archetypeId: 'f3_abyss',
+            bossUid: f3Boss.uid,
+            phase: 1,
+            maxPhases: 3,
+            phaseThresholdsBp: [7000, 3500],
+            charge: null,
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            elementShiftIndex: 0,
+            interruptedCount: 0,
+            ultimatesUnleashed: 0,
+          } as unknown as NonNullable<RunState['battle']>['bossState'],
+        });
+        return {
+          ...stF3Base,
+          floor: 3,
+          battle: { ...stF3Base.battle!, isBoss: true },
+        };
+      };
+      const probeF3After = runPureTurnEndStep(makeF3State(60), CONTENT_PACK);
+      expect(probeF3After.battle?.bossState?.phase).toBe(2);
+      const actualF3Loss = 60 - probeF3After.party.members[0]!.hp;
+      expect(actualF3Loss).toBeGreaterThan(0);
+
+      // Set hp = actualF3Loss + 1 -> survives at 1 HP in step(), must NOT emit false-lethal!
+      const stF3 = makeF3State(actualF3Loss + 1);
+      const afterF3 = runPureTurnEndStep(stF3, CONTENT_PACK);
+      expect(afterF3.party.members[0]!.hp).toBe(1);
+      const vmF3 = projectRunStateToViewModel(stF3, { content: CONTENT_PACK });
+      expect(vmF3.party[0]?.eotWarning?.totalDamage).toBe(actualF3Loss);
+      expect(vmF3.party[0]?.eotWarning?.lethalRisk).toBe(false);
+
+      // (B) Real 5F Boss f5_abyss_fume P1->P2: drops corrode_seep AND cleanses pending_echo
+      const f5Fume = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'boss_f5_fume_r2_p12',
+        speciesId: 'corrode_fume',
+        clan: 'corrode',
+        element: 'water',
+        hp: p2Thresh + 3,
+        maxHp: bossMaxHp,
+        shield: 0,
+        atk: 18,
+        skillIds: ['seal_bulwark', 'corrode_seep'],
+        statuses: [
+          { id: 'corrode', stacks: 10, duration: 10 },
+          { id: 'pending_echo', stacks: 15, duration: 1 },
+        ],
+      });
+      const stF5FumeBase = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 10, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'front', atk: 1 },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [f5Fume],
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: f5Fume.uid,
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [7000, 3500],
+          charge: null,
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          elementShiftIndex: 0,
+          interruptedCount: 0,
+          ultimatesUnleashed: 0,
+        } as unknown as NonNullable<RunState['battle']>['bossState'],
+      });
+      const stF5Fume: RunState = {
+        ...stF5FumeBase,
+        floor: 5,
+        battle: { ...stF5FumeBase.battle!, isBoss: true },
+      };
+      const afterF5Fume = runPureTurnEndStep(stF5Fume, CONTENT_PACK);
+      expect(afterF5Fume.battle?.bossState?.phase).toBe(2);
+      expect(afterF5Fume.party.members[0]!.hp).toBe(10);
+      const vmF5Fume = projectRunStateToViewModel(stF5Fume, { content: CONTENT_PACK });
+      expect(vmF5Fume.party[0]?.eotWarning).toBeUndefined();
+
+      // (C) Real 5F Boss f5_warden_brazier P1->P2 (fast path: no on_turn_end damage passive): cleanses pending_echo
+      const f5Brazier = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'boss_f5_brazier_r2_p12',
+        speciesId: 'ember_brazier',
+        clan: 'ember',
+        element: 'fire',
+        hp: p2Thresh + 3,
+        maxHp: bossMaxHp,
+        shield: 0,
+        atk: 18,
+        skillIds: ['seal_bulwark'],
+        statuses: [
+          { id: 'corrode', stacks: 10, duration: 10 },
+          { id: 'pending_echo', stacks: 15, duration: 1 },
+        ],
+      });
+      const stF5BrazierBase = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 10, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'front', atk: 1 },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [f5Brazier],
+        bossState: {
+          archetypeId: 'f5_warden_brazier',
+          bossUid: f5Brazier.uid,
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [7000, 3500],
+          charge: null,
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          elementShiftIndex: 0,
+          interruptedCount: 0,
+          ultimatesUnleashed: 0,
+        } as unknown as NonNullable<RunState['battle']>['bossState'],
+      });
+      const stF5Brazier: RunState = {
+        ...stF5BrazierBase,
+        floor: 5,
+        battle: { ...stF5BrazierBase.battle!, isBoss: true },
+      };
+      const afterF5Brazier = runPureTurnEndStep(stF5Brazier, CONTENT_PACK);
+      expect(afterF5Brazier.battle?.bossState?.phase).toBe(2);
+      expect(afterF5Brazier.party.members[0]!.hp).toBe(10);
+      const vmF5Brazier = projectRunStateToViewModel(stF5Brazier, { content: CONTENT_PACK });
+      expect(vmF5Brazier.party[0]?.eotWarning).toBeUndefined();
+    });
+
+    it('[6581c9e6 R2-P2-1] avoids double-counting enemy pending_echo across fainted active & promoted bench when passiveMask === 0 (Cases E & F)', () => {
+      const base = enterFirstBattle(1506587);
+
+      // Case E: 2 enemies with pending_echo: 10 each; active hp: 5 dies to foe0, promoted bench takes foe1 (10)
+      const foe0 = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_r2_p21_e0',
+        skillIds: ['seal_bulwark'],
+        statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+      });
+      const foe1 = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_r2_p21_e1',
+        row: 'back',
+        skillIds: ['seal_bulwark'],
+        statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+      });
+      const stE = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 5, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foe0, foe1],
+      });
+      const afterE = runPureTurnEndStep(stE, CONTENT_PACK);
+      expect(afterE.party.members[0]!.hp).toBe(0);
+      expect(afterE.party.members[1]!.hp).toBe(50);
+
+      const vmE = projectRunStateToViewModel(stE, { content: CONTENT_PACK });
+      expect(vmE.party[0]?.eotWarning?.echoDamage).toBe(10);
+      expect(vmE.party[0]?.eotWarning?.totalDamage).toBe(10);
+      expect(vmE.party[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vmE.party[1]?.eotWarning?.echoDamage).toBe(10);
+      expect(vmE.party[1]?.eotWarning?.totalDamage).toBe(10);
+
+      // Case F: active hp: 3 + 2 corrode (5 DoT -> dies to corrode); 1 enemy pending_echo: 10 hits promoted bench ONLY
+      const foeF = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_r2_p21_f0',
+        skillIds: ['seal_bulwark'],
+        statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+      });
+      const stF = makeCustomBattleState(base, {
+        partyOverrides: [
+          {
+            hp: 3,
+            maxHp: 80,
+            shield: 0,
+            def: 8,
+            element: 'earth',
+            row: 'front',
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+          },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foeF],
+      });
+      const afterF = runPureTurnEndStep(stF, CONTENT_PACK);
+      expect(afterF.party.members[0]!.hp).toBe(0);
+      expect(afterF.party.members[1]!.hp).toBe(50);
+
+      const vmF = projectRunStateToViewModel(stF, { content: CONTENT_PACK });
+      expect(vmF.party[0]?.eotWarning?.corrodeDamage).toBe(5);
+      expect(vmF.party[0]?.eotWarning?.echoDamage).toBe(0);
+      expect(vmF.party[0]?.eotWarning?.totalDamage).toBe(5);
+      expect(vmF.party[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vmF.party[1]?.eotWarning?.echoDamage).toBe(10);
+      expect(vmF.party[1]?.eotWarning?.totalDamage).toBe(10);
+    });
+
+    it('[6581c9e6 R2-P2-2] cascades on_break (uni_root_crack +2 vulnerable) immediately inside multi-effect on_turn_end passive before subsequent damage effect', () => {
+      const base = enterFirstBattle(1506588);
+      const comboSkill: SkillDef = {
+        id: 'r150_6581_r2_strip_then_dmg_eot',
+        name: '碎盾重锤',
+        description: 'test',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 10,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'strip_shield', power: 10 },
+          { kind: 'damage', power: 10 },
+        ],
+      };
+      const comboPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, comboSkill],
+      };
+      const foe = makeNonAttackingFoe(base.battle!.enemies[0]!, {
+        uid: 'foe_r150_r2_p22',
+        clan: 'seal',
+        element: 'earth',
+        atk: 16,
+        skillIds: ['seal_bulwark', comboSkill.id, 'uni_root_crack'],
+      });
+      const st = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: 60, maxHp: 80, shield: 5, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foe],
+      });
+      const after = runPureTurnEndStep(st, comboPack);
+      const actualLoss = 60 - after.party.members[0]!.hp;
+      expect(actualLoss).toBeGreaterThan(33);
+
+      const vm = projectRunStateToViewModel(st, { content: comboPack });
+      expect(vm.party[0]?.eotWarning?.totalDamage).toBe(actualLoss);
+      expect(vm.party[0]?.eotWarning?.netHpDamage).toBe(actualLoss);
+
+      // Exact lethal threshold at hp === actualLoss
+      const stLethal = makeCustomBattleState(base, {
+        partyOverrides: [
+          { hp: actualLoss, maxHp: 80, shield: 5, def: 8, element: 'earth', row: 'front' },
+          { hp: 60, maxHp: 80, shield: 0, def: 8, element: 'earth', row: 'back' },
+        ],
+        enemies: [foe],
+      });
+      const vmLethal = projectRunStateToViewModel(stLethal, { content: comboPack });
+      expect(vmLethal.party[0]?.eotWarning?.lethalRisk).toBe(true);
+      expect(vmLethal.party[0]?.eotWarning?.badgeLabel).toBe('末·致死!');
     });
   });
 });
