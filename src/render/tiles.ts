@@ -576,6 +576,14 @@ registerAlphaTableHexes([STELE_JADE_VEIL_COLD, STELE_JADE_VEIL_WARM_OASIS]);
  */
 export const CORRODE_TIDE_ABYSS_FILL = '#002048';
 registerAlphaTableHexes([CORRODE_TIDE_ABYSS_FILL]);
+/**
+ * 4F「蚀渊暗渠」Pass 2a `corrode_tide` subsurface sapphire-current swell (`#00206C`, H=222.2°, S=100%)
+ * and bioluminescent cyan-verdigris wave body / shoreline meniscus foam (`#4AEAD8`, H=173.3°, S=68.4%)
+ * ([WORLD-VIS-4F][Commit 223A]).
+ */
+export const CORRODE_TIDE_ABYSS_SWELL = '#00206C';
+export const CORRODE_TIDE_SURGE_FOAM = '#4AEAD8';
+registerAlphaTableHexes([CORRODE_TIDE_ABYSS_SWELL, CORRODE_TIDE_SURGE_FOAM]);
 
 const STELE_JADE_VEIL_COLD_ALPHA = 0.74;
 const STELE_JADE_VEIL_WARM_ALPHA = 0.72;
@@ -13782,6 +13790,176 @@ export function drawCorrodeTideOverlay(
   }
 }
 
+function traceCorrodeClippedHorizRect(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  yTop: number,
+  bandH: number,
+  cx: number,
+  cy: number,
+  clearRadius: number,
+): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(yTop) ||
+    !Number.isFinite(bandH) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(clearRadius) ||
+    x1 - x0 <= 0.5 ||
+    bandH <= 0
+  ) {
+    return;
+  }
+  const halfH = bandH * 0.5;
+  const dy = Math.abs(yTop + halfH - cy);
+  if (!Number.isFinite(dy)) {
+    return;
+  }
+  const perp = dy - halfH;
+  if (clearRadius <= 0 || perp >= clearRadius) {
+    traceRectOrFallbackEdges(ctx, x0, yTop, x1 - x0, bandH);
+    return;
+  }
+  const safePerp = perp > 0 ? perp : 0;
+  const clearSq = clearRadius * clearRadius;
+  let chordHalf = 0;
+  if (Number.isFinite(clearSq)) {
+    const radSq = clearSq - safePerp * safePerp;
+    chordHalf = radSq > 0 ? Math.sqrt(radSq) : 0;
+  } else {
+    const ratio = safePerp / clearRadius;
+    const radTerm = 1 - ratio * ratio;
+    chordHalf = radTerm > 0 ? clearRadius * Math.sqrt(radTerm) : 0;
+  }
+  if (!Number.isFinite(chordHalf)) {
+    return;
+  }
+  const leftEnd = x1 < cx - chordHalf ? x1 : cx - chordHalf;
+  if (Number.isFinite(leftEnd) && leftEnd - x0 > 0.5) {
+    traceRectOrFallbackEdges(ctx, x0, yTop, leftEnd - x0, bandH);
+  }
+  const rightStart = x0 > cx + chordHalf ? x0 : cx + chordHalf;
+  if (Number.isFinite(rightStart) && x1 - rightStart > 0.5) {
+    traceRectOrFallbackEdges(ctx, rightStart, yTop, x1 - rightStart, bandH);
+  }
+}
+
+function traceCorrodeWrappedSeepRect(
+  ctx: CanvasRenderingContext2D,
+  innerLeft: number,
+  innerRight: number,
+  cellSpan: number,
+  rawNorm: number,
+  barLen: number,
+  yTop: number,
+  bandH: number,
+  cx: number,
+  cy: number,
+  hasRoomSeal: boolean,
+  clearRadius: number,
+): void {
+  if (
+    !Number.isFinite(innerLeft) ||
+    !Number.isFinite(innerRight) ||
+    !Number.isFinite(cellSpan) ||
+    !Number.isFinite(rawNorm) ||
+    !Number.isFinite(barLen) ||
+    cellSpan <= 0 ||
+    barLen <= 0
+  ) {
+    return;
+  }
+  const modNorm = rawNorm % 1;
+  const shifted = modNorm < 0 ? modNorm + 1 : modNorm;
+  const norm = shifted >= 1 ? 0 : shifted;
+  const x0 = innerLeft + norm * cellSpan;
+  const x1 = x0 + barLen;
+  if (x1 <= innerRight) {
+    if (hasRoomSeal) {
+      traceCorrodeClippedHorizRect(ctx, x0, x1, yTop, bandH, cx, cy, clearRadius);
+    } else {
+      traceRectOrFallbackEdges(ctx, x0, yTop, x1 - x0, bandH);
+    }
+    return;
+  }
+  if (innerRight - x0 > 0.5) {
+    if (hasRoomSeal) {
+      traceCorrodeClippedHorizRect(ctx, x0, innerRight, yTop, bandH, cx, cy, clearRadius);
+    } else {
+      traceRectOrFallbackEdges(ctx, x0, yTop, innerRight - x0, bandH);
+    }
+  }
+  const wrapEnd = Math.min(innerRight, innerLeft + (x1 - innerRight));
+  if (wrapEnd - innerLeft > 0.5) {
+    if (hasRoomSeal) {
+      traceCorrodeClippedHorizRect(ctx, innerLeft, wrapEnd, yTop, bandH, cx, cy, clearRadius);
+    } else {
+      traceRectOrFallbackEdges(ctx, innerLeft, yTop, wrapEnd - innerLeft, bandH);
+    }
+  }
+}
+
+function traceCorrodeWrappedWaveSegment(
+  ctx: CanvasRenderingContext2D,
+  innerLeft: number,
+  innerRight: number,
+  cellSpan: number,
+  rawNorm: number,
+  barLen: number,
+  ry: number,
+  cx: number,
+  cy: number,
+  halfLw: number,
+  hasRoomSeal: boolean,
+  clearRadius: number,
+): void {
+  if (
+    !Number.isFinite(innerLeft) ||
+    !Number.isFinite(innerRight) ||
+    !Number.isFinite(cellSpan) ||
+    !Number.isFinite(rawNorm) ||
+    !Number.isFinite(barLen) ||
+    cellSpan <= 0 ||
+    barLen <= 0
+  ) {
+    return;
+  }
+  const modNorm = rawNorm % 1;
+  const shifted = modNorm < 0 ? modNorm + 1 : modNorm;
+  const norm = shifted >= 1 ? 0 : shifted;
+  const x0 = innerLeft + norm * cellSpan;
+  const x1 = x0 + barLen;
+  if (x1 <= innerRight) {
+    if (hasRoomSeal) {
+      traceCorrodeSurgeHorizEdge(ctx, x0, x1, ry, cx, cy, halfLw, clearRadius);
+    } else {
+      ctx.moveTo(x0, ry);
+      ctx.lineTo(x1, ry);
+    }
+    return;
+  }
+  if (innerRight - x0 > 0.5) {
+    if (hasRoomSeal) {
+      traceCorrodeSurgeHorizEdge(ctx, x0, innerRight, ry, cx, cy, halfLw, clearRadius);
+    } else {
+      ctx.moveTo(x0, ry);
+      ctx.lineTo(innerRight, ry);
+    }
+  }
+  const wrapEnd = Math.min(innerRight, innerLeft + (x1 - innerRight));
+  if (wrapEnd - innerLeft > 0.5) {
+    if (hasRoomSeal) {
+      traceCorrodeSurgeHorizEdge(ctx, innerLeft, wrapEnd, ry, cx, cy, halfLw, clearRadius);
+    } else {
+      ctx.moveTo(innerLeft, ry);
+      ctx.lineTo(wrapEnd, ry);
+    }
+  }
+}
+
 function drawCorrodeTideOverlayInternal(
   ctx: CanvasRenderingContext2D,
   corrodeTide: CorrodeTideRenderState | null,
@@ -14485,6 +14663,85 @@ function drawCorrodeTideOverlayInternal(
         ctx.restore();
       }
 
+      // Layer 1b (Commit 223A): Rising-tide meniscus seepage micro-bars (tileSize >= 16), rendered via fill()
+      // strictly BEFORE Layer 2 so accentBright corner L-brackets remain the sole & final warning stroke op.
+      if (tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE) {
+        const warnSeepH = Math.max(0.95, 1.25 * scale);
+        const warnSeepHalfH = warnSeepH * 0.5;
+        const warnSeepPad = tileSize * 0.14;
+        const warnSeepSillPad = bracketSillInset + warnLw * 0.5;
+        const warnSeepSpan = tileSize - warnSeepPad * 2;
+        if (warnSeepSpan > 2) {
+          const warnClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
+          const warnHalfTile = tileSize * 0.5;
+          ctx.save();
+          try {
+            writeSafeGlobalAlpha(ctx, baseAlpha * (0.26 + 0.16 * pulse));
+            ctx.fillStyle = CORRODE_TIDE_SURGE_FOAM;
+            ctx.beginPath();
+            for (let i = 0; i < floodedCount; i += 1) {
+              const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+              const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+              const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+              const effMarkerCode = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 2];
+              if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
+              const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+              const tx = originX + cellX * tileSize;
+              const ty = originY + cellY * tileSize;
+              const innerLeft =
+                edgeMask === 0
+                  ? tx + warnSeepPad
+                  : tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? warnSeepSillPad : warnSeepPad);
+              const innerRight =
+                edgeMask === 0
+                  ? tx + tileSize - warnSeepPad
+                  : tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? warnSeepSillPad : warnSeepPad);
+              const cellSpan = edgeMask === 0 ? warnSeepSpan : innerRight - innerLeft;
+              if (cellSpan <= 2) continue;
+              const minY =
+                edgeMask === 0
+                  ? ty + warnSeepPad
+                  : ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? warnSeepSillPad : warnSeepPad);
+              const maxY =
+                edgeMask === 0
+                  ? ty + tileSize - warnSeepPad - warnSeepH
+                  : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? warnSeepSillPad : warnSeepPad) - warnSeepH;
+              if (maxY < minY) continue;
+              const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
+              const hasRoomSeal = hasKnownRoomMarkerStyle(effectiveMarker);
+              const cellClearRadius =
+                effectiveMarker === 'boss' ? visibleBossClearRadius : warnClearRadius;
+              const cx = tx + warnHalfTile;
+              const cy = ty + warnHalfTile;
+              const tilePhase = cellX * 0.9 + cellY * 1.3;
+              const barLen = cellSpan * 0.24;
+              for (let r = 0; r < 2; r += 1) {
+                const rawTop = ty + tileSize * (r === 0 ? 0.34 : 0.66) - warnSeepHalfH;
+                const yTop = rawTop < minY ? minY : rawTop > maxY ? maxY : rawTop;
+                traceCorrodeWrappedSeepRect(
+                  ctx,
+                  innerLeft,
+                  innerRight,
+                  cellSpan,
+                  safeT * 0.14 + tilePhase * 0.17 + r * 0.43,
+                  barLen,
+                  yTop,
+                  warnSeepH,
+                  cx,
+                  cy,
+                  hasRoomSeal,
+                  cellClearRadius,
+                );
+              }
+            }
+            ctx.fill();
+          } finally {
+            writeSafeGlobalAlpha(ctx, baseAlpha);
+            ctx.restore();
+          }
+        }
+      }
+
       // Layer 2: Pulsing broken corner L-brackets ONLY (no solid perimeter box; trough 0.60 clears >= 3.7:1,
       // peak 0.80 clears >= 5.2:1 while staying strictly < 'surge' solid rim 0.82).
       ctx.save();
@@ -14621,6 +14878,56 @@ function drawCorrodeTideOverlayInternal(
         ctx.restore();
       }
 
+      // Layer 1c (Commit 223A): Subsurface abyssal sapphire-current swell bands (#00206C @ 0.26..0.38, tileSize >= 16)
+      // keeps worst-case 8-substrate Machado CVD L <= 0.0201 <= 0.022, 20-FG minCR >= 4.72:1 & Tritan L3b@0.52 CR >= 3.00:1.
+      if (tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE) {
+        const swellPulse = 0.5 + 0.5 * Math.sin(safeT * 2.4 + 1.1);
+        ctx.save();
+        try {
+          writeSafeGlobalAlpha(ctx, baseAlpha * (0.26 + 0.12 * swellPulse));
+          ctx.fillStyle = CORRODE_TIDE_ABYSS_SWELL;
+          ctx.beginPath();
+          for (let i = 0; i < floodedCount; i += 1) {
+            const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+            const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+            const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+            if (cellX === undefined || cellY === undefined) continue;
+            const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+            const tx = originX + cellX * tileSize;
+            const ty = originY + cellY * tileSize;
+            const sx0 =
+              edgeMask === 0 ? tx : tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillClearBase : 0);
+            const sy0 =
+              edgeMask === 0 ? ty : ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillClearBase : 0);
+            const sx1 =
+              edgeMask === 0
+                ? tx + tileSize
+                : tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillClearBase : 0);
+            const sy1 =
+              edgeMask === 0
+                ? ty + tileSize
+                : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillClearBase : 0);
+            const innerW = sx1 - sx0;
+            const innerH = sy1 - sy0;
+            if (innerW <= 1 || innerH <= 2) continue;
+            const bandH = innerH * 0.24;
+            for (let b = 0; b < 2; b += 1) {
+              const baseBandY = sy0 + innerH * (b === 0 ? 0.14 : 0.6);
+              const driftY =
+                Math.sin(safeT * 1.9 + cellX * 0.7 + cellY * 1.1 + b * 2.1) * (innerH * 0.04);
+              const rawBy = baseBandY + driftY;
+              const maxBy = sy1 - bandH;
+              const by0 = rawBy < sy0 ? sy0 : rawBy > maxBy ? maxBy : rawBy;
+              traceRectOrFallbackEdges(ctx, sx0, by0, innerW, bandH);
+            }
+          }
+          ctx.fill();
+        } finally {
+          writeSafeGlobalAlpha(ctx, baseAlpha);
+          ctx.restore();
+        }
+      }
+
       // Layer 2: Contiguous outer luminous shoreline (suppresses interior shared edges across adjacent flooded tiles
       // while preserving full closed rects on isolated tiles and clearing doorway sills + room seals).
       const rimInset = tileSize * 0.06;
@@ -14702,13 +15009,81 @@ function drawCorrodeTideOverlayInternal(
         SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
       }
 
-      // Layer 3: Stronger animated horizontal liquid ripples wrapped strictly inside [tx + pad, tx + tileSize - pad]
-      // (and inset further inside sill-bearing doorway edges so round endcaps strictly clear both the 0.13*tileSize sill and inset rim;
-      // on tiny tiles < 16px, clamp pad >= rimInner + rippleHalfLw so ripples stay strictly inside/disjoint from the L2 surge rim).
+      // Layer 2b (Commit 223A): Inner shoreline meniscus foam collar (#4AEAD8 @ 0.22..0.30, tileSize >= 16)
+      // traced strictly along outer shoreline edges via connectedMask/concaveMask (0 interior dividers, clears sills & seals).
+      if (tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE) {
+        const meniscusLw = Math.max(1.1, 1.5 * scale);
+        const meniscusHalfLw = meniscusLw * 0.5;
+        const meniscusInset = rimInset + rimHalfLw + meniscusHalfLw + 0.35 * scale;
+        const meniscusSillInset = rimSillInset + rimHalfLw + meniscusHalfLw + 0.35 * scale;
+        ctx.save();
+        try {
+          writeSafeGlobalAlpha(ctx, baseAlpha * (0.22 + 0.08 * liquidPulse));
+          ctx.strokeStyle = CORRODE_TIDE_SURGE_FOAM;
+          ctx.lineWidth = meniscusLw;
+          ctx.lineCap = 'square';
+          ctx.lineJoin = 'miter';
+          let tracedMeniscus = false;
+          ctx.beginPath();
+          for (let i = 0; i < floodedCount; i += 1) {
+            const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+            const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+            const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+            const effMarkerCode = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 2];
+            if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
+            const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
+            const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+            const packedConnected = SCRATCH_FLOODED_CONNECTED_MASKS[i] ?? 0;
+            const connectedMask = packedConnected & 0x0f;
+            const concaveMask = (packedConnected >> 4) & 0x0f;
+            const tx = originX + cellX * tileSize;
+            const ty = originY + cellY * tileSize;
+            const mx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? meniscusSillInset : meniscusInset);
+            const my0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? meniscusSillInset : meniscusInset);
+            const mx1 =
+              tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? meniscusSillInset : meniscusInset);
+            const my1 =
+              ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? meniscusSillInset : meniscusInset);
+            if (mx1 > mx0 && my1 > my0) {
+              if (
+                traceCorrodeTideSurgeRim(
+                  ctx,
+                  tx,
+                  ty,
+                  tileSize,
+                  meniscusInset,
+                  meniscusSillInset,
+                  meniscusHalfLw,
+                  edgeMask,
+                  effectiveMarker === 'boss'
+                    ? visibleBossClearRadius
+                    : hasKnownRoomMarkerStyle(effectiveMarker)
+                      ? undefined
+                      : 0,
+                  connectedMask,
+                  concaveMask,
+                )
+              ) {
+                tracedMeniscus = true;
+              }
+            }
+          }
+          if (tracedMeniscus) {
+            ctx.stroke();
+          }
+        } finally {
+          writeSafeGlobalAlpha(ctx, baseAlpha);
+          ctx.restore();
+        }
+      }
+
+      // Layer 3a & 3b: Bioluminescent 4-row wave body (#4AEAD8, Commit 223A) + bit-identical 3-row riding
+      // accentBright crests wrapped strictly inside [tx + pad, tx + tileSize - pad] (inset clear of doorway sills
+      // & room seals; tiny tiles < 16px suppress Layer 3a and preserve exact legacy 3-row geometry).
+      const isTinyRippleTile = tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE;
       const rippleLw = Math.max(1.0, 1.25 * scale);
       const rippleHalfLw = rippleLw * 0.5;
       const basePad = tileSize * 0.14;
-      const isTinyRippleTile = tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE;
       const tinyRimInner = Math.max(rimInset, rimHalfLw) + rimHalfLw;
       const pad = isTinyRippleTile ? Math.max(basePad, tinyRimInner + rippleHalfLw) : basePad;
       const span = tileSize - pad * 2;
@@ -14717,6 +15092,104 @@ function drawCorrodeTideOverlayInternal(
         const rippleClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
         const rippleHalfTile = tileSize * 0.5;
         const rippleSillPad = rimSillInset + surgeRimLw * 0.5 + rippleHalfLw;
+
+        // Layer 3a (Commit 223A): Bioluminescent cyan-verdigris wave body (#4AEAD8 @ 0.44..0.49, tileSize >= 16),
+        // proportional foamLw = max(0.85, 2.35*scale) with 2 inner rows at 16..19px and 4 rows at >=20px so
+        // every size 16..64px stays in 10..20% coverage and meanL < L(wallCap) across all 4 CVD modes.
+        if (!isTinyRippleTile) {
+          const foamLw = Math.max(0.85, 2.35 * scale);
+          const foamHalfLw = foamLw * 0.5;
+          const foamSillPad = rimSillInset + surgeRimLw * 0.5 + foamHalfLw;
+          const foamShiftY = 0.4 * scale;
+          const foamRowStart = tileSize < 20 ? 1 : 0;
+          const foamRowEnd = tileSize < 20 ? 3 : 4;
+          ctx.save();
+          try {
+            writeSafeGlobalAlpha(ctx, baseAlpha * (0.44 + 0.05 * ripplePulse));
+            ctx.strokeStyle = CORRODE_TIDE_SURGE_FOAM;
+            ctx.lineWidth = foamLw;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            for (let i = 0; i < floodedCount; i += 1) {
+              const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+              const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+              const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+              const effMarkerCode = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 2];
+              if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
+              const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+              const tx = originX + cellX * tileSize;
+              const ty = originY + cellY * tileSize;
+              const innerLeft =
+                edgeMask === 0
+                  ? tx + pad
+                  : tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? foamSillPad : pad);
+              const innerRight =
+                edgeMask === 0
+                  ? tx + tileSize - pad
+                  : tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? foamSillPad : pad);
+              const cellSpan = edgeMask === 0 ? span : innerRight - innerLeft;
+              if (cellSpan <= 2) continue;
+              const minFoamY =
+                edgeMask === 0
+                  ? ty + pad
+                  : ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? foamSillPad : pad);
+              const maxFoamY =
+                edgeMask === 0
+                  ? ty + tileSize - pad
+                  : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? foamSillPad : pad);
+              if (maxFoamY < minFoamY) continue;
+              const tilePhase = cellX * 0.9 + cellY * 1.3;
+              const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
+              const hasRoomSeal = hasKnownRoomMarkerStyle(effectiveMarker);
+              const cellClearRadius =
+                effectiveMarker === 'boss' ? visibleBossClearRadius : rippleClearRadius;
+              const cx = tx + rippleHalfTile;
+              const cy = ty + rippleHalfTile;
+
+              for (let r = foamRowStart; r < foamRowEnd; r += 1) {
+                const rowFrac = r === 0 ? 0.21 : r === 1 ? 0.4 : r === 2 ? 0.6 : 0.79;
+                const primaryFrac = r === 0 ? 0.36 : r === 1 ? 0.42 : r === 2 ? 0.38 : 0.34;
+                const rawRy = ty + tileSize * rowFrac + foamShiftY;
+                const ry = rawRy < minFoamY ? minFoamY : rawRy > maxFoamY ? maxFoamY : rawRy;
+                const baseNorm = safeT * 0.32 + tilePhase * 0.17 + r * 0.29;
+                traceCorrodeWrappedWaveSegment(
+                  ctx,
+                  innerLeft,
+                  innerRight,
+                  cellSpan,
+                  baseNorm,
+                  cellSpan * primaryFrac,
+                  ry,
+                  cx,
+                  cy,
+                  foamHalfLw,
+                  hasRoomSeal,
+                  cellClearRadius,
+                );
+                traceCorrodeWrappedWaveSegment(
+                  ctx,
+                  innerLeft,
+                  innerRight,
+                  cellSpan,
+                  baseNorm + primaryFrac + 0.12,
+                  cellSpan * 0.15,
+                  ry,
+                  cx,
+                  cy,
+                  foamHalfLw,
+                  hasRoomSeal,
+                  cellClearRadius,
+                );
+              }
+            }
+            ctx.stroke();
+          } finally {
+            writeSafeGlobalAlpha(ctx, baseAlpha);
+            ctx.restore();
+          }
+        }
+
+        // Layer 3b: Bit-identical 3-row luminous accentBright wave crests (LOCKED 0.52..0.64 alpha, final surge stroke)
         ctx.save();
         try {
           writeSafeGlobalAlpha(ctx, baseAlpha * (0.52 + 0.12 * ripplePulse));
@@ -14777,64 +15250,20 @@ function drawCorrodeTideOverlayInternal(
                       ? maxRippleY
                       : rawRy;
               const barLen = cellSpan * (r === 1 ? 0.44 : 0.34);
-              const rawNorm = (safeT * 0.32 + tilePhase * 0.17 + r * 0.37) % 1;
-              const shifted = rawNorm < 0 ? rawNorm + 1 : rawNorm;
-              const norm = shifted >= 1 ? 0 : shifted;
-              const x0 = innerLeft + norm * cellSpan;
-              const x1 = x0 + barLen;
-              if (x1 <= innerRight) {
-                if (hasRoomSeal) {
-                  traceCorrodeSurgeHorizEdge(
-                    ctx,
-                    x0,
-                    x1,
-                    ry,
-                    cx,
-                    cy,
-                    rippleHalfLw,
-                    cellClearRadius,
-                  );
-                } else {
-                  ctx.moveTo(x0, ry);
-                  ctx.lineTo(x1, ry);
-                }
-              } else {
-                if (innerRight - x0 > 0.5) {
-                  if (hasRoomSeal) {
-                    traceCorrodeSurgeHorizEdge(
-                      ctx,
-                      x0,
-                      innerRight,
-                      ry,
-                      cx,
-                      cy,
-                      rippleHalfLw,
-                      cellClearRadius,
-                    );
-                  } else {
-                    ctx.moveTo(x0, ry);
-                    ctx.lineTo(innerRight, ry);
-                  }
-                }
-                const wrapEnd = Math.min(innerRight, innerLeft + (x1 - innerRight));
-                if (wrapEnd - innerLeft > 0.5) {
-                  if (hasRoomSeal) {
-                    traceCorrodeSurgeHorizEdge(
-                      ctx,
-                      innerLeft,
-                      wrapEnd,
-                      ry,
-                      cx,
-                      cy,
-                      rippleHalfLw,
-                      cellClearRadius,
-                    );
-                  } else {
-                    ctx.moveTo(innerLeft, ry);
-                    ctx.lineTo(wrapEnd, ry);
-                  }
-                }
-              }
+              traceCorrodeWrappedWaveSegment(
+                ctx,
+                innerLeft,
+                innerRight,
+                cellSpan,
+                safeT * 0.32 + tilePhase * 0.17 + r * 0.37,
+                barLen,
+                ry,
+                cx,
+                cy,
+                rippleHalfLw,
+                hasRoomSeal,
+                cellClearRadius,
+              );
             }
           }
           ctx.stroke();
