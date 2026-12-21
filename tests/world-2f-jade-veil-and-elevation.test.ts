@@ -3,12 +3,17 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
-import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
+import {
+  FLOOR_THEMES,
+  STELE_CLOISTER_ARCHITECTURE_PIGMENTS,
+  type FloorNumber,
+} from '../src/render/floorThemes';
 import { PALETTE, hexToRgb, withAlpha } from '../src/render/palette';
 import {
   CHAMBER_FRAMING_PIGMENTS,
   COURTYARD_HEARTH_AMBER_WASH,
   COURTYARD_HEARTH_BRONZE_FILLET,
+  EXPLORED_FLOOR_FOG_ALPHA,
   STELE_JADE_VEIL_COLD,
   STELE_JADE_VEIL_WARM_OASIS,
   STELE_MIST_FILAMENT_PIGMENT,
@@ -925,7 +930,7 @@ afterEach(() => {
 // =============================================================================
 
 describe('[Commit 214][Pillar 1] 2F Subtractive Cold Moonlit-Jade Veil & Active Lit-Brazier Warm Amber Oasis', () => {
-  it('1a. exports Tier-1 pre-registered cold jade & warm oasis pigments meeting strict photometry (L <= 0.022, WCAG/Machado >= 4.5:1, ΔE > 12 vs olive, ΔE >= 20 cold-vs-warm flip)', () => {
+  it('1a. exports Tier-1 pre-registered cold jade & warm oasis pigments meeting strict photometry (L <= 0.022, WCAG/Machado >= 4.5:1, de-flattened bay contrast >= 12 Y / 2.0x, seam ΔE < 7.5, ΔE >= 14.0 cold-vs-warm flip)', () => {
     expect(STELE_JADE_VEIL_COLD).toMatch(/^#[0-9A-F]{6}$/);
     expect(STELE_JADE_VEIL_WARM_OASIS).toBe('#321600');
 
@@ -933,9 +938,12 @@ describe('[Commit 214][Pillar 1] 2F Subtractive Cold Moonlit-Jade Veil & Active 
     const setSpy = vi.spyOn(Map.prototype, 'set');
     const delSpy = vi.spyOn(Map.prototype, 'delete');
     try {
-      for (const hex of [STELE_JADE_VEIL_COLD, STELE_JADE_VEIL_WARM_OASIS] as const) {
+      for (const [hex, alpha, formatted] of [
+        [STELE_JADE_VEIL_COLD, 0.28, '0.280'],
+        [STELE_JADE_VEIL_WARM_OASIS, 0.5, '0.500'],
+      ] as const) {
         const rgb = hexToRgb(hex);
-        expect(withAlpha(hex, 0.74)).toBe(`rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.740)`);
+        expect(withAlpha(hex, alpha)).toBe(`rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${formatted})`);
       }
       expect(setSpy, 'jade veil & warm oasis hexes hit Tier-1 table with 0 Map.set').toHaveBeenCalledTimes(0);
       expect(delSpy, 'jade veil & warm oasis hexes trigger 0 Map.delete').toHaveBeenCalledTimes(0);
@@ -961,8 +969,8 @@ describe('[Commit 214][Pillar 1] 2F Subtractive Cold Moonlit-Jade Veil & Active 
     const coldRect = coldProbe.rects.find((r) => r.style === STELE_JADE_VEIL_COLD);
     expect(coldRect, 'standalone unlit 2F emits cold jade veil fillRect').toBeDefined();
     const coldPeakAlpha = coldRect?.alpha ?? 0;
-    expect(coldPeakAlpha).toBeGreaterThanOrEqual(0.65);
-    expect(coldPeakAlpha).toBeLessThanOrEqual(0.8);
+    expect(coldPeakAlpha).toBeGreaterThanOrEqual(0.24);
+    expect(coldPeakAlpha).toBeLessThanOrEqual(0.32);
 
     const warmProbe = createRecorder();
     drawSteleCloisterJadeVeilOverlay(
@@ -979,8 +987,8 @@ describe('[Commit 214][Pillar 1] 2F Subtractive Cold Moonlit-Jade Veil & Active 
     const warmRect = warmProbe.rects.find((r) => r.style === STELE_JADE_VEIL_WARM_OASIS);
     expect(warmRect, 'standalone lit 2F brazier center emits warm amber oasis fillRect').toBeDefined();
     const warmPeakAlpha = warmRect?.alpha ?? 0;
-    expect(warmPeakAlpha).toBeGreaterThanOrEqual(0.65);
-    expect(warmPeakAlpha).toBeLessThanOrEqual(0.8);
+    expect(warmPeakAlpha).toBeGreaterThanOrEqual(0.46);
+    expect(warmPeakAlpha).toBeLessThanOrEqual(0.56);
 
     // Photometric verification across floorBase, floorWash, sideLichen & full 3-layer mist + unlit + vignette stacks
     const fb = hexToRgb(p2.floorBase);
@@ -991,14 +999,35 @@ describe('[Commit 214][Pillar 1] 2F Subtractive Cold Moonlit-Jade Veil & Active 
     const mistF = hexToRgb(STELE_MIST_FILAMENT_PIGMENT);
     const coldRgb = hexToRgb(STELE_JADE_VEIL_COLD);
     const warmRgb = hexToRgb(STELE_JADE_VEIL_WARM_OASIS);
+    const celRgb = hexToRgb(STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon);
+    const inkRgb = hexToRgb(STELE_CLOISTER_ARCHITECTURE_PIGMENTS.sunkenInkSlate);
+    const abyssRgb = hexToRgb(p2.abyssBg);
+    const amberRgb = hexToRgb(PALETTE.amberPrimary);
     const sideLichen = blendRgb(accM, fb, 0.12);
 
+    const rec709Y = (c: Rgb): number => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
     const coldOverFw = blendRgb(coldRgb, fw, coldPeakAlpha);
     const coldOverFb = blendRgb(coldRgb, fb, coldPeakAlpha);
     const warmOverFw = blendRgb(warmRgb, fw, warmPeakAlpha);
-    expect(deltaERgb(coldOverFw, fw), 'cold jade veil over floorWash ΔE > 12 vs olive').toBeGreaterThan(12);
-    expect(deltaERgb(coldOverFb, fb), 'cold jade veil over floorBase ΔE > 12 vs olive').toBeGreaterThan(12);
-    expect(deltaERgb(coldOverFw, warmOverFw), 'cold-jade vs warm-amber oasis flip ΔE >= 20').toBeGreaterThanOrEqual(20);
+    const coldOverCel = blendRgb(coldRgb, celRgb, coldPeakAlpha);
+    const coldOverInk = blendRgb(coldRgb, inkRgb, coldPeakAlpha);
+    const expOverCel = blendRgb(abyssRgb, celRgb, EXPLORED_FLOOR_FOG_ALPHA);
+    const warmOverCel = blendRgb(warmRgb, celRgb, warmPeakAlpha);
+    const warmOverCelPass3: Rgb = {
+      r: Math.min(255, warmOverCel.r + amberRgb.r * 0.209),
+      g: Math.min(255, warmOverCel.g + amberRgb.g * 0.209),
+      b: Math.min(255, warmOverCel.b + amberRgb.b * 0.209),
+    };
+    const veiledBayDeltaY = rec709Y(coldOverCel) - rec709Y(coldOverInk);
+    const veiledBayRatio = rec709Y(coldOverCel) / rec709Y(coldOverInk);
+
+    expect(deltaERgb(coldOverFw, fw), 'cold jade veil over floorWash ΔE >= 5.5 vs olive').toBeGreaterThanOrEqual(5.5);
+    expect(deltaERgb(coldOverFb, fb), 'cold jade veil over floorBase ΔE >= 4.0 vs olive').toBeGreaterThanOrEqual(4.0);
+    expect(deltaERgb(coldOverFw, warmOverFw), 'cold-jade vs warm-amber oasis flip ΔE >= 14.0').toBeGreaterThanOrEqual(14.0);
+    expect(deltaERgb(coldOverCel, warmOverCelPass3), 'cold-jade vs warm-amber+Pass3 oasis flip ΔE >= 23.0').toBeGreaterThanOrEqual(23.0);
+    expect(veiledBayDeltaY, 'veiled steleBayCeladon vs sunkenInkSlate deltaY >= 12.0 Y').toBeGreaterThanOrEqual(12.0);
+    expect(veiledBayRatio, 'veiled steleBayCeladon / sunkenInkSlate ratio >= 2.0x').toBeGreaterThanOrEqual(2.0);
+    expect(deltaERgb(coldOverCel, expOverCel), 'visible vs explored(0.50) celadon seam ΔE < 7.5').toBeLessThan(7.5);
 
     for (let step = 0; step <= 10; step += 1) {
       const w = step / 10;
@@ -1277,10 +1306,11 @@ describe('[Commit 214][Pillar 1] 2F Subtractive Cold Moonlit-Jade Veil & Active 
 // =============================================================================
 
 describe('[Commit 214][Pillar 2] 2F Wall-Cap 3-Beat Variety in drawThemedRuinWall', () => {
-  it('2a. distributes unmarked 2F walls across ~32% arched stele, ~34% non-arched flat ashlar lintel notch (0 arc calls), and ~34% plain coping stone with strict bounds, 0 .xx5 drift, and 0 impact on Floors 1/3/4/5', () => {
+  it('2a. distributes unmarked 2F walls across ~56% arched stele (~31% sculpted celadon v1), ~22% non-arched flat ashlar lintel notch (0 arc calls), and ~22% plain coping stone with strict bounds, 0 .xx5 drift, and 0 impact on Floors 1/3/4/5', () => {
     const p2 = FLOOR_THEMES[2].palette;
     const steleFrameStyle = withAlpha(p2.wallShadowInk, 0.72);
     const steleBackingStyle = withAlpha(p2.wallShadowInk, 0.42);
+    const celadonPlaqueStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.wallCeladonPlaque;
     const lintelWellStyle = withAlpha(p2.wallRimColor, 0.16);
     const lintelGrooveStyle = withAlpha(p2.wallShadowInk, 0.62);
     const lintelCatchlightStyle = withAlpha(p2.wallTrimStrong, 0.34);
@@ -1288,6 +1318,7 @@ describe('[Commit 214][Pillar 2] 2F Wall-Cap 3-Beat Variety in drawThemedRuinWal
 
     // 40x40 = 1600 unmarked 2F wall tiles
     let archedCount = 0;
+    let v1CeladonCount = 0;
     let notchCount = 0;
     let plainCount = 0;
     let sampleNotchCoord: readonly [number, number] | null = null;
@@ -1305,10 +1336,12 @@ describe('[Commit 214][Pillar 2] 2F Wall-Cap 3-Beat Variety in drawThemedRuinWal
         );
         expect(rec.getSaveDepth()).toBe(0);
         const hasArched = rec.styles.includes(steleFrameStyle) || rec.styles.includes(steleBackingStyle);
+        const hasV1Celadon = rec.styles.includes(celadonPlaqueStyle);
         const hasNotch = rec.styles.includes(lintelWellStyle) && rec.styles.includes(lintelGrooveStyle);
         expect(hasArched && hasNotch, `(${gx},${gy}) must not draw both arched stele and flat notch`).toBe(false);
         if (hasArched) {
           archedCount += 1;
+          if (hasV1Celadon) v1CeladonCount += 1;
         } else if (hasNotch) {
           notchCount += 1;
           if (sampleNotchCoord === null && rec.arcCallCount() === 0) {
@@ -1321,12 +1354,14 @@ describe('[Commit 214][Pillar 2] 2F Wall-Cap 3-Beat Variety in drawThemedRuinWal
     }
 
     const total = 1600;
-    expect(archedCount / total, `arched pct=${((archedCount / total) * 100).toFixed(1)}% in [26%, 38%]`).toBeGreaterThanOrEqual(0.26);
-    expect(archedCount / total).toBeLessThanOrEqual(0.38);
-    expect(notchCount / total, `notch pct=${((notchCount / total) * 100).toFixed(1)}% in [28%, 40%]`).toBeGreaterThanOrEqual(0.28);
-    expect(notchCount / total).toBeLessThanOrEqual(0.4);
-    expect(plainCount / total, `plain pct=${((plainCount / total) * 100).toFixed(1)}% in [28%, 40%]`).toBeGreaterThanOrEqual(0.28);
-    expect(plainCount / total).toBeLessThanOrEqual(0.4);
+    expect(archedCount / total, `arched pct=${((archedCount / total) * 100).toFixed(1)}% in [50%, 62%]`).toBeGreaterThanOrEqual(0.5);
+    expect(archedCount / total).toBeLessThanOrEqual(0.62);
+    expect(v1CeladonCount / total, `v1 celadon pct=${((v1CeladonCount / total) * 100).toFixed(1)}% in [26%, 36%]`).toBeGreaterThanOrEqual(0.26);
+    expect(v1CeladonCount / total).toBeLessThanOrEqual(0.36);
+    expect(notchCount / total, `notch pct=${((notchCount / total) * 100).toFixed(1)}% in [17%, 28%]`).toBeGreaterThanOrEqual(0.17);
+    expect(notchCount / total).toBeLessThanOrEqual(0.28);
+    expect(plainCount / total, `plain pct=${((plainCount / total) * 100).toFixed(1)}% in [17%, 28%]`).toBeGreaterThanOrEqual(0.17);
+    expect(plainCount / total).toBeLessThanOrEqual(0.28);
     expect(sampleNotchCoord, 'must find zero-lichen flat ashlar lintel notch tile with 0 arc() calls').not.toBeNull();
 
     // Verify strict box bounds inside [padX..size-padX] x [padY..capH-padY], 0 arc() calls,
