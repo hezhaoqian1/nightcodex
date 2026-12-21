@@ -225,13 +225,26 @@ function safeDisplay(value: unknown): string {
   }
 }
 
+const SNAPSHOT_THREW_SENTINEL: unique symbol = Symbol('SNAPSHOT_THREW');
+const SNAPSHOT_SPARSE_ARRAYS = new WeakSet<object>();
+const SNAPSHOT_THREW_ARRAYS = new WeakSet<object>();
+
 type DenseArraySnapshot<T> =
   | { readonly ok: true; readonly items: readonly T[] }
   | { readonly ok: false; readonly reason: 'not_array' | 'sparse' | 'threw' };
 
 function snapshotDenseArray<T>(value: unknown): DenseArraySnapshot<T> {
+  if (value === SNAPSHOT_THREW_SENTINEL) {
+    return { ok: false, reason: 'threw' };
+  }
   if (!safeIsArray(value)) {
     return { ok: false, reason: 'not_array' };
+  }
+  if (SNAPSHOT_THREW_ARRAYS.has(value)) {
+    return { ok: false, reason: 'threw' };
+  }
+  if (SNAPSHOT_SPARSE_ARRAYS.has(value)) {
+    return { ok: false, reason: 'sparse' };
   }
   try {
     const len = value.length;
@@ -261,6 +274,292 @@ function snapshotDenseArray<T>(value: unknown): DenseArraySnapshot<T> {
   } catch {
     return { ok: false, reason: 'threw' };
   }
+}
+
+interface SnapshotResult {
+  readonly root: unknown;
+  readonly extraScanItems: readonly { readonly value: unknown; readonly path: string }[];
+}
+
+/**
+ * [R171-3][P1] Single-pass iterative deep snapshot of an untrusted dataset before BOTH
+ * string scanning and schema validation. Every own/inherited property and array length/element
+ * is read strictly ONCE into plain data-only clones so flipping getters / hostile Proxies can
+ * never diverge between `scanStringsRecursively` and schema checks (zero TOCTOU).
+ */
+function snapshotDatasetForValidation(
+  rootValue: unknown,
+  addError: (code: string, path: string, message: string) => void,
+): SnapshotResult {
+  const extraScanItems: Array<{ readonly value: unknown; readonly path: string }> = [];
+  if (rootValue === null || typeof rootValue !== 'object') {
+    return { root: rootValue, extraScanItems };
+  }
+
+  const seen = new WeakMap<object, unknown>();
+  const holder: { root: unknown } = { root: undefined };
+
+  type WorkItem = {
+    readonly raw: unknown;
+    readonly path: string;
+    readonly assign: (snapped: unknown) => void;
+  };
+  const stack: WorkItem[] = [
+    {
+      raw: rootValue,
+      path: '',
+      assign: (snapped) => {
+        holder.root = snapped;
+      },
+    },
+  ];
+
+  while (stack.length > 0) {
+    const { raw, path, assign } = stack.pop()!;
+    if (raw === null || typeof raw !== 'object') {
+      assign(raw);
+      continue;
+    }
+    const obj = raw as object;
+    if (seen.has(obj)) {
+      assign(seen.get(obj));
+      continue;
+    }
+
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(obj);
+    } catch {
+      addError('INVALID_ENTRY', path, `Failed to inspect object at ${path || '<root>'}.`);
+      assign(SNAPSHOT_THREW_SENTINEL);
+      continue;
+    }
+
+    if (isArr) {
+      let len: number;
+      let keys: string[];
+      try {
+        len = (obj as readonly unknown[]).length;
+        keys = Object.keys(obj);
+      } catch {
+        addError('INVALID_ENTRY', path, `Failed to read array metadata at ${path || '<root>'}.`);
+        const failedArr: unknown[] = [];
+        SNAPSHOT_THREW_ARRAYS.add(failedArr);
+        seen.set(obj, failedArr);
+        assign(failedArr);
+        continue;
+      }
+
+      let isDense = Number.isSafeInteger(len) && len >= 0 && keys.length >= len;
+      if (isDense) {
+        for (let i = 0; i < len; i += 1) {
+          if (keys[i] !== String(i)) {
+            isDense = false;
+            break;
+          }
+        }
+      }
+
+      if (isDense) {
+        const clone: unknown[] = new Array<unknown>(len);
+        seen.set(obj, clone);
+        assign(clone);
+        let readFailed = false;
+        const elemPairs: Array<{ readonly idx: number; readonly val: unknown; readonly elemPath: string }> = [];
+        for (let i = 0; i < len; i += 1) {
+          const elemPath = `${path}[${String(i)}]`;
+          let elem: unknown;
+          try {
+            elem = Reflect.get(obj, i);
+          } catch {
+            addError('INVALID_ENTRY', elemPath, `Failed to read array element at ${elemPath}.`);
+            SNAPSHOT_THREW_ARRAYS.add(clone);
+            readFailed = true;
+            break;
+          }
+          elemPairs.push({ idx: i, val: elem, elemPath });
+        }
+        // Any extra enumerable expando keys beyond dense [0..len-1] are still captured once for string scan
+        for (let k = keys.length - 1; k >= len; k -= 1) {
+          const key = keys[k]!;
+          const nextPath = path.length > 0 ? `${path}.${key}` : key;
+          let expandoVal: unknown;
+          try {
+            expandoVal = Reflect.get(obj, key);
+          } catch {
+            addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
+            continue;
+          }
+          stack.push({
+            raw: expandoVal,
+            path: nextPath,
+            assign: (snapped) => {
+              extraScanItems.push({ value: snapped, path: nextPath });
+            },
+          });
+        }
+        if (!readFailed) {
+          for (let i = elemPairs.length - 1; i >= 0; i -= 1) {
+            const pair = elemPairs[i]!;
+            stack.push({
+              raw: pair.val,
+              path: pair.elemPath,
+              assign: (snapped) => {
+                clone[pair.idx] = snapped;
+              },
+            });
+          }
+        }
+        continue;
+      }
+
+      // Sparse or invalid-length array: mark sparse without O(length) allocation,
+      // while still snapshotting populated own keys (O(populated)) for FORBIDDEN_TERM scanning.
+      const sparseClone: unknown[] = [];
+      SNAPSHOT_SPARSE_ARRAYS.add(sparseClone);
+      seen.set(obj, sparseClone);
+      assign(sparseClone);
+      for (let k = keys.length - 1; k >= 0; k -= 1) {
+        const key = keys[k]!;
+        const nextPath = ARRAY_INDEX_KEY_RE.test(key)
+          ? `${path}[${key}]`
+          : path.length > 0
+            ? `${path}.${key}`
+            : key;
+        let elem: unknown;
+        try {
+          elem = Reflect.get(obj, key);
+        } catch {
+          addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
+          continue;
+        }
+        stack.push({
+          raw: elem,
+          path: nextPath,
+          assign: (snapped) => {
+            extraScanItems.push({ value: snapped, path: nextPath });
+          },
+        });
+      }
+      continue;
+    }
+
+    // Special exotic/binary objects (TypedArrays, Date, RegExp, Map, Set): skip own-index expansion
+    let isExotic = false;
+    try {
+      if (
+        ArrayBuffer.isView(obj) ||
+        obj instanceof Date ||
+        obj instanceof RegExp ||
+        obj instanceof Map ||
+        obj instanceof Set
+      ) {
+        isExotic = true;
+      }
+    } catch {
+      addError('INVALID_ENTRY', path, `Failed to inspect object at ${path || '<root>'}.`);
+      assign(SNAPSHOT_THREW_SENTINEL);
+      continue;
+    }
+    if (isExotic) {
+      seen.set(obj, obj);
+      assign(obj);
+      continue;
+    }
+
+    let proto: object | null;
+    let ownKeys: string[];
+    let ownSyms: symbol[];
+    try {
+      proto = Object.getPrototypeOf(obj);
+      ownKeys = Object.getOwnPropertyNames(obj);
+      ownSyms = Object.getOwnPropertySymbols(obj);
+    } catch {
+      addError('INVALID_ENTRY', path, `Failed to enumerate object keys at ${path || '<root>'}.`);
+      assign(SNAPSHOT_THREW_SENTINEL);
+      continue;
+    }
+
+    const clone: Record<PropertyKey, unknown> = proto === null ? Object.create(null) : {};
+    seen.set(obj, clone);
+    assign(clone);
+
+    // Preserve own Symbol descriptors (e.g. Symbol.toPrimitive / Symbol.toStringTag) without invoking getters
+    for (let s = 0; s < ownSyms.length; s += 1) {
+      const sym = ownSyms[s]!;
+      try {
+        const desc = Object.getOwnPropertyDescriptor(obj, sym);
+        if (desc !== undefined) {
+          Object.defineProperty(clone, sym, desc);
+        }
+      } catch {
+        // Ignore hostile symbol descriptor traps
+      }
+    }
+
+    // Collect own + inherited non-Object.prototype string keys once
+    const allKeys: string[] = [];
+    const seenKeys = new Set<string>();
+    for (let k = 0; k < ownKeys.length; k += 1) {
+      const key = ownKeys[k]!;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        allKeys.push(key);
+      }
+    }
+    let curProto = proto;
+    let protoDepth = 0;
+    const seenProtos = new Set<object>();
+    while (curProto !== null && curProto !== Object.prototype && protoDepth < 16 && !seenProtos.has(curProto)) {
+      seenProtos.add(curProto);
+      protoDepth += 1;
+      try {
+        const pKeys = Object.getOwnPropertyNames(curProto);
+        for (let k = 0; k < pKeys.length; k += 1) {
+          const key = pKeys[k]!;
+          if (key !== 'constructor' && !seenKeys.has(key)) {
+            seenKeys.add(key);
+            allKeys.push(key);
+          }
+        }
+        curProto = Object.getPrototypeOf(curProto);
+      } catch {
+        break;
+      }
+    }
+
+    for (let k = allKeys.length - 1; k >= 0; k -= 1) {
+      const key = allKeys[k]!;
+      const nextPath = path.length > 0 ? `${path}.${key}` : key;
+      let val: unknown;
+      try {
+        val = Reflect.get(obj, key);
+      } catch {
+        addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
+        Object.defineProperty(clone, key, {
+          value: SNAPSHOT_THREW_SENTINEL,
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        continue;
+      }
+      stack.push({
+        raw: val,
+        path: nextPath,
+        assign: (snapped) => {
+          Object.defineProperty(clone, key, {
+            value: snapped,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        },
+      });
+    }
+  }
+
+  return { root: holder.root, extraScanItems };
 }
 
 function hasOnlyNonEmptyStrings(value: unknown): boolean {
@@ -491,48 +790,55 @@ function validateRelicModifier(
     addError('INVALID_ENTRY', `${path}.${role}`, `Relic ${role} must be a non-null object.`);
     return;
   }
-  if (!Number.isFinite(mod.value) || mod.value === 0) {
+  // Single-read local snapshots (defense-in-depth alongside dataset-wide snapshotDatasetForValidation)
+  const modValue = mod.value;
+  const modType = mod.type;
+  const modClan = mod.clan;
+  const modElement = mod.element;
+  const modStatusId = mod.statusId;
+
+  if (!Number.isFinite(modValue) || modValue === 0) {
     addError(
       role === 'benefit' ? 'ZERO_RELIC_BENEFIT' : 'ZERO_RELIC_DRAWBACK',
       `${path}.${role}.value`,
-      `Relic ${role} value must be a non-zero finite number (got ${safeDisplay(mod.value)}).`,
+      `Relic ${role} value must be a non-zero finite number (got ${safeDisplay(modValue)}).`,
     );
     return;
   }
 
   const direction =
-    typeof mod.type === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_DIRECTION, mod.type)
-      ? RELIC_MODIFIER_DIRECTION[mod.type]
+    typeof modType === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_DIRECTION, modType)
+      ? RELIC_MODIFIER_DIRECTION[modType]
       : undefined;
   if (direction === undefined) {
     addError(
       'INVALID_RELIC_MODIFIER_TYPE',
       `${path}.${role}.type`,
-      `Unknown relic modifier type "${safeDisplay(mod.type)}".`,
+      `Unknown relic modifier type "${safeDisplay(modType)}".`,
     );
     return;
   }
 
-  if (RELIC_INTEGER_MODIFIER_TYPES.has(mod.type) && !Number.isSafeInteger(mod.value)) {
+  if (RELIC_INTEGER_MODIFIER_TYPES.has(modType) && !Number.isSafeInteger(modValue)) {
     addError(
       'INVALID_RELIC_MODIFIER_VALUE',
       `${path}.${role}.value`,
-      `Relic ${role} "${mod.type}" value must be a safe integer (got ${safeDisplay(mod.value)}).`,
+      `Relic ${role} "${modType}" value must be a safe integer (got ${safeDisplay(modValue)}).`,
     );
-  } else if (Math.abs(mod.value) > MAX_RELIC_MODIFIER_ABS) {
+  } else if (Math.abs(modValue) > MAX_RELIC_MODIFIER_ABS) {
     addError(
       'INVALID_RELIC_MODIFIER_VALUE',
       `${path}.${role}.value`,
-      `Relic ${role} "${mod.type}" magnitude must be <= ${String(MAX_RELIC_MODIFIER_ABS)} (got ${safeDisplay(mod.value)}).`,
+      `Relic ${role} "${modType}" magnitude must be <= ${String(MAX_RELIC_MODIFIER_ABS)} (got ${safeDisplay(modValue)}).`,
     );
   }
 
   const isMult = direction === 'mult_higher_better' || direction === 'mult_lower_better';
-  if (isMult && (mod.value <= 0 || mod.value === 1)) {
+  if (isMult && (modValue <= 0 || modValue === 1)) {
     addError(
       role === 'benefit' ? 'NOOP_RELIC_BENEFIT' : 'NOOP_RELIC_DRAWBACK',
       `${path}.${role}.value`,
-      `Multiplier modifier "${mod.type}" must be > 0 and !== 1 (got ${safeDisplay(mod.value)}).`,
+      `Multiplier modifier "${modType}" must be > 0 and !== 1 (got ${safeDisplay(modValue)}).`,
     );
     return;
   }
@@ -540,16 +846,16 @@ function validateRelicModifier(
   let validDirection = false;
   switch (direction) {
     case 'mult_higher_better':
-      validDirection = role === 'benefit' ? mod.value > 1 : mod.value > 0 && mod.value < 1;
+      validDirection = role === 'benefit' ? modValue > 1 : modValue > 0 && modValue < 1;
       break;
     case 'mult_lower_better':
-      validDirection = role === 'benefit' ? mod.value > 0 && mod.value < 1 : mod.value > 1;
+      validDirection = role === 'benefit' ? modValue > 0 && modValue < 1 : modValue > 1;
       break;
     case 'add_higher_better':
-      validDirection = role === 'benefit' ? mod.value > 0 : mod.value < 0;
+      validDirection = role === 'benefit' ? modValue > 0 : modValue < 0;
       break;
     case 'add_lower_better':
-      validDirection = role === 'benefit' ? mod.value < 0 : mod.value > 0;
+      validDirection = role === 'benefit' ? modValue < 0 : modValue > 0;
       break;
   }
 
@@ -557,53 +863,53 @@ function validateRelicModifier(
     addError(
       role === 'benefit' ? 'WRONG_RELIC_BENEFIT_DIRECTION' : 'WRONG_RELIC_DRAWBACK_DIRECTION',
       `${path}.${role}.value`,
-      `Relic ${role} "${mod.type}" has inverted direction value ${safeDisplay(mod.value)} (${role} must not act as its opposite).`,
+      `Relic ${role} "${modType}" has inverted direction value ${safeDisplay(modValue)} (${role} must not act as its opposite).`,
     );
   }
 
-  if (mod.clan !== undefined && !CLAN_SET.has(mod.clan)) {
-    addError('INVALID_CLAN', `${path}.${role}.clan`, `Invalid clan "${safeDisplay(mod.clan)}".`);
+  if (modClan !== undefined && !CLAN_SET.has(modClan)) {
+    addError('INVALID_CLAN', `${path}.${role}.clan`, `Invalid clan "${safeDisplay(modClan)}".`);
   }
-  if (mod.element !== undefined && !ELEMENT_SET.has(mod.element)) {
-    addError('INVALID_ELEMENT', `${path}.${role}.element`, `Invalid element "${safeDisplay(mod.element)}".`);
+  if (modElement !== undefined && !ELEMENT_SET.has(modElement)) {
+    addError('INVALID_ELEMENT', `${path}.${role}.element`, `Invalid element "${safeDisplay(modElement)}".`);
   }
-  if (mod.statusId !== undefined && !STATUS_SET.has(mod.statusId)) {
-    addError('INVALID_STATUS', `${path}.${role}.statusId`, `Invalid statusId "${safeDisplay(mod.statusId)}".`);
+  if (modStatusId !== undefined && !STATUS_SET.has(modStatusId)) {
+    addError('INVALID_STATUS', `${path}.${role}.statusId`, `Invalid statusId "${safeDisplay(modStatusId)}".`);
   }
-  if (mod.type === 'clan_status_bonus' && role === 'benefit' && mod.statusId === undefined) {
+  if (modType === 'clan_status_bonus' && role === 'benefit' && modStatusId === undefined) {
     addError(
       'MISSING_RELIC_STATUS_ID',
       `${path}.${role}.statusId`,
       `Relic benefit "clan_status_bonus" requires an explicit statusId to prevent sim/content-pack wildcard divergence.`,
     );
   }
-  if (role === 'drawback' && UNSUPPORTED_RELIC_DRAWBACK_TYPES.has(mod.type)) {
+  if (role === 'drawback' && UNSUPPORTED_RELIC_DRAWBACK_TYPES.has(modType)) {
     addError(
       'UNSUPPORTED_RELIC_DRAWBACK',
       `${path}.${role}`,
-      `Relic drawback "${mod.type}" is disallowed because sim.ts and content-pack.ts diverge semantically.`,
+      `Relic drawback "${modType}" is disallowed because sim.ts and content-pack.ts diverge semantically.`,
     );
   }
   const allowedScopes =
-    typeof mod.type === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_ALLOWED_SCOPES, mod.type)
-      ? RELIC_MODIFIER_ALLOWED_SCOPES[mod.type]
+    typeof modType === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_ALLOWED_SCOPES, modType)
+      ? RELIC_MODIFIER_ALLOWED_SCOPES[modType]
       : undefined;
   const statusIdAllowed =
-    allowedScopes?.statusId === true && !(mod.type === 'clan_status_bonus' && (role === 'drawback' || mod.value < 0));
+    allowedScopes?.statusId === true && !(modType === 'clan_status_bonus' && (role === 'drawback' || modValue < 0));
   if (
-    (mod.clan !== undefined && allowedScopes?.clan !== true) ||
-    (mod.element !== undefined && allowedScopes?.element !== true) ||
-    (mod.statusId !== undefined && !statusIdAllowed)
+    (modClan !== undefined && allowedScopes?.clan !== true) ||
+    (modElement !== undefined && allowedScopes?.element !== true) ||
+    (modStatusId !== undefined && !statusIdAllowed)
   ) {
     addError(
       'UNSUPPORTED_RELIC_SCOPE',
       `${path}.${role}`,
-      `Relic modifier "${mod.type}" does not support the provided clan/element/statusId scope filter.`,
+      `Relic modifier "${modType}" does not support the provided clan/element/statusId scope filter.`,
     );
   }
 }
 
-export function validateDataset(dataset: CodexDataset): ValidationResult {
+export function validateDataset(rawDataset: CodexDataset): ValidationResult {
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
 
@@ -614,11 +920,21 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     warnings.push({ code, severity: 'warning', path, message });
   };
 
-  // 1. Originality red line scan over every string in the dataset
+  // 0. [R171-3][P1] Single-read deep snapshot of entire input before BOTH string scanning and schema validation
+  const snapshot = snapshotDatasetForValidation(rawDataset, addError);
+  const dataset = snapshot.root as CodexDataset;
+
+  // 1. Originality red line scan over every string in the single-read snapshot (incl. sparse/expando payloads)
   scanStringsRecursively(dataset, '', addError);
+  for (let i = 0; i < snapshot.extraScanItems.length; i += 1) {
+    const item = snapshot.extraScanItems[i]!;
+    scanStringsRecursively(item.value, item.path, addError);
+  }
 
   if (!isRecord(dataset)) {
-    addError('INVALID_ENTRY', '', 'Dataset must be a non-null object.');
+    if (snapshot.root !== SNAPSHOT_THREW_SENTINEL) {
+      addError('INVALID_ENTRY', '', 'Dataset must be a non-null object.');
+    }
     return {
       ok: false,
       errors,

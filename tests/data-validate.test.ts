@@ -9169,7 +9169,7 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
     expect(() => validateDataset(midRevokeDs)).not.toThrow();
     expect(validateDataset(midRevokeDs).ok).toBe(false);
 
-    // [R116-3] Hostile getter TOCTOU on enc.floorMax must never bypass MAX_VALID_FLOOR or cause CPU/memory DoS
+    // [R116-3][R171-3] Hostile getter TOCTOU on enc.floorMax must be read strictly ONCE (zero scan/validate divergence & zero DoS)
     let floorMaxReads = 0;
     const toctouEnc = { ...CODEX_DATASET.encounters[0]! };
     Object.defineProperty(toctouEnc, 'floorMax', {
@@ -9185,10 +9185,26 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
       encounters: [toctouEnc, ...CODEX_DATASET.encounters.slice(1)],
     });
     const elapsedMs = performance.now() - t0;
-    expect(floorMaxReads, '[R116-3] enc.floorMax must be read <= 2 times total (single encounter-loop snapshot)').toBeLessThanOrEqual(2);
+    expect(floorMaxReads, '[R116-3][R171-3] enc.floorMax must be read strictly ONCE total').toBe(1);
     expect(toctouRes.summary.maxFloor, '[R116-3] maxFloor must remain bounded <= 100').toBeLessThanOrEqual(100);
-    expect(toctouRes.errors.some((e) => e.code === 'INVALID_FLOOR_RANGE'), '[R116-3] out-of-range floorMax must emit INVALID_FLOOR_RANGE').toBe(true);
     expect(elapsedMs, '[R116-3] TOCTOU encounter must validate fast (< 250ms)').toBeLessThan(250);
+
+    let floorMaxReadsBadFirst = 0;
+    const toctouEncBadFirst = { ...CODEX_DATASET.encounters[0]! };
+    Object.defineProperty(toctouEncBadFirst, 'floorMax', {
+      enumerable: true,
+      get() {
+        floorMaxReadsBadFirst += 1;
+        return floorMaxReadsBadFirst <= 1 ? 5_000_000 : 1;
+      },
+    });
+    const toctouResBadFirst = validateDataset({
+      ...CODEX_DATASET,
+      encounters: [toctouEncBadFirst, ...CODEX_DATASET.encounters.slice(1)],
+    });
+    expect(floorMaxReadsBadFirst, '[R116-3][R171-3] bad-first enc.floorMax must be read strictly ONCE total').toBe(1);
+    expect(toctouResBadFirst.summary.maxFloor, '[R116-3] bad-first maxFloor must remain bounded <= 100').toBeLessThanOrEqual(100);
+    expect(toctouResBadFirst.errors.some((e) => e.code === 'INVALID_FLOOR_RANGE'), '[R116-3] out-of-range floorMax must emit INVALID_FLOOR_RANGE').toBe(true);
   });
 
   it('[R117-1/2/3] blocks plain-getter & Proxy length TOCTOU DoS / empty-array bypasses / negative-length bypasses / sp.stats NaN budget bypass', () => {
@@ -9351,9 +9367,22 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
         },
       });
       const resEff = validateDataset(ds as unknown as CodexDataset);
-      expect(effReads, '[R117-1] skill.effects empty bypass must be read <= 2 times').toBeLessThanOrEqual(2);
-      expect(resEff.ok, '[R117-1] empty skill.effects on snapshot read must fail EMPTY_SKILL_EFFECTS').toBe(false);
-      expect(resEff.errors.some((e) => e.code === 'EMPTY_SKILL_EFFECTS')).toBe(true);
+      expect(effReads, '[R117-1][R171-3] skill.effects must be read strictly ONCE').toBe(1);
+      expect(resEff.ok, '[R117-1][R171-3] single-read snapshot sees origEff consistently').toBe(true);
+
+      const dsEmptyFirst = cloneBase();
+      let effReadsEmptyFirst = 0;
+      Object.defineProperty(dsEmptyFirst.skills[0]!, 'effects', {
+        enumerable: true,
+        get() {
+          effReadsEmptyFirst += 1;
+          return effReadsEmptyFirst <= 1 ? [] : origEff;
+        },
+      });
+      const resEffEmptyFirst = validateDataset(dsEmptyFirst as unknown as CodexDataset);
+      expect(effReadsEmptyFirst, '[R117-1][R171-3] empty-first skill.effects must be read strictly ONCE').toBe(1);
+      expect(resEffEmptyFirst.ok, '[R117-1] empty skill.effects on snapshot read must fail EMPTY_SKILL_EFFECTS').toBe(false);
+      expect(resEffEmptyFirst.errors.some((e) => e.code === 'EMPTY_SKILL_EFFECTS')).toBe(true);
     }
     {
       const ds = cloneBase();
@@ -9407,6 +9436,100 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
       const resAff = validateDataset(ds as unknown as CodexDataset);
       expect(modReads, '[R117-3] affix.statMods must be read <= 2 times total (scanStrings + single snapshot)').toBeLessThanOrEqual(2);
       expect(resAff.ok).toBe(true);
+    }
+  });
+
+  it('[R171-3][P1] & [R171-5][P2] closes single-read dataset TOCTOU bypass (species.name / relic modifier) and iterative/revoked-Proxy deepFreezeData hardening', () => {
+    // 1. [R171-5][P2] deepFreezeData must handle 15,000-deep chains iteratively without RangeError
+    //    and fail safely on revoked Proxies without uncaught TypeError
+    let deepHead: Record<string, unknown> = { leaf: 1 };
+    const leafRef = deepHead;
+    for (let depth = 0; depth < 15_000; depth += 1) {
+      deepHead = { next: deepHead };
+    }
+    expect(() => deepFreezeData(deepHead), '[R171-5] 15,000-deep chain must not overflow call stack').not.toThrow();
+    expect(Object.isFrozen(deepHead), '[R171-5] outer node of 15,000-deep chain must be frozen').toBe(true);
+    expect(Object.isFrozen(leafRef), '[R171-5] leaf node of 15,000-deep chain must be frozen').toBe(true);
+
+    const revFreeze = Proxy.revocable({ a: 1 }, {});
+    revFreeze.revoke();
+    expect(() => deepFreezeData(revFreeze.proxy), '[R171-5] revoked Proxy root must not throw').not.toThrow();
+    const sibling = { ok: true };
+    const holderWithRevoked = { bad: revFreeze.proxy, sibling };
+    expect(() => deepFreezeData(holderWithRevoked), '[R171-5] revoked Proxy child must not abort freezing siblings').not.toThrow();
+    expect(Object.isFrozen(holderWithRevoked)).toBe(true);
+    expect(Object.isFrozen(sibling)).toBe(true);
+
+    // 2. [R171-3][P1] species[0].name flipping getter (clean on 1st read, forbidden term on 2nd+) must be read strictly ONCE
+    const cloneBase = () => ({
+      species: CODEX_DATASET.species.map((s) => ({ ...s })),
+      skills: CODEX_DATASET.skills.map((s) => ({ ...s })),
+      relics: CODEX_DATASET.relics.map((r) => ({ ...r, benefit: { ...r.benefit }, drawback: { ...r.drawback } })),
+      affixes: CODEX_DATASET.affixes.map((a) => ({ ...a })),
+      encounters: CODEX_DATASET.encounters.map((e) => ({ ...e })),
+    });
+    const forbiddenName = ['\u7cbe', '\u7075', '\u7403'].join(''); // 3-char forbidden term
+    {
+      const ds = cloneBase();
+      let nameReads = 0;
+      const cleanName = ds.species[0]!.name;
+      Object.defineProperty(ds.species[0]!, 'name', {
+        enumerable: true,
+        get() {
+          nameReads += 1;
+          return nameReads === 1 ? cleanName : forbiddenName;
+        },
+      });
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(nameReads, '[R171-3] species[0].name must be read strictly ONCE across scanStrings + validation').toBe(1);
+      expect(res.ok, '[R171-3] single-read snapshot sees cleanName consistently').toBe(true);
+    }
+    {
+      const ds = cloneBase();
+      let nameReads = 0;
+      const cleanName = ds.species[0]!.name;
+      Object.defineProperty(ds.species[0]!, 'name', {
+        enumerable: true,
+        get() {
+          nameReads += 1;
+          return nameReads === 1 ? forbiddenName : cleanName;
+        },
+      });
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(nameReads, '[R171-3] species[0].name forbidden-first getter must be read strictly ONCE').toBe(1);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'species[0].name')).toBe(true);
+    }
+
+    // 3. [R171-3][P1] validateRelicModifier must read mod.type & mod.value strictly ONCE (no 9x / 7x TOCTOU re-reads)
+    {
+      const ds = cloneBase();
+      let typeReads = 0;
+      let valueReads = 0;
+      const origBenefit = ds.relics[0]!.benefit;
+      const sneakyBenefit: Record<string, unknown> = {};
+      if (origBenefit.clan !== undefined) sneakyBenefit.clan = origBenefit.clan;
+      if (origBenefit.element !== undefined) sneakyBenefit.element = origBenefit.element;
+      if (origBenefit.statusId !== undefined) sneakyBenefit.statusId = origBenefit.statusId;
+      Object.defineProperty(sneakyBenefit, 'type', {
+        enumerable: true,
+        get() {
+          typeReads += 1;
+          return typeReads === 1 ? origBenefit.type : 'invalid_mutated_type';
+        },
+      });
+      Object.defineProperty(sneakyBenefit, 'value', {
+        enumerable: true,
+        get() {
+          valueReads += 1;
+          return valueReads === 1 ? origBenefit.value : Number.NaN;
+        },
+      });
+      ds.relics[0] = { ...ds.relics[0]!, benefit: sneakyBenefit as unknown as CodexDataset['relics'][number]['benefit'] };
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(typeReads, '[R171-3] relic.benefit.type must be read strictly ONCE').toBe(1);
+      expect(valueReads, '[R171-3] relic.benefit.value must be read strictly ONCE').toBe(1);
+      expect(res.ok).toBe(true);
     }
   });
 });

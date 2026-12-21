@@ -8,34 +8,66 @@
  */
 
 function deepFreezeDataInternal<T>(value: T, visited: WeakSet<object>): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  const obj = value as unknown as object;
-  if (ArrayBuffer.isView(obj) || obj instanceof Map || obj instanceof Set) {
-    return value;
-  }
-  if (visited.has(obj)) {
-    return value;
-  }
-  visited.add(obj);
+  const stack: unknown[] = [value];
 
-  const keys = Reflect.ownKeys(obj);
-  const isArr = Array.isArray(obj);
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    if (isArr && key === 'length') {
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === null || typeof current !== 'object') {
       continue;
     }
-    const desc = Object.getOwnPropertyDescriptor(obj, key);
-    if (desc !== undefined && 'value' in desc) {
-      deepFreezeDataInternal(desc.value, visited);
+    const obj = current as object;
+    if (visited.has(obj)) {
+      continue;
+    }
+    visited.add(obj);
+
+    let skipObject = false;
+    try {
+      if (ArrayBuffer.isView(obj) || obj instanceof Map || obj instanceof Set) {
+        skipObject = true;
+      }
+    } catch {
+      // Revoked Proxy or hostile Symbol.hasInstance trap: fail closed without throwing.
+      continue;
+    }
+    if (skipObject) {
+      continue;
+    }
+
+    let keys: (string | symbol)[];
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(obj);
+      keys = Reflect.ownKeys(obj);
+    } catch {
+      continue;
+    }
+
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i]!;
+      if (isArr && key === 'length') {
+        continue;
+      }
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(obj, key);
+      } catch {
+        continue;
+      }
+      if (desc !== undefined && 'value' in desc && desc.value !== null && typeof desc.value === 'object') {
+        stack.push(desc.value);
+      }
+    }
+
+    try {
+      if (!Object.isFrozen(obj)) {
+        Object.freeze(obj);
+      }
+    } catch {
+      // Revoked Proxy or hostile preventExtensions/isFrozen trap: fail safely.
     }
   }
 
-  if (!Object.isFrozen(obj)) {
-    Object.freeze(obj);
-  }
   return value;
 }
 
