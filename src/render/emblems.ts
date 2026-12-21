@@ -474,7 +474,7 @@ function resolveCustomColor(options?: EmblemOptions): string | undefined {
   } catch {
     return undefined;
   }
-  if (typeof raw !== 'string') {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_EMBLEM_COLOR_CACHE_LEN) {
     return undefined;
   }
   const trimmed = raw.trim();

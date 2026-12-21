@@ -63,15 +63,12 @@ function normalizeIntentPlateInput(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0) {
     return '';
   }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return '';
-  }
-  const scanLen = Math.min(trimmed.length, MAX_INTENT_PLATE_RAW_SCAN);
+  // R69-B9O ([R169-3]): Bound scan strictly to MAX_INTENT_PLATE_RAW_SCAN BEFORE trimming so 1MB whitespace-padded strings stay O(1).
+  const scanLen = Math.min(raw.length, MAX_INTENT_PLATE_RAW_SCAN);
   let out = '';
   let prevSpace = false;
   for (let i = 0; i < scanLen && out.length < MAX_INTENT_PLATE_LEN; i += 1) {
-    const code = trimmed.charCodeAt(i);
+    const code = raw.charCodeAt(i);
     if (isWhitespaceCode(code)) {
       if (!prevSpace && out.length > 0) {
         out += ' ';
@@ -84,13 +81,13 @@ function normalizeIntentPlateInput(raw: unknown): string {
         break;
       }
       if (i + 1 < scanLen) {
-        out += trimmed[i]! + trimmed[i + 1]!;
+        out += raw[i]! + raw[i + 1]!;
         i += 1;
       } else {
         break;
       }
     } else {
-      out += trimmed[i]!;
+      out += raw[i]!;
     }
     prevSpace = false;
   }

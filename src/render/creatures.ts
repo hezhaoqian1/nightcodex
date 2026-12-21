@@ -914,15 +914,7 @@ const RGBA_AMBER_PRIMARY_94 = withAlpha(PALETTE.amberPrimary, 0.94);
 const RGBA_AMBER_PRIMARY_14 = withAlpha(PALETTE.amberPrimary, 0.14);
 const RGBA_AMBER_PRIMARY_00 = withAlpha(PALETTE.amberPrimary, 0);
 
-const RGBA_BORDER_STRONG_92 = withAlpha(PALETTE.borderStrong, 0.92);
-const RGBA_BORDER_STRONG_90 = withAlpha(PALETTE.borderStrong, 0.9);
-const RGBA_BORDER_STRONG_88 = withAlpha(PALETTE.borderStrong, 0.88);
-const RGBA_BORDER_STRONG_86 = withAlpha(PALETTE.borderStrong, 0.86);
 const RGBA_BORDER_STRONG_85 = withAlpha(PALETTE.borderStrong, 0.85);
-const RGBA_BORDER_STRONG_84 = withAlpha(PALETTE.borderStrong, 0.84);
-const RGBA_BORDER_STRONG_82 = withAlpha(PALETTE.borderStrong, 0.82);
-const RGBA_BORDER_STRONG_62 = withAlpha(PALETTE.borderStrong, 0.62);
-const RGBA_BORDER_STRONG_45 = withAlpha(PALETTE.borderStrong, 0.45);
 const RGBA_BORDER_STRONG_42 = withAlpha(PALETTE.borderStrong, 0.42);
 
 const RGBA_BG_ABYSS_28 = withAlpha(PALETTE.bgAbyss, 0.28);
@@ -1482,7 +1474,8 @@ function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: Render
   SCRATCH_DASH_PAIR[0] = Math.max(2.5, m.r * 0.1);
   SCRATCH_DASH_PAIR[1] = Math.max(2, m.r * 0.07);
   safeSetLineDash(ctx, SCRATCH_DASH_PAIR);
-  ctx.strokeStyle = RGBA_BORDER_STRONG_45;
+  // R69-B9O ([R169-2]): Raise interior dashed hull contour from 0.45 -> 0.85 (>= 3.39:1 worst 13-model on inkDeep)
+  ctx.strokeStyle = RGBA_BORDER_STRONG_85;
   ctx.lineWidth = Math.max(1.0, m.fineStroke);
   ctx.stroke();
   safeSetLineDash(ctx, DASH_EMPTY);
@@ -1759,7 +1752,7 @@ function drawFloatingRune(
       traceFloatingRuneShape(ctx, style, effectiveRad);
       ctx.fillStyle = PALETTE.inkDeep;
       ctx.fill();
-      ctx.strokeStyle = m.isTiny ? RGBA_BORDER_STRONG_88 : RGBA_BORDER_STRONG_84;
+      ctx.strokeStyle = PALETTE.borderStrong;
       ctx.lineWidth = Math.max(1.1, m.fineStroke);
       ctx.stroke();
       return;
@@ -1856,7 +1849,7 @@ function strokeCrownAccentArc(
     ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.88);
     ctx.lineWidth = Math.max(1.5, m.rimWidth * 0.9);
   } else if (pass === 'undiscovered') {
-    ctx.strokeStyle = m.isTiny ? RGBA_BORDER_STRONG_92 : RGBA_BORDER_STRONG_88;
+    ctx.strokeStyle = PALETTE.borderStrong;
     ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.15);
   } else {
     ctx.strokeStyle = accentColor;
@@ -2083,8 +2076,8 @@ function drawBossClanFinials(
         ctx,
         baseR,
         tipR,
-        m.isTiny ? RGBA_BORDER_STRONG_84 : PALETTE.inkDeep,
-        m.isTiny ? null : RGBA_BORDER_STRONG_84,
+        m.isTiny ? PALETTE.borderStrong : PALETTE.inkDeep,
+        m.isTiny ? null : PALETTE.borderStrong,
         outlineW,
       );
     } else {
@@ -2106,7 +2099,7 @@ function drawBossClanFinials(
     const spurColor = isFlash
       ? flashColor
       : isUndisc
-        ? RGBA_BORDER_STRONG_84
+        ? PALETTE.borderStrong
         : PALETTE.amberBright;
     drawBossEmberWingSpurs(ctx, rOuter, spurW, spurColor);
 
@@ -2122,7 +2115,7 @@ function drawBossClanFinials(
           ctx.fillStyle = isFlash ? flashColor : isUndisc ? PALETTE.inkDeep : PALETTE.amberBright;
           ctx.fill();
           if (!isFlash) {
-            ctx.strokeStyle = isUndisc ? RGBA_BORDER_STRONG_84 : PALETTE.inkDeep;
+            ctx.strokeStyle = isUndisc ? PALETTE.borderStrong : PALETTE.inkDeep;
             ctx.lineWidth = outlineW;
             ctx.stroke();
           }
@@ -2145,7 +2138,7 @@ function drawBossClanFinials(
         ctx.fillStyle = isFlash ? flashColor : isUndisc ? PALETTE.inkDeep : PALETTE.amberBright;
         ctx.fill();
         if (!isFlash) {
-          ctx.strokeStyle = isUndisc ? RGBA_BORDER_STRONG_84 : PALETTE.inkDeep;
+          ctx.strokeStyle = isUndisc ? PALETTE.borderStrong : PALETTE.inkDeep;
           ctx.lineWidth = outlineW;
           ctx.stroke();
         }
@@ -2163,7 +2156,7 @@ function drawBossClanFinials(
     ctx.fillStyle = isFlash ? flashColor : isUndisc ? PALETTE.inkDeep : PALETTE.amberBright;
     ctx.fill();
     if (!isFlash) {
-      ctx.strokeStyle = isUndisc ? RGBA_BORDER_STRONG_84 : PALETTE.inkDeep;
+      ctx.strokeStyle = isUndisc ? PALETTE.borderStrong : PALETTE.inkDeep;
       ctx.lineWidth = outlineW;
       ctx.stroke();
     }
@@ -2232,15 +2225,17 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
     }
 
     if (pass === 'undiscovered') {
+      // R69-B9O ([R169-2]): Opaque PALETTE.borderStrong on primary Boss arch & Echo pearls (>= 3.13:1 worst 13-model even on bgElevated)
       drawBossArchPair(
         ctx,
         m,
         archHalfSpan,
         rMainArch,
         Math.max(1.4, m.rimWidth * 0.86),
-        RGBA_BORDER_STRONG_84,
+        PALETTE.borderStrong,
         false,
       );
+      // Decorative subordinate inner resonance sub-arch nested inside the >= 3.13:1 primary arch (art-r16:1469 contract)
       if (m.isTiny) {
         if (m.clan === 'echo') {
           drawBossArchPair(
@@ -2281,7 +2276,7 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
               ctx,
               rInner,
               Math.max(1.1, m.r * 0.027),
-              RGBA_BORDER_STRONG_84,
+              PALETTE.borderStrong,
             );
           }
         } finally {
@@ -2994,7 +2989,7 @@ function drawCorrodeClan(
       ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.86);
       ctx.lineWidth = Math.max(1.8, m.rimWidth * 1.15);
     } else if (pass === 'undiscovered') {
-      ctx.strokeStyle = RGBA_BORDER_STRONG_92;
+      ctx.strokeStyle = PALETTE.borderStrong;
       ctx.lineWidth = Math.max(1.6, m.rimWidth * 1.05);
     } else {
       ctx.strokeStyle = m.clanColor;
@@ -3068,7 +3063,7 @@ function drawCorrodeClan(
         pass === 'flash'
           ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.86)
           : pass === 'undiscovered'
-            ? RGBA_BORDER_STRONG_86
+            ? PALETTE.borderStrong
             : m.isTiny
               ? m.elementColor
               : CLAN_RGBA_88[m.clan];
@@ -3607,28 +3602,28 @@ function drawSealClan(
         strokeUndiscoveredInnerContour(ctx, m);
         ctx.beginPath();
         ctx.arc(0, 0, Math.max(1.2, Math.min(apertureHalfW, apertureHalfH) * 0.96), 0, Math.PI * 2);
-        ctx.strokeStyle = RGBA_BORDER_STRONG_62;
+        ctx.strokeStyle = RGBA_BORDER_STRONG_85;
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
         ctx.stroke();
       } else if (coreStyle === 1) {
         traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, Math.min(jadeHalfW, jadeHalfH) * 0.56);
         strokeUndiscoveredInnerContour(ctx, m);
         traceDiamond(ctx, 0, 0, apertureHalfW * 1.12, apertureHalfH * 1.12);
-        ctx.strokeStyle = RGBA_BORDER_STRONG_62;
+        ctx.strokeStyle = RGBA_BORDER_STRONG_85;
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
         ctx.stroke();
       } else if (coreStyle === 2) {
         traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, chamfer * 0.4);
         strokeUndiscoveredInnerContour(ctx, m);
         traceChamferedRect(ctx, 0, 0, apertureHalfW * 0.72, apertureHalfH * 1.25, chamfer * 0.15);
-        ctx.strokeStyle = RGBA_BORDER_STRONG_62;
+        ctx.strokeStyle = RGBA_BORDER_STRONG_85;
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
         ctx.stroke();
       } else {
         traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, chamfer * 0.6);
         strokeUndiscoveredInnerContour(ctx, m);
         traceChamferedRect(ctx, 0, 0, apertureHalfW, apertureHalfH, chamfer * 0.25);
-        ctx.strokeStyle = RGBA_BORDER_STRONG_62;
+        ctx.strokeStyle = RGBA_BORDER_STRONG_85;
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
         ctx.stroke();
       }
@@ -3906,7 +3901,7 @@ function drawEchoWaveArc(
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, m.flash * 0.74);
       ctx.lineWidth = Math.max(1.6, m.rimWidth * 0.92);
     } else if (pass === 'undiscovered') {
-      ctx.strokeStyle = m.isTiny ? RGBA_BORDER_STRONG_88 : RGBA_BORDER_STRONG_84;
+      ctx.strokeStyle = PALETTE.borderStrong;
       ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.1);
     } else {
       ctx.strokeStyle = m.clanColor;
@@ -4087,7 +4082,7 @@ function drawEchoClan(
     ctx.beginPath();
     ctx.arc(innerOffX, innerOffY, innerR, 0, TWO_PI);
     if (m.isTiny) {
-      ctx.strokeStyle = RGBA_BORDER_STRONG_62;
+      ctx.strokeStyle = PALETTE.borderStrong;
       ctx.lineWidth = Math.max(1.0, innerBand);
       ctx.stroke();
     } else {
@@ -4207,7 +4202,7 @@ function drawEchoClan(
       pass === 'flash'
         ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.86)
         : pass === 'undiscovered'
-          ? RGBA_BORDER_STRONG_90
+          ? PALETTE.borderStrong
           : PALETTE.jadeBright;
     ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.2);
     ctx.stroke();
@@ -4340,7 +4335,7 @@ function drawEchoClan(
       pass === 'flash'
         ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.85)
         : pass === 'undiscovered'
-          ? RGBA_BORDER_STRONG_85
+          ? PALETTE.borderStrong
           : PALETTE.jadeBright;
     ctx.lineWidth = Math.max(1.1, m.fineStroke);
     ctx.stroke();
@@ -4402,7 +4397,7 @@ function drawEchoClan(
         pass === 'flash'
           ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.85)
           : pass === 'undiscovered'
-            ? RGBA_BORDER_STRONG_82
+            ? PALETTE.borderStrong
             : RGBA_JADE_BRIGHT_88;
       ctx.lineWidth = Math.max(1.1, m.fineStroke);
       ctx.stroke();
@@ -4498,7 +4493,7 @@ function drawEchoClan(
         pass === 'flash'
           ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.85)
           : pass === 'undiscovered'
-            ? RGBA_BORDER_STRONG_86
+            ? PALETTE.borderStrong
             : m.isTiny
               ? m.elementColor
               : PALETTE.jadeBright;
@@ -6393,7 +6388,16 @@ export function renderCreatureToCanvas(
   canvas.width = pixelSize;
   canvas.height = pixelSize;
 
-  const ctx = typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    const getCtx = canvas.getContext;
+    ctx =
+      typeof getCtx === 'function'
+        ? ((getCtx.call(canvas, '2d') as CanvasRenderingContext2D | null) ?? null)
+        : null;
+  } catch {
+    ctx = null;
+  }
   if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;
@@ -6439,7 +6443,7 @@ export function prewarmCreatureRenderer(
   for (let i = 0; i < sizesLimit; i += 1) {
     if (!safeCreatureHasIndex(sizes, i)) continue;
     const s = safeCreatureProp<unknown>(sizes, String(i), Number.NaN);
-    if (typeof s === 'number' && Number.isFinite(s) && s > 0 && Number.isFinite(s * 2)) {
+    if (typeof s === 'number' && Number.isFinite(s) && s > 0 && s <= MAX_RENDER_CANVAS_SIZE) {
       validSizes.push(s);
     }
   }

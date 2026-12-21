@@ -21458,6 +21458,22 @@ export class ExploreScene extends Phaser.Scene {
             break;
           }
         }
+        // R69-B9O (@mon-world [06:51]): Append a 0-alloc top relic-toast guard rect (bottom = 228px) into avoidRects
+        // so tall 3-line upside + 2-line downside .nc-relic-toast banners never overlap Canvas roamerScoutPill.
+        if (vm.relicToast != null && statusBadgeCount < 16) {
+          const safeVw = Number.isFinite(width) && width > 0 ? width : VIEWPORT.width;
+          const toastGuard = this.acquireEncounterStatusBadgeSlot(statusBadgeCount);
+          toastGuard.id = '';
+          toastGuard.label = '';
+          toastGuard.chasing = false;
+          toastGuard.disengaged = false;
+          toastGuard.cx = safeVw * 0.5;
+          toastGuard.x = safeVw * 0.5 - 228;
+          toastGuard.y = 52;
+          toastGuard.width = 456;
+          toastGuard.height = 176;
+          statusBadgeCount += 1;
+        }
         this.drawRoamerScoutPill(
           ctx,
           scout,
