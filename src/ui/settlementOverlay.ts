@@ -1838,9 +1838,26 @@ export function mountSettlementOverlay(
     replaceElementChildren(growthList, []);
     let growthCount = 0;
     for (const line of bullets.slice(0, 3)) {
-      const trimmed = typeof line === 'string' ? line.trim() : '';
+      const trimmed =
+        typeof line === 'string'
+          ? (line.length > 512 ? line.slice(0, 512) : line).trim()
+          : '';
       if (trimmed.length > 0) {
-        growthList.appendChild(createEl('li', 'nc-settlement-growth-item', trimmed));
+        const li = createEl('li', 'nc-settlement-growth-item');
+        const capMatch = trimmed.length <= 256 ? /上限\s*[+-]?\d{1,4}(?:\.\d{1,2})?%/.exec(trimmed) : null;
+        if (capMatch !== null) {
+          if (capMatch.index > 0) {
+            li.appendChild(createEl('span', undefined, trimmed.slice(0, capMatch.index)));
+          }
+          li.appendChild(createEl('span', 'nc-nowrap', capMatch[0]));
+          const afterIdx = capMatch.index + capMatch[0].length;
+          if (afterIdx < trimmed.length) {
+            li.appendChild(createEl('span', undefined, trimmed.slice(afterIdx)));
+          }
+        } else {
+          li.textContent = trimmed;
+        }
+        growthList.appendChild(li);
         growthCount += 1;
       }
     }

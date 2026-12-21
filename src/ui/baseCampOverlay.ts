@@ -1270,9 +1270,12 @@ function computeRosterSignature(
   out += `${SIG_GROUP}${starters.length}`;
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
+    // R69-B9P ([R170-3]): Include maxHp/atk/def/spd/roleLabel/habitatLabel so right-column roster stays synced with left-column squad on live updates.
     out +=
       `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${safeString(s.clan)}` +
       `${SIG_FIELD}${safeString(s.element)}${SIG_FIELD}${safeString(s.rarity)}${SIG_FIELD}${safeString(s.state)}` +
+      `${SIG_FIELD}${safeInt(s.maxHp, 0)}${SIG_FIELD}${safeInt(s.atk, 0)}${SIG_FIELD}${safeInt(s.def, 0)}${SIG_FIELD}${safeInt(s.spd, 0)}` +
+      `${SIG_FIELD}${safeString(s.roleLabel)}${SIG_FIELD}${safeString(s.habitatLabel)}` +
       `${SIG_FIELD}${s.selectedSlotNumber ?? ''}${SIG_FIELD}${s.unlockedJustNow ? '1' : '0'}` +
       `${SIG_FIELD}${s.discovered ? '1' : '0'}${SIG_FIELD}${safeString(s.unlockConditionLabel)}` +
       `${SIG_FIELD}${safeString(s.unlockProgressLabel)}`;

@@ -1327,6 +1327,23 @@ export function mountSanctuaryModal(
     card.appendChild(createEl('div', 'nc-sanctuary-name', config.name));
 
     const populateSanctuaryEffectText = (paragraph: HTMLParagraphElement, text: string): void => {
+      const appendSeg = (chunk: string): void => {
+        if (chunk.length === 0) return;
+        const tailToken = '随即熄灭。';
+        const tailIdx = chunk.indexOf(tailToken);
+        if (tailIdx >= 0) {
+          if (tailIdx > 0) {
+            paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', chunk.slice(0, tailIdx)));
+          }
+          paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg nc-nowrap', tailToken));
+          const after = chunk.slice(tailIdx + tailToken.length);
+          if (after.length > 0) {
+            paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', after));
+          }
+          return;
+        }
+        paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', chunk));
+      };
       SANCTUARY_TOKEN_RE.lastIndex = 0;
       let lastIdx = 0;
       let match: RegExpExecArray | null;
@@ -1334,19 +1351,21 @@ export function mountSanctuaryModal(
       while ((match = SANCTUARY_TOKEN_RE.exec(text)) !== null) {
         matchedAny = true;
         if (match.index > lastIdx) {
-          paragraph.appendChild(
-            createEl('span', 'nc-sanctuary-text-seg', text.slice(lastIdx, match.index)),
-          );
+          appendSeg(text.slice(lastIdx, match.index));
         }
         paragraph.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
         lastIdx = match.index + match[0].length;
       }
       if (!matchedAny) {
+        if (text.includes('随即熄灭。')) {
+          appendSeg(text);
+          return;
+        }
         paragraph.textContent = text;
         return;
       }
       if (lastIdx < text.length) {
-        paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', text.slice(lastIdx)));
+        appendSeg(text.slice(lastIdx));
       }
     };
 
