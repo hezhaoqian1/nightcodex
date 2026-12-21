@@ -1782,6 +1782,231 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
     expect(performance.now() - t0).toBeLessThan(5);
   });
 
+  it('[R168-6][P2] isExploreStairsDiscovered fails closed on width/height > 128 or non-integer dims (both stairsPos and fallback scan) while preserving exact 128x128 cap accuracy', () => {
+    const { resolveExploreEmptyInteractWhisper } = exploreSceneHelpers;
+    const base = buildControlledExploreRun(16806);
+    const interactedEv: SimEvent = {
+      type: 'interacted',
+      floor: 1,
+      pos: base.dungeon.playerPos,
+    };
+    const interactedNext: RunState = {
+      ...base,
+      tick: 11,
+      lastEvents: [interactedEv],
+    };
+    const expectedUnrevealed = '#11 此处无可交互地标 · 继续探索寻找通往下层石阶';
+    const expectedRevealed = '#11 此处无可交互地标 · 循小地图石阶可前往下层';
+
+    // 1. Exact bug repro: width=140 > 128, height=4, stairsPos={x:0, y:1}, explored[128]=true, explored[140]=false.
+    // Clamping stride to 128 previously read explored[1*128+0] instead of explored[1*140+0] and lied about minimap stairs!
+    const wideExplored = new Array<boolean>(140 * 4).fill(false);
+    wideExplored[128] = true;
+    wideExplored[140] = false;
+    const wideTiles = new Array<DungeonFloor['tiles'][number]>(140 * 4).fill('floor');
+    wideTiles[140] = 'stairs_down';
+
+    const wideRes = resolveExploreEmptyInteractWhisper(base, {
+      ...interactedNext,
+      dungeon: {
+        ...interactedNext.dungeon,
+        width: 140,
+        height: 4,
+        stairsUnlocked: true,
+        stairsPos: { x: 0, y: 1 },
+        tiles: wideTiles,
+        explored: wideExplored,
+      },
+    });
+    expect(wideRes).toBe(expectedUnrevealed);
+    expect(wideRes).not.toContain('循小地图石阶');
+
+    // Even if explored[140] = true on width=140 > 128, fail closed to unrevealed
+    const wideExploredAt140 = wideExplored.slice();
+    wideExploredAt140[140] = true;
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 140,
+          height: 4,
+          stairsUnlocked: true,
+          stairsPos: { x: 0, y: 1 },
+          tiles: wideTiles,
+          explored: wideExploredAt140,
+        },
+      }),
+    ).toBe(expectedUnrevealed);
+
+    // Absent-stairsPos fallback scan with width=140 > 128 MUST also fail closed
+    const wideFallbackTiles = wideTiles.slice();
+    wideFallbackTiles[128] = 'stairs_down';
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 140,
+          height: 4,
+          stairsUnlocked: true,
+          stairsPos: undefined as unknown as Point,
+          tiles: wideFallbackTiles,
+          explored: wideExplored,
+        },
+      }),
+    ).toBe(expectedUnrevealed);
+
+    // 2. height=140 > 128 (width=4) MUST also fail closed for both stairsPos and absent-stairsPos fallback
+    const tallExplored = new Array<boolean>(4 * 140).fill(false);
+    tallExplored[4] = true;
+    const tallTiles = new Array<DungeonFloor['tiles'][number]>(4 * 140).fill('floor');
+    tallTiles[4] = 'stairs_down';
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 4,
+          height: 140,
+          stairsUnlocked: true,
+          stairsPos: { x: 0, y: 1 },
+          tiles: tallTiles,
+          explored: tallExplored,
+        },
+      }),
+    ).toBe(expectedUnrevealed);
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 4,
+          height: 140,
+          stairsUnlocked: true,
+          stairsPos: undefined as unknown as Point,
+          tiles: tallTiles,
+          explored: tallExplored,
+        },
+      }),
+    ).toBe(expectedUnrevealed);
+
+    // 3. Non-integer dimensions (e.g. 10.5) MUST fail closed instead of flooring stride
+    const fracExplored = new Array<boolean>(64).fill(false);
+    fracExplored[10] = true;
+    fracExplored[4] = true;
+    const fracTiles = new Array<DungeonFloor['tiles'][number]>(64).fill('floor');
+    fracTiles[10] = 'stairs_down';
+    fracTiles[4] = 'stairs_down';
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 10.5,
+          height: 4,
+          stairsUnlocked: true,
+          stairsPos: { x: 0, y: 1 },
+          tiles: fracTiles,
+          explored: fracExplored,
+        },
+      }),
+    ).toBe(expectedUnrevealed);
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 4,
+          height: 10.5,
+          stairsUnlocked: true,
+          stairsPos: { x: 0, y: 1 },
+          tiles: fracTiles,
+          explored: fracExplored,
+        },
+      }),
+    ).toBe(expectedUnrevealed);
+
+    // 4. Exact cap width=128, height=128 still works accurately for {x:0, y:1} (idx 128), {x:127, y:127} (idx 16383), and fallback scan
+    const capCells = 128 * 128;
+    const capExploredRow1 = new Array<boolean>(capCells).fill(false);
+    capExploredRow1[128] = true;
+    const capTiles = new Array<DungeonFloor['tiles'][number]>(capCells).fill('floor');
+    capTiles[128] = 'stairs_down';
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 128,
+          height: 128,
+          stairsUnlocked: true,
+          stairsPos: { x: 0, y: 1 },
+          tiles: capTiles,
+          explored: capExploredRow1,
+        },
+      }),
+    ).toBe(expectedRevealed);
+
+    const capExploredNeighborsOnly = new Array<boolean>(capCells).fill(false);
+    capExploredNeighborsOnly[127] = true;
+    capExploredNeighborsOnly[129] = true;
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 128,
+          height: 128,
+          stairsUnlocked: true,
+          stairsPos: { x: 0, y: 1 },
+          tiles: capTiles,
+          explored: capExploredNeighborsOnly,
+        },
+      }),
+    ).toBe(expectedUnrevealed);
+
+    const capExploredCorner = new Array<boolean>(capCells).fill(false);
+    capExploredCorner[16383] = true;
+    const capTilesCorner = new Array<DungeonFloor['tiles'][number]>(capCells).fill('floor');
+    capTilesCorner[16383] = 'stairs_down';
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 128,
+          height: 128,
+          stairsUnlocked: true,
+          stairsPos: { x: 127, y: 127 },
+          tiles: capTilesCorner,
+          explored: capExploredCorner,
+        },
+      }),
+    ).toBe(expectedRevealed);
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          width: 128,
+          height: 128,
+          stairsUnlocked: true,
+          stairsPos: undefined as unknown as Point,
+          tiles: capTilesCorner,
+          explored: capExploredCorner,
+        },
+      }),
+    ).toBe(expectedRevealed);
+  });
+
   it('preserves protected ExploreScene anchors, zero forbidden terms, zero star glyphs, and zero deep ../sim/* imports', () => {
     const sceneSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),

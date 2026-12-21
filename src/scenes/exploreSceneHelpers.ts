@@ -1725,6 +1725,7 @@ function resolveExploreLandmarkActionAtTile(
       return 0;
     }
   };
+  const SCENE_PROP_READ_FAILED = Symbol('scene_prop_read_failed');
   const readScenePropSafe = (obj: unknown, key: string): unknown => {
     try {
       if (obj === null || typeof obj !== 'object') {
@@ -1732,7 +1733,7 @@ function resolveExploreLandmarkActionAtTile(
       }
       return (obj as Record<string, unknown>)[key];
     } catch {
-      return undefined;
+      return SCENE_PROP_READ_FAILED;
     }
   };
   const stairsPos = readScenePropSafe(dungeon, 'stairsPos');
@@ -1763,7 +1764,7 @@ function resolveExploreLandmarkActionAtTile(
       return false;
     }
     const flagVal = readScenePropSafe(node, flagKey);
-    if (wantFlag ? flagVal !== true : Boolean(flagVal)) {
+    if (flagVal === SCENE_PROP_READ_FAILED || (wantFlag ? flagVal !== true : Boolean(flagVal))) {
       return false;
     }
     const pos = readScenePropSafe(node, 'pos');
@@ -9284,18 +9285,21 @@ function isExploreStairsDiscovered(
 ): boolean {
   const rawWidth = readSafeSceneProp(dungeon, 'width');
   const rawHeight = readSafeSceneProp(dungeon, 'height');
-  const width =
-    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0
-      ? Math.min(Math.floor(rawWidth), MAX_EMPTY_INTERACT_GRID_DIM)
-      : 0;
-  const height =
-    typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0
-      ? Math.min(Math.floor(rawHeight), MAX_EMPTY_INTERACT_GRID_DIM)
-      : 0;
-  const totalCells = Math.min(width * height, MAX_EMPTY_INTERACT_GRID_CELLS);
-  if (totalCells <= 0) {
+  if (
+    typeof rawWidth !== 'number' ||
+    !Number.isInteger(rawWidth) ||
+    rawWidth <= 0 ||
+    rawWidth > MAX_EMPTY_INTERACT_GRID_DIM ||
+    typeof rawHeight !== 'number' ||
+    !Number.isInteger(rawHeight) ||
+    rawHeight <= 0 ||
+    rawHeight > MAX_EMPTY_INTERACT_GRID_DIM
+  ) {
     return false;
   }
+  const width = rawWidth;
+  const height = rawHeight;
+  const totalCells = width * height;
   const explored = readSafeArrayWithLimit(
     readSafeSceneProp(dungeon, 'explored'),
     MAX_EMPTY_INTERACT_GRID_CELLS,
