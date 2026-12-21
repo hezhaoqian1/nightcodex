@@ -6,6 +6,10 @@ import {
   BATTLE_ENTRANCE_MS,
   BattleEntranceDirector,
 } from '../../src/render/battleEntrance';
+import {
+  computeBaseBattleOutroDurationSec,
+  hasUsableExploreInteractTargetAtPlayer,
+} from '../../src/scenes/exploreSceneHelpers';
 import type { Input as SimInput, RunState } from '../../src/sim/index';
 import {
   CANONICAL_MIN_60HZ,
@@ -332,6 +336,7 @@ export interface PlaythroughSummary {
   readonly desyncErrors: readonly string[];
   readonly uiLayoutWarnings?: readonly UiLayoutWarning[];
   readonly uiLayoutCheckpointsSampled?: readonly string[];
+  readonly battleOutroFastDismissKeysVerified?: readonly ('Space' | 'Enter')[];
   readonly screenshotsEnabled: boolean;
   readonly screenshots: readonly string[];
 }
@@ -1346,6 +1351,729 @@ export function collectBattleOutroDomViolations(dom: DomSnapshot, prefix: string
     );
   }
   return errs;
+}
+
+export interface BattleOutroFastDismissWindow {
+  readonly minElapsedMs: number;
+  readonly maxElapsedMs: number;
+  readonly maxDismissWaitMs: number;
+  readonly baseOutroMs: number;
+}
+
+/**
+ * [R74 / Core [R169-Play-Core-1]] Returns a race-free elapsed-time window during an active
+ * battle outro where pressing `Space` or non-landmark `Enter` is guaranteed to clear the
+ * confirm-guard beat (`220ms` normal / `os-reduced`, `140ms` `ui-reduced`) while ensuring
+ * `maxElapsedMs + maxDismissWaitMs <= baseOutroMs - 80` so a broken/blocked dismiss can NEVER
+ * fail-open via natural outro expiry (`740ms` / `560ms` / `420ms`).
+ */
+export function resolveBattleOutroFastDismissWindowMs(
+  preset: MotionPreset,
+): BattleOutroFastDismissWindow {
+  const baseOutroMs = Math.round(
+    computeBaseBattleOutroDurationSec(
+      false,
+      false,
+      preset === 'ui-reduced',
+      preset === 'os-reduced',
+    ) * 1000,
+  );
+  if (preset === 'ui-reduced') {
+    return { minElapsedMs: 170, maxElapsedMs: 230, maxDismissWaitMs: 110, baseOutroMs };
+  }
+  if (preset === 'os-reduced') {
+    return { minElapsedMs: 250, maxElapsedMs: 340, maxDismissWaitMs: 130, baseOutroMs };
+  }
+  return { minElapsedMs: 250, maxElapsedMs: 430, maxDismissWaitMs: 150, baseOutroMs };
+}
+
+const MAX_OUTRO_ELIGIBLE_PARTY_SCAN = 64;
+const MAX_OUTRO_ELIGIBLE_EVENTS_SCAN = 4096;
+const MAX_OUTRO_ELIGIBLE_POI_SCAN = 512;
+const MAX_OUTRO_ELIGIBLE_THEME_NODES = 64;
+const MAX_OUTRO_ELIGIBLE_GRID_DIM = 128;
+
+function isSafeRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readSafeIntPoint(raw: unknown): { readonly x: number; readonly y: number } | null {
+  if (!isSafeRecordObject(raw)) {
+    return null;
+  }
+  const x = raw.x;
+  const y = raw.y;
+  if (
+    typeof x !== 'number' ||
+    !Number.isSafeInteger(x) ||
+    typeof y !== 'number' ||
+    !Number.isSafeInteger(y)
+  ) {
+    return null;
+  }
+  return { x, y };
+}
+
+function readBoundedDenseArraySnapshot(raw: unknown, maxLen: number): unknown[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const len = raw.length;
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0 || len > maxLen) {
+    return null;
+  }
+  const out: unknown[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      return null;
+    }
+    out.push(raw[i]);
+  }
+  return out;
+}
+
+function materializeInteractPoiList(
+  raw: unknown,
+  flagKey: 'claimed' | 'used' | 'opened' | 'resolved',
+): Array<Record<string, unknown>> | null {
+  const items = readBoundedDenseArraySnapshot(raw, MAX_OUTRO_ELIGIBLE_POI_SCAN);
+  if (items === null) {
+    return null;
+  }
+  const out: Array<Record<string, unknown>> = [];
+  for (const item of items) {
+    if (!isSafeRecordObject(item)) {
+      return null;
+    }
+    const flag = item[flagKey];
+    if (typeof flag !== 'boolean') {
+      return null;
+    }
+    const pos = readSafeIntPoint(item.pos);
+    if (pos === null) {
+      return null;
+    }
+    out.push({ pos, [flagKey]: flag });
+  }
+  return out;
+}
+
+function materializeFloorThemeNodeList(
+  raw: unknown,
+): Array<{ readonly id: string; readonly state: string; readonly pos: { readonly x: number; readonly y: number } }> | null {
+  const items = readBoundedDenseArraySnapshot(raw, MAX_OUTRO_ELIGIBLE_THEME_NODES);
+  if (items === null) {
+    return null;
+  }
+  const out: Array<{
+    readonly id: string;
+    readonly state: string;
+    readonly pos: { readonly x: number; readonly y: number };
+  }> = [];
+  for (const item of items) {
+    if (!isSafeRecordObject(item)) {
+      return null;
+    }
+    const id = item.id;
+    const state = item.state;
+    const pos = readSafeIntPoint(item.pos);
+    if (typeof id !== 'string' || id.length === 0 || typeof state !== 'string' || pos === null) {
+      return null;
+    }
+    out.push({ id, state, pos });
+  }
+  return out;
+}
+
+/**
+ * [R74 / Core [R169-Play-Core-1]] Fail-closed check determining whether a post-battle explore
+ * shadow state is eligible to exercise in-place `Space` / non-landmark `Enter` battle-outro
+ * dismiss without triggering a boss ceremony flush, modal interaction, or landmark interact.
+ * Single-reads and validates every field inspected by `hasUsableExploreInteractTargetAtPlayer`
+ * (preventing revoked sub-Proxies, dead parties, `fled`/`boss_defeated` exits, missing `dungeon`,
+ * or sparse-array DoS from ever flipping `!hasUsableExploreInteractTargetAtPlayer` to `true`).
+ */
+export function isEligibleForBattleOutroFastDismiss(
+  shadow: RunState | null | undefined,
+  wasBossBattle = false,
+): boolean {
+  if (typeof wasBossBattle !== 'boolean' || wasBossBattle) {
+    return false;
+  }
+  try {
+    if (!isSafeRecordObject(shadow)) {
+      return false;
+    }
+    if (shadow.phase !== 'explore') {
+      return false;
+    }
+    const battle = shadow.battle;
+    if (battle !== null && battle !== undefined) {
+      return false;
+    }
+    if (
+      shadow.pendingBattleReward != null ||
+      shadow.pendingShrineOffer != null ||
+      shadow.pendingSanctuaryId != null ||
+      shadow.pendingVaultId != null ||
+      shadow.pendingAltarId != null ||
+      shadow.pendingEliteTrialId != null
+    ) {
+      return false;
+    }
+    const battleRewardMode = shadow.battleRewardMode;
+    const sanctuaryMode = shadow.sanctuaryMode;
+    const vaultMode = shadow.vaultMode;
+    const altarMode = shadow.altarMode;
+    const eliteTrialMode = shadow.eliteTrialMode;
+    const secretRoomMode = shadow.secretRoomMode;
+    const floorThemeMode = shadow.floorThemeMode;
+    for (const flag of [
+      battleRewardMode,
+      sanctuaryMode,
+      vaultMode,
+      altarMode,
+      eliteTrialMode,
+      secretRoomMode,
+      floorThemeMode,
+    ]) {
+      if (flag !== undefined && typeof flag !== 'boolean') {
+        return false;
+      }
+    }
+
+    // Validate living party member (never let dead/corrupted party fail-open through `!hasUsable...`)
+    const rawParty = shadow.party;
+    if (!isSafeRecordObject(rawParty)) {
+      return false;
+    }
+    const rawMembers = readBoundedDenseArraySnapshot(rawParty.members, MAX_OUTRO_ELIGIBLE_PARTY_SCAN);
+    if (rawMembers === null || rawMembers.length === 0) {
+      return false;
+    }
+    const cleanMembers: Array<{ readonly hp: number }> = [];
+    let hasLivingMember = false;
+    for (const member of rawMembers) {
+      if (!isSafeRecordObject(member)) {
+        return false;
+      }
+      const hp = member.hp;
+      if (typeof hp !== 'number' || !Number.isFinite(hp)) {
+        return false;
+      }
+      if (hp > 0) {
+        hasLivingMember = true;
+      }
+      cleanMembers.push({ hp });
+    }
+    if (!hasLivingMember) {
+      return false;
+    }
+
+    // Exclude fled exits (ExploreScene sets keepOutro=false) and boss_defeated exits
+    const rawLastEvents = shadow.lastEvents;
+    if (rawLastEvents !== undefined) {
+      const eventItems = readBoundedDenseArraySnapshot(rawLastEvents, MAX_OUTRO_ELIGIBLE_EVENTS_SCAN);
+      if (eventItems === null) {
+        return false;
+      }
+      for (const ev of eventItems) {
+        if (!isSafeRecordObject(ev)) {
+          return false;
+        }
+        const evType = ev.type;
+        if (typeof evType !== 'string' || evType === 'fled' || evType === 'boss_defeated') {
+          return false;
+        }
+      }
+    }
+
+    // Validate & single-read dungeon + every landmark collection touched by hasUsableExploreInteractTargetAtPlayer
+    const rawDungeon = shadow.dungeon;
+    if (!isSafeRecordObject(rawDungeon)) {
+      return false;
+    }
+    const playerPos = readSafeIntPoint(rawDungeon.playerPos);
+    if (playerPos === null) {
+      return false;
+    }
+    const rawStairsPos = rawDungeon.stairsPos;
+    let stairsPos: { readonly x: number; readonly y: number } | undefined;
+    let stairsUnlocked: boolean | undefined;
+    if (rawStairsPos != null) {
+      const parsedStairs = readSafeIntPoint(rawStairsPos);
+      if (parsedStairs === null) {
+        return false;
+      }
+      const rawUnlocked = rawDungeon.stairsUnlocked;
+      if (typeof rawUnlocked !== 'boolean') {
+        return false;
+      }
+      stairsPos = parsedStairs;
+      stairsUnlocked = rawUnlocked;
+    }
+    const shrines = materializeInteractPoiList(rawDungeon.shrines, 'claimed');
+    if (shrines === null) {
+      return false;
+    }
+    const sanctuaries =
+      sanctuaryMode === true ? materializeInteractPoiList(rawDungeon.sanctuaries, 'used') : [];
+    if (sanctuaries === null) {
+      return false;
+    }
+    const vaults =
+      vaultMode === true ? materializeInteractPoiList(rawDungeon.vaults, 'opened') : [];
+    if (vaults === null) {
+      return false;
+    }
+    const altars =
+      altarMode === true ? materializeInteractPoiList(rawDungeon.altars, 'used') : [];
+    if (altars === null) {
+      return false;
+    }
+    const eliteTrials =
+      eliteTrialMode === true
+        ? materializeInteractPoiList(rawDungeon.eliteTrials, 'resolved')
+        : [];
+    if (eliteTrials === null) {
+      return false;
+    }
+
+    let secretRooms: Array<Record<string, unknown>> = [];
+    let gridWidth = 0;
+    let gridHeight = 0;
+    let tiles: string[] = [];
+    if (secretRoomMode === true) {
+      const rawSecretRooms = readBoundedDenseArraySnapshot(
+        rawDungeon.secretRooms,
+        MAX_OUTRO_ELIGIBLE_POI_SCAN,
+      );
+      if (rawSecretRooms === null) {
+        return false;
+      }
+      for (const room of rawSecretRooms) {
+        if (!isSafeRecordObject(room)) {
+          return false;
+        }
+        const id = room.id;
+        const kind = room.kind;
+        const revealed = room.revealed;
+        const claimed = room.claimed;
+        const pos = readSafeIntPoint(room.pos);
+        const crackedWallPos = readSafeIntPoint(room.crackedWallPos);
+        if (
+          typeof id !== 'string' ||
+          id.trim().length === 0 ||
+          (kind !== 'relic_cache' && kind !== 'shrine_alcove' && kind !== 'lore_vault') ||
+          typeof revealed !== 'boolean' ||
+          typeof claimed !== 'boolean' ||
+          pos === null ||
+          crackedWallPos === null
+        ) {
+          return false;
+        }
+        secretRooms.push({ id, kind, revealed, claimed, pos, crackedWallPos });
+      }
+      const rawW = rawDungeon.width;
+      const rawH = rawDungeon.height;
+      if (
+        typeof rawW !== 'number' ||
+        !Number.isSafeInteger(rawW) ||
+        rawW < 3 ||
+        rawW > MAX_OUTRO_ELIGIBLE_GRID_DIM ||
+        typeof rawH !== 'number' ||
+        !Number.isSafeInteger(rawH) ||
+        rawH < 3 ||
+        rawH > MAX_OUTRO_ELIGIBLE_GRID_DIM
+      ) {
+        return false;
+      }
+      const expectedCells = rawW * rawH;
+      const rawTiles = readBoundedDenseArraySnapshot(rawDungeon.tiles, expectedCells);
+      if (rawTiles === null || rawTiles.length !== expectedCells) {
+        return false;
+      }
+      for (const cell of rawTiles) {
+        if (typeof cell !== 'string') {
+          return false;
+        }
+        tiles.push(cell);
+      }
+      gridWidth = rawW;
+      gridHeight = rawH;
+    }
+
+    let cleanFloorTheme: Record<string, unknown> | undefined;
+    if (floorThemeMode === true) {
+      const rawTheme = shadow.floorTheme;
+      if (!isSafeRecordObject(rawTheme)) {
+        return false;
+      }
+      const ruleId = rawTheme.ruleId;
+      if (typeof ruleId !== 'string' || ruleId.length === 0) {
+        return false;
+      }
+      if (ruleId === 'standard_lantern') {
+        const hearths =
+          rawTheme.courtyardHearths === undefined
+            ? []
+            : materializeFloorThemeNodeList(rawTheme.courtyardHearths);
+        if (hearths === null) {
+          return false;
+        }
+        cleanFloorTheme = { ruleId, courtyardHearths: hearths };
+      } else if (ruleId === 'stele_mist') {
+        const braziers =
+          rawTheme.steleBraziers === undefined
+            ? []
+            : materializeFloorThemeNodeList(rawTheme.steleBraziers);
+        if (braziers === null) {
+          return false;
+        }
+        cleanFloorTheme = { ruleId, steleBraziers: braziers };
+      } else {
+        cleanFloorTheme = { ruleId };
+      }
+    }
+
+    const cleanSnapshot = {
+      phase: 'explore' as const,
+      battle: null,
+      party: { members: cleanMembers },
+      pendingShrineOffer: null,
+      pendingBattleReward: null,
+      pendingSanctuaryId: null,
+      pendingVaultId: null,
+      pendingAltarId: null,
+      pendingEliteTrialId: null,
+      battleRewardMode: battleRewardMode === true,
+      sanctuaryMode: sanctuaryMode === true,
+      vaultMode: vaultMode === true,
+      altarMode: altarMode === true,
+      eliteTrialMode: eliteTrialMode === true,
+      secretRoomMode: secretRoomMode === true,
+      floorThemeMode: floorThemeMode === true,
+      ...(cleanFloorTheme !== undefined ? { floorTheme: cleanFloorTheme } : {}),
+      dungeon: {
+        playerPos,
+        ...(stairsPos !== undefined ? { stairsPos, stairsUnlocked } : {}),
+        shrines,
+        sanctuaries,
+        vaults,
+        altars,
+        eliteTrials,
+        secretRooms,
+        width: gridWidth,
+        height: gridHeight,
+        tiles,
+      },
+    };
+    if (hasActivePendingExploreOffer(cleanSnapshot as unknown as PendingExploreOfferState)) {
+      return false;
+    }
+    return !hasUsableExploreInteractTargetAtPlayer(cleanSnapshot as unknown as RunState);
+  } catch {
+    return false;
+  }
+}
+
+const REQUIRED_BLOCKING_DOM_MODAL_FIELDS = [
+  'baseCampOpen',
+  'shrineOpen',
+  'sanctuaryOpen',
+  'pactReplaceOpen',
+  'settlementOpen',
+] as const;
+
+const OPTIONAL_BLOCKING_DOM_MODAL_FIELDS = [
+  'vaultOpen',
+  'altarOpen',
+  'eliteTrialOpen',
+] as const;
+
+function hasOpenBlockingDomModal(dom: DomSnapshot): boolean {
+  try {
+    if (!isSafeRecordObject(dom)) {
+      return true;
+    }
+    for (const field of REQUIRED_BLOCKING_DOM_MODAL_FIELDS) {
+      if (dom[field] !== false) {
+        return true;
+      }
+    }
+    for (const field of OPTIONAL_BLOCKING_DOM_MODAL_FIELDS) {
+      const val = dom[field];
+      if (val !== undefined && val !== false) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * [R74 / Core [R169-Play-Core-1]] Validates that pressing `Space` or non-landmark `Enter` during
+ * an active battle outro dismissed the outro in place with 0 explore ticks consumed, unchanged
+ * floor/steps/coords, zero blocking DOM modals opened, and preserved the victory/pact whisper
+ * verbatim (never overwritten by wait / empty-interact whispers).
+ */
+export function evaluateBattleOutroFastDismissProbe(input: {
+  readonly key: 'Space' | 'Enter';
+  readonly beforeDom: DomSnapshot;
+  readonly afterDom: DomSnapshot;
+  readonly prefix: string;
+  readonly expectedCoords?: { readonly x: number; readonly y: number };
+}): string[] {
+  let prefix = '';
+  try {
+    if (!isSafeRecordObject(input)) {
+      return ['[R169-Play-Core-1] unreadable battle-outro dismiss probe input'];
+    }
+    prefix = safeString(input.prefix);
+  } catch {
+    return ['[R169-Play-Core-1] unreadable battle-outro dismiss probe input'];
+  }
+
+  const errs: string[] = [];
+  try {
+    const rawKey: unknown = input.key;
+    const keyLabel = safeString(rawKey);
+    if (rawKey !== 'Space' && rawKey !== 'Enter') {
+      errs.push(`${prefix}[R169-Play-Core-1] invalid battle-outro dismiss key (${keyLabel})`);
+    }
+    const beforeDom = input.beforeDom;
+    const afterDom = input.afterDom;
+    if (!isSafeRecordObject(beforeDom) || !isSafeRecordObject(afterDom)) {
+      errs.push(`${prefix}[R169-Play-Core-1] unreadable battle-outro dismiss DOM snapshot`);
+      return errs;
+    }
+
+    const beforeOutroActive = beforeDom.battleOutroActive;
+    const beforeMinimapHidden = beforeDom.minimapHidden;
+    if (beforeOutroActive !== true || beforeMinimapHidden !== true) {
+      errs.push(
+        `${prefix}[R169-Play-Core-1] ${keyLabel} probe invoked outside active battle outro (before battleOutroActive=${safeString(beforeOutroActive)}, minimapHidden=${safeString(beforeMinimapHidden)})`,
+      );
+    }
+
+    const afterMinimapHidden = afterDom.minimapHidden;
+    const afterBindingBarVisible = afterDom.bindingBarVisible;
+    const afterOutroActive = afterDom.battleOutroActive;
+    if (
+      afterMinimapHidden !== false ||
+      afterBindingBarVisible !== false ||
+      afterOutroActive !== false
+    ) {
+      errs.push(
+        `${prefix}[R169-Play-Core-1] ${keyLabel} failed to dismiss battle outro in place (minimapHidden=${safeString(afterMinimapHidden)}, bindingBarVisible=${safeString(afterBindingBarVisible)}, battleOutroActive=${safeString(afterOutroActive)})`,
+      );
+    }
+
+    const rawBeforeWhisper = beforeDom.whisperText;
+    const rawAfterWhisper = afterDom.whisperText;
+    if (typeof rawBeforeWhisper !== 'string' || typeof rawAfterWhisper !== 'string') {
+      errs.push(
+        `${prefix}[R169-Play-Core-1] ${keyLabel} missing whisperText snapshot (${safeString(rawBeforeWhisper)} -> ${safeString(rawAfterWhisper)})`,
+      );
+    } else {
+      const beforeWhisper = rawBeforeWhisper.trim();
+      const afterWhisper = rawAfterWhisper.trim();
+      if (afterWhisper !== beforeWhisper) {
+        errs.push(
+          `${prefix}[R169-Play-Core-1] ${keyLabel} during battle outro overwrote victory/pact whisper (${JSON.stringify(beforeWhisper)} -> ${JSON.stringify(afterWhisper)})`,
+        );
+      }
+    }
+
+    const beforeTick = beforeDom.whisperTick;
+    const afterTick = afterDom.whisperTick;
+    const beforeTickValid =
+      beforeTick === null ||
+      beforeTick === undefined ||
+      (typeof beforeTick === 'number' && Number.isFinite(beforeTick));
+    const afterTickValid =
+      afterTick === null ||
+      afterTick === undefined ||
+      (typeof afterTick === 'number' && Number.isFinite(afterTick));
+    if (!beforeTickValid || !afterTickValid) {
+      errs.push(
+        `${prefix}[R169-Play-Core-1] ${keyLabel} unreadable whisperTick (${safeString(beforeTick)} -> ${safeString(afterTick)})`,
+      );
+    } else if (
+      (typeof beforeTick === 'number' || typeof afterTick === 'number') &&
+      afterTick !== beforeTick
+    ) {
+      errs.push(
+        `${prefix}[R169-Play-Core-1] ${keyLabel} during battle outro advanced whisperTick (${safeString(beforeTick)} -> ${safeString(afterTick)})`,
+      );
+    }
+
+    for (const field of ['floor', 'stepCount'] as const) {
+      const beforeVal = beforeDom[field];
+      const afterVal = afterDom[field];
+      if (
+        typeof beforeVal !== 'number' ||
+        !Number.isSafeInteger(beforeVal) ||
+        typeof afterVal !== 'number' ||
+        !Number.isSafeInteger(afterVal)
+      ) {
+        errs.push(
+          `${prefix}[R169-Play-Core-1] ${keyLabel} unreadable ${field} (${safeString(beforeVal)} -> ${safeString(afterVal)})`,
+        );
+      } else if (afterVal !== beforeVal) {
+        errs.push(
+          `${prefix}[R169-Play-Core-1] ${keyLabel} during battle outro mutated ${field} (${String(beforeVal)} -> ${String(afterVal)})`,
+        );
+      }
+    }
+
+    // `.nc-minimap-coord` is skipped by `src/ui/hud.ts` while `hideMinimapPanel === true`, so when
+    // a player walks 1 tile directly into an encounter, `beforeDom.playerX/Y` holds the stale
+    // pre-battle coord until outro dismiss unhides the minimap. When `expectedCoords` is supplied
+    // (live shadow `dungeon.playerPos`), verify `afterDom` matches the exact expected tile;
+    // otherwise fall back to strict `beforeDom === afterDom` equality.
+    const rawExpectedCoords = input.expectedCoords;
+    if (rawExpectedCoords !== undefined) {
+      const parsedCoords = readSafeIntPoint(rawExpectedCoords);
+      if (parsedCoords === null) {
+        errs.push(`${prefix}[R169-Play-Core-1] ${keyLabel} unreadable expectedCoords`);
+      } else {
+        const afterX = afterDom.playerX;
+        const afterY = afterDom.playerY;
+        if (
+          typeof afterX !== 'number' ||
+          !Number.isSafeInteger(afterX) ||
+          typeof afterY !== 'number' ||
+          !Number.isSafeInteger(afterY)
+        ) {
+          errs.push(
+            `${prefix}[R169-Play-Core-1] ${keyLabel} unreadable after playerCoords (${safeString(afterX)}, ${safeString(afterY)})`,
+          );
+        } else if (afterX !== parsedCoords.x || afterY !== parsedCoords.y) {
+          errs.push(
+            `${prefix}[R169-Play-Core-1] ${keyLabel} during battle outro shifted playerCoords (${String(afterX)}, ${String(afterY)} != expected ${String(parsedCoords.x)}, ${String(parsedCoords.y)})`,
+          );
+        }
+      }
+    } else {
+      for (const field of ['playerX', 'playerY'] as const) {
+        const beforeVal = beforeDom[field];
+        const afterVal = afterDom[field];
+        if (
+          typeof beforeVal !== 'number' ||
+          !Number.isSafeInteger(beforeVal) ||
+          typeof afterVal !== 'number' ||
+          !Number.isSafeInteger(afterVal)
+        ) {
+          errs.push(
+            `${prefix}[R169-Play-Core-1] ${keyLabel} unreadable ${field} (${safeString(beforeVal)} -> ${safeString(afterVal)})`,
+          );
+        } else if (afterVal !== beforeVal) {
+          errs.push(
+            `${prefix}[R169-Play-Core-1] ${keyLabel} during battle outro mutated ${field} (${String(beforeVal)} -> ${String(afterVal)})`,
+          );
+        }
+      }
+    }
+
+    for (const [stage, dom] of [
+      ['before', beforeDom],
+      ['after', afterDom],
+    ] as const) {
+      for (const field of REQUIRED_BLOCKING_DOM_MODAL_FIELDS) {
+        const val = dom[field];
+        if (val !== false) {
+          errs.push(
+            `${prefix}[R169-Play-Core-1] ${keyLabel} unexpected blocking modal ${field}=${safeString(val)} (${stage})`,
+          );
+        }
+      }
+      for (const field of OPTIONAL_BLOCKING_DOM_MODAL_FIELDS) {
+        const val = dom[field];
+        if (val !== undefined && val !== false) {
+          errs.push(
+            `${prefix}[R169-Play-Core-1] ${keyLabel} unexpected blocking modal ${field}=${safeString(val)} (${stage})`,
+          );
+        }
+      }
+    }
+
+    return errs;
+  } catch {
+    return [`${prefix}[R169-Play-Core-1] unreadable battle-outro dismiss probe input`];
+  }
+}
+
+/**
+ * [R74 / Core [R169-Play-Core-1]] Fail-closed completeness gate preventing silent skip on `shots=ON`
+ * runs: whenever at least one eligible post-battle outro occurred (at canonical >=40Hz, non-fled,
+ * non-boss, non-modal, non-landmark), `verifiedKeys` MUST cover `Math.min(2, eligibleCount)`
+ * distinct keys from `['Space', 'Enter']`.
+ */
+export function collectUnverifiedBattleOutroFastDismissErrors(
+  runLabel: string,
+  verifiedKeys: readonly ('Space' | 'Enter')[] | null | undefined,
+  opts: {
+    readonly screenshotsEnabled: boolean;
+    readonly eligibleCount: number;
+    readonly outcome: PlaythroughSummary['outcome'];
+  },
+): readonly string[] {
+  const safeRunLabel = safeString(runLabel);
+  try {
+    if (!isSafeRecordObject(opts)) {
+      return [`[${safeRunLabel}/battle-outro-dismiss] [R169-Play-Core-1] unreadable verification options`];
+    }
+    const screenshotsEnabled = opts.screenshotsEnabled;
+    if (typeof screenshotsEnabled !== 'boolean') {
+      return [
+        `[${safeRunLabel}/battle-outro-dismiss] [R169-Play-Core-1] invalid screenshotsEnabled=${safeString(screenshotsEnabled)}`,
+      ];
+    }
+    if (!screenshotsEnabled) {
+      return [];
+    }
+    const outcome = opts.outcome;
+    if (outcome === 'desync_aborted') {
+      return [];
+    }
+    const eligibleCount = opts.eligibleCount;
+    if (typeof eligibleCount !== 'number' || !Number.isSafeInteger(eligibleCount) || eligibleCount < 0) {
+      return [
+        `[${safeRunLabel}/battle-outro-dismiss] [R169-Play-Core-1] invalid eligibleCount=${safeString(eligibleCount)}`,
+      ];
+    }
+    if (eligibleCount === 0) {
+      return [];
+    }
+    const rawVerified = readBoundedDenseArraySnapshot(verifiedKeys, 16);
+    if (rawVerified === null) {
+      return [
+        `[${safeRunLabel}/battle-outro-dismiss] [R169-Play-Core-1] unreadable verifiedKeys across ${eligibleCount} eligible battle exit(s)`,
+      ];
+    }
+    const distinctVerified = new Set<'Space' | 'Enter'>();
+    for (const item of rawVerified) {
+      if (item !== 'Space' && item !== 'Enter') {
+        return [
+          `[${safeRunLabel}/battle-outro-dismiss] [R169-Play-Core-1] invalid verified key entry (${safeString(item)})`,
+        ];
+      }
+      distinctVerified.add(item);
+    }
+    const requiredCount = Math.min(2, eligibleCount);
+    if (distinctVerified.size < requiredCount) {
+      const missing = (['Space', 'Enter'] as const).filter((k) => !distinctVerified.has(k));
+      return [
+        `[${safeRunLabel}/battle-outro-dismiss] [R169-Play-Core-1] verified ${distinctVerified.size}/${requiredCount} battle-outro fast-dismiss key(s) across ${eligibleCount} eligible battle exit(s) (verified=[${[...distinctVerified].join(', ')}], missing=[${missing.join(', ')}])`,
+      ];
+    }
+    return [];
+  } catch {
+    return [`[${safeRunLabel}/battle-outro-dismiss] [R169-Play-Core-1] unreadable verification input`];
+  }
 }
 
 export function collectHardUiLayoutFailures(
@@ -4958,6 +5686,11 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     }
   >();
   const uiLayoutCheckpointsSampled: string[] = [];
+  const pendingBattleOutroFastDismissKeys: Array<'Space' | 'Enter'> =
+    options.screenshotsDir !== null ? ['Space', 'Enter'] : [];
+  const battleOutroFastDismissKeysVerified: Array<'Space' | 'Enter'> = [];
+  let eligibleBattleOutroFastDismissCount = 0;
+  let lastBattleEntryMedianMs: number | null = null;
   const recordUiLayoutOverflows = (
     checkpoint: string,
     samples: readonly UiLayoutOverflowSample[] | undefined,
@@ -5250,6 +5983,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     reloadPausedMs += resolveReloadPausedMs(hookResult.reloadPausedMs, Date.now() - reloadStart);
     resetSceneMirrorsOnReload(battleCadence, declinedEliteTrialKeys);
     cachedStartupRafPeriodMs = null;
+    lastBattleEntryMedianMs = null;
     if (!capturedPreReload) {
       desyncErrors.push(
         `[${options.runLabel}/mid-run-f5-${trigger}] midRunReloadOnce returned without invoking capturePreReloadSegment() before reload (refusing to capture post-reload telemetry as a duplicate preReloadSegment)`,
@@ -5334,6 +6068,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       },
     });
 
+    let battleExitInputSentMs: number | null = null;
+    let pactModalOutroActiveAtMs: number | null = null;
+    let pactModalNotYetOutroAtMs: number | null = null;
     if (plan.expectsPactReplaceModal === true) {
       for (const key of plan.keys) {
         if (key === 'Tab') {
@@ -5385,14 +6122,25 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
       }
       const confirmKey = plan.keys[plan.keys.length - 1] ?? 'Enter';
+      if (leavingBattle) {
+        battleExitInputSentMs = Date.now();
+      }
       await page.pressKey(confirmKey);
       await page.waitAnimationFrame();
       const closeDeadline = Date.now() + 1500;
       let modalClosed = false;
       while (Date.now() < closeDeadline) {
+        const beforeCloseReadMs = leavingBattle ? Date.now() : 0;
         const domClosed = await readDomSnapshot(page);
         if (!domClosed.pactReplaceOpen) {
           modalClosed = true;
+          if (leavingBattle) {
+            if (domClosed.battleOutroActive === true) {
+              pactModalOutroActiveAtMs = Date.now();
+            } else {
+              pactModalNotYetOutroAtMs = beforeCloseReadMs;
+            }
+          }
           break;
         }
         await sleep(20);
@@ -5405,8 +6153,11 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         break;
       }
     } else {
-      for (const key of plan.keys) {
-        await page.pressKey(key);
+      for (let ki = 0; ki < plan.keys.length; ki += 1) {
+        if (leavingBattle && ki === plan.keys.length - 1) {
+          battleExitInputSentMs = Date.now();
+        }
+        await page.pressKey(plan.keys[ki]!);
         if (!enteringBattle) {
           await page.waitAnimationFrame();
         }
@@ -5473,6 +6224,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       };
 
       // Wait out the full real battle entrance animation without pressing any key!
+      lastBattleEntryMedianMs = null;
       const entryDeadline = Date.now() + 6500;
       let entryReady = false;
       let lastEntryStatus: BattleEntryStatus | null = null;
@@ -5484,7 +6236,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
         await sleep(25);
       }
-      await endBattleEntry(page);
+      const entryMetric = await endBattleEntry(page);
+      lastBattleEntryMedianMs =
+        entryMetric !== null &&
+        typeof entryMetric.medianMs === 'number' &&
+        Number.isFinite(entryMetric.medianMs) &&
+        entryMetric.medianMs > 0
+          ? entryMetric.medianMs
+          : null;
 
       if (!entryReady) {
         const statusSummary =
@@ -5565,7 +6324,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     } else if (leavingBattle) {
       mirror.reset();
       battleCadence.reset();
+      let wasBossBattleExit = false;
       if (activeBattleTracker !== null) {
+        wasBossBattleExit = activeBattleTracker.hasBossState === true;
         let pactedSpeciesId = activeBattleTracker.pactedSpeciesId;
         let fled = false;
         for (const ev of shadow.lastEvents) {
@@ -5592,12 +6353,54 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         activeBattleTracker = null;
       }
       // Wait out post-battle victory/pact outro (~0.74s-0.90s) until minimap returns.
+      // On shots=ON runs, also live-verify Core [R169-Play-Core-1] (Space & non-landmark Enter
+      // in-place battle-outro dismiss preserving 0 ticks & victory/pact whispers) inside a
+      // strictly dual-anchored timing window so Clean 60Hz timing/frame-count remains 100% unchanged.
       const outroDeadline = Date.now() + 5000;
       let outroFinished = false;
       let outroLeakRecorded = false;
       let lastOutroDom: DomSnapshot | null = null;
+      const isLowHzForFastDismiss =
+        (cachedStartupRafPeriodMs !== null && cachedStartupRafPeriodMs > 25) ||
+        (lastBattleEntryMedianMs !== null && lastBattleEntryMedianMs > 25);
+      const isEligibleOutro =
+        options.screenshotsDir !== null &&
+        !isLowHzForFastDismiss &&
+        battleExitInputSentMs !== null &&
+        isEligibleForBattleOutroFastDismiss(shadow, wasBossBattleExit);
+      if (isEligibleOutro) {
+        eligibleBattleOutroFastDismissCount += 1;
+      }
+      const fastDismissKey = pendingBattleOutroFastDismissKeys[0] ?? null;
+      const canExerciseFastDismiss = isEligibleOutro && fastDismissKey !== null;
+      const fastDismissWindow = canExerciseFastDismiss
+        ? resolveBattleOutroFastDismissWindowMs(options.preset)
+        : null;
+      // Formal start-time bracket: outroEarliestStartMs <= t_realStart <= outroActiveSinceMs.
+      // Advances outroEarliestStartMs whenever battleOutroActive is still false (e.g. during
+      // BATTLE_TURN_CADENCE_SEC deferred execution) without ever overestimating t_realStart.
+      let outroEarliestStartMs: number | null =
+        canExerciseFastDismiss && battleExitInputSentMs !== null
+          ? pactModalNotYetOutroAtMs !== null
+            ? Math.max(battleExitInputSentMs, pactModalNotYetOutroAtMs)
+            : battleExitInputSentMs
+          : null;
+      let outroActiveSinceMs: number | null =
+        canExerciseFastDismiss && pactModalOutroActiveAtMs !== null
+          ? pactModalOutroActiveAtMs
+          : null;
+      let fastDismissHandledThisBattle = false;
       while (Date.now() < outroDeadline) {
+        const beforeOutroReadMs =
+          canExerciseFastDismiss && outroActiveSinceMs === null ? Date.now() : 0;
         lastOutroDom = await readDomSnapshot(page);
+        if (canExerciseFastDismiss && outroActiveSinceMs === null) {
+          if (lastOutroDom.battleOutroActive === true) {
+            outroActiveSinceMs = Date.now();
+          } else if (outroEarliestStartMs !== null && beforeOutroReadMs > outroEarliestStartMs) {
+            outroEarliestStartMs = beforeOutroReadMs;
+          }
+        }
         if (!outroLeakRecorded) {
           const outroViolations = collectBattleOutroDomViolations(
             lastOutroDom,
@@ -5612,7 +6415,95 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           outroFinished = true;
           break;
         }
-        await sleep(30);
+        if (
+          canExerciseFastDismiss &&
+          !fastDismissHandledThisBattle &&
+          fastDismissKey !== null &&
+          fastDismissWindow !== null &&
+          outroActiveSinceMs !== null &&
+          outroEarliestStartMs !== null
+        ) {
+          const nowMs = Date.now();
+          const elapsedSinceLatestStartMs = nowMs - outroActiveSinceMs;
+          const elapsedSinceEarliestStartMs = nowMs - outroEarliestStartMs;
+          if (elapsedSinceEarliestStartMs > fastDismissWindow.maxElapsedMs) {
+            // Missed safe upper bound (e.g. pactReplaceModal wait or host jitter); defer to next eligible battle exit to avoid natural-expiry race.
+            fastDismissHandledThisBattle = true;
+          } else if (
+            elapsedSinceLatestStartMs >= fastDismissWindow.minElapsedMs &&
+            lastOutroDom.battleOutroActive === true &&
+            lastOutroDom.minimapHidden === true &&
+            !hasOpenBlockingDomModal(lastOutroDom)
+          ) {
+            // Blur any interactive focused element (ExploreScene ignores Space/Enter outro dismiss when an interactive element holds focus).
+            await page.evaluate<void>(
+              '(() => { const active = document.activeElement; if (active && typeof active.blur === "function") active.blur(); })()',
+            );
+            const beforeDismissDom = await readDomSnapshot(page);
+            const pressAtMs = Date.now();
+            if (
+              pressAtMs - outroEarliestStartMs > fastDismissWindow.maxElapsedMs ||
+              beforeDismissDom.battleOutroActive !== true ||
+              beforeDismissDom.minimapHidden !== true ||
+              hasOpenBlockingDomModal(beforeDismissDom)
+            ) {
+              // Blur/re-read pushed past safe window or outro ended; defer cleanly without popping pendingBattleOutroFastDismissKeys.
+              fastDismissHandledThisBattle = true;
+              lastOutroDom = beforeDismissDom;
+              if (
+                !beforeDismissDom.minimapHidden &&
+                !beforeDismissDom.bindingBarVisible &&
+                beforeDismissDom.battleOutroActive !== true
+              ) {
+                outroFinished = true;
+                break;
+              }
+            } else {
+              fastDismissHandledThisBattle = true;
+              pendingBattleOutroFastDismissKeys.shift();
+              await page.pressKey(fastDismissKey);
+              const dismissDeadline = Math.min(
+                pressAtMs + fastDismissWindow.maxDismissWaitMs,
+                outroEarliestStartMs + fastDismissWindow.baseOutroMs - 60,
+              );
+              let afterDismissDom = await readDomSnapshot(page);
+              while (
+                Date.now() < dismissDeadline &&
+                (afterDismissDom.minimapHidden ||
+                  afterDismissDom.bindingBarVisible ||
+                  afterDismissDom.battleOutroActive === true)
+              ) {
+                await sleep(16);
+                afterDismissDom = await readDomSnapshot(page);
+              }
+              const dismissErrs = evaluateBattleOutroFastDismissProbe({
+                key: fastDismissKey,
+                beforeDom: beforeDismissDom,
+                afterDom: afterDismissDom,
+                prefix: `[${options.runLabel}/act#${actionsTaken}/battleOutro:${fastDismissKey}] `,
+                expectedCoords: {
+                  x: shadow.dungeon.playerPos.x,
+                  y: shadow.dungeon.playerPos.y,
+                },
+              });
+              if (dismissErrs.length > 0) {
+                desyncErrors.push(...dismissErrs);
+              } else {
+                battleOutroFastDismissKeysVerified.push(fastDismissKey);
+              }
+              lastOutroDom = afterDismissDom;
+              if (
+                !afterDismissDom.minimapHidden &&
+                !afterDismissDom.bindingBarVisible &&
+                afterDismissDom.battleOutroActive !== true
+              ) {
+                outroFinished = true;
+                break;
+              }
+            }
+          }
+        }
+        await sleep(canExerciseFastDismiss && !fastDismissHandledThisBattle ? 25 : 30);
       }
       if (!outroFinished) {
         desyncErrors.push(
@@ -5901,6 +6792,17 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       outcome,
     }),
   );
+  desyncErrors.push(
+    ...collectUnverifiedBattleOutroFastDismissErrors(
+      options.runLabel,
+      battleOutroFastDismissKeysVerified,
+      {
+        screenshotsEnabled: options.screenshotsDir !== null,
+        eligibleCount: eligibleBattleOutroFastDismissCount,
+        outcome,
+      },
+    ),
+  );
 
   await sleep(60);
   const finalDom = await readDomSnapshot(page);
@@ -6034,6 +6936,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       ? { uiLayoutWarnings: Array.from(uiLayoutWarningMap.values()) }
       : {}),
     uiLayoutCheckpointsSampled,
+    ...(battleOutroFastDismissKeysVerified.length > 0
+      ? { battleOutroFastDismissKeysVerified }
+      : {}),
     screenshotsEnabled: options.screenshotsDir !== null,
     screenshots,
   };
