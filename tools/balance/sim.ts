@@ -555,36 +555,25 @@ function buildSkillsForSpecies(
 
 function rollAffixesForBeast(dataset: CodexDataset, rng: SeededRng): readonly AffixDef[] {
   const affixes = dataset.affixes;
-  const len = affixes.length;
-  if (len === 0) {
+  if (affixes.length === 0) {
     return [];
   }
-  const count = rng.next() < 0.45 && len >= 2 ? 2 : 1;
-  const first = rng.pickWeighted(affixes, (a) => {
+  const count = rng.next() < 0.45 && affixes.length >= 2 ? 2 : 1;
+  const weight = (a: AffixDef): number => {
     if (a.rarity === 'common') return 5;
-    if (a.rarity === 'uncommon') return 3;
-    return 1.5;
-  });
+    return a.rarity === 'uncommon' ? 3 : 1.5;
+  };
+  const first = rng.pickWeighted(affixes, weight);
   if (count === 1) {
     return [first];
   }
   const firstId = first.id;
   const secondPool: AffixDef[] = [];
-  for (let i = 0; i < len; i += 1) {
+  for (let i = 0; i < affixes.length; i += 1) {
     const a = affixes[i]!;
-    if (a.id !== firstId) {
-      secondPool.push(a);
-    }
+    if (a.id !== firstId) secondPool.push(a);
   }
-  if (secondPool.length === 0) {
-    return [first];
-  }
-  const second = rng.pickWeighted(secondPool, (a) => {
-    if (a.rarity === 'common') return 5;
-    if (a.rarity === 'uncommon') return 3;
-    return 1.5;
-  });
-  return [first, second];
+  return secondPool.length === 0 ? [first] : [first, rng.pickWeighted(secondPool, weight)];
 }
 
 function createPlayerUnit(
@@ -775,50 +764,6 @@ interface DatasetIndex {
 }
 
 let canonicalDatasetIndex: DatasetIndex | undefined;
-let canonicalWorkingDataset: CodexDataset | undefined;
-
-function clonePlainData<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    const arr = new Array<unknown>(value.length);
-    for (let i = 0; i < value.length; i += 1) {
-      arr[i] = clonePlainData(value[i]);
-    }
-    return arr as unknown as T;
-  }
-  const obj: Record<string, unknown> = {};
-  const keys = Object.keys(value);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i]!;
-    obj[k] = clonePlainData((value as Record<string, unknown>)[k]);
-  }
-  return obj as T;
-}
-
-function isFullCanonicalDataset(dataset: CodexDataset): boolean {
-  return (
-    dataset === CODEX_DATASET ||
-    (dataset.species === CODEX_DATASET.species &&
-      dataset.skills === CODEX_DATASET.skills &&
-      dataset.relics === CODEX_DATASET.relics &&
-      dataset.affixes === CODEX_DATASET.affixes &&
-      dataset.encounters === CODEX_DATASET.encounters)
-  );
-}
-
-/**
- * Private non-exported unfrozen working copy of `CODEX_DATASET` so hot-loop reads inside
- * `sim.ts` stay on V8 fast-mode Maps/PACKED_ELEMENTS while exported `CODEX_DATASET` in
- * `src/data/**` remains 100% deeply frozen and immutable (`[R166-2-data]`).
- */
-function getCanonicalWorkingDataset(): CodexDataset {
-  if (canonicalWorkingDataset === undefined) {
-    canonicalWorkingDataset = clonePlainData(CODEX_DATASET);
-  }
-  return canonicalWorkingDataset;
-}
 
 function buildFloorEncounterBuckets(
   dataset: CodexDataset,
@@ -2275,11 +2220,8 @@ export function simulateRun(
   assertValidDatasetObject(dataset);
   const validSeed = normalizeValidSeed(seed);
   validateSimRunOptions(options);
-  const workingDataset = isFullCanonicalDataset(dataset)
-    ? getCanonicalWorkingDataset()
-    : dataset;
   const index = getDatasetIndex(dataset);
-  return simulateRunWithIndex(workingDataset, validSeed, options, index);
+  return simulateRunWithIndex(resolveWorkingDataset(dataset), validSeed, options, index);
 }
 
 function simulateRunWithIndex(
@@ -3062,15 +3004,12 @@ export function runBatchSimulation(
   for (let i = 0; i < seeds.length; i += 1) {
     normalizedSeeds.push(normalizeValidSeed(seeds[i]!, `seeds[${String(i)}]`));
   }
-  const workingDataset = isFullCanonicalDataset(dataset)
-    ? getCanonicalWorkingDataset()
-    : dataset;
   const index = getDatasetIndex(dataset);
-  const acc = createBatchSimulationAccumulator(workingDataset, options);
+  const acc = createBatchSimulationAccumulator(resolveWorkingDataset(dataset), options);
   const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
 
   for (const seed of normalizedSeeds) {
-    acc.addRun(simulateRunWithIndex(workingDataset, seed, batchRunOptions, index));
+    acc.addRun(simulateRunWithIndex(resolveWorkingDataset(dataset), seed, batchRunOptions, index));
   }
 
   return acc.buildReport();
@@ -4015,6 +3954,55 @@ function runCli(): void {
   const seeds = createSeedRange(parsed.seed, parsed.runs);
   const report = runBatchSimulation(CODEX_DATASET, seeds, options);
   console.log(formatReportMarkdown(report));
+}
+
+let canonicalWorkingDataset: CodexDataset | undefined;
+
+function clonePlainData<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const arr = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      arr[i] = clonePlainData(value[i]);
+    }
+    return arr as unknown as T;
+  }
+  const obj: Record<string, unknown> = {};
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!;
+    obj[k] = clonePlainData((value as Record<string, unknown>)[k]);
+  }
+  return obj as T;
+}
+
+function isFullCanonicalDataset(dataset: CodexDataset): boolean {
+  return (
+    dataset === CODEX_DATASET ||
+    (dataset.species === CODEX_DATASET.species &&
+      dataset.skills === CODEX_DATASET.skills &&
+      dataset.relics === CODEX_DATASET.relics &&
+      dataset.affixes === CODEX_DATASET.affixes &&
+      dataset.encounters === CODEX_DATASET.encounters)
+  );
+}
+
+/**
+ * Private non-exported unfrozen working copy of `CODEX_DATASET` so hot-loop reads inside
+ * `sim.ts` stay on V8 fast-mode Maps/PACKED_ELEMENTS while exported `CODEX_DATASET` in
+ * `src/data/**` remains 100% deeply frozen and immutable (`[R166-2-data]`).
+ */
+function getCanonicalWorkingDataset(): CodexDataset {
+  if (canonicalWorkingDataset === undefined) {
+    canonicalWorkingDataset = clonePlainData(CODEX_DATASET);
+  }
+  return canonicalWorkingDataset;
+}
+
+function resolveWorkingDataset(dataset: CodexDataset): CodexDataset {
+  return isFullCanonicalDataset(dataset) ? getCanonicalWorkingDataset() : dataset;
 }
 
 const entryArg = process.argv[1];
